@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="zeenkovna-16.png">zeenkovna-16.png</file>
+        <file alias="zeenkovna-24.png">zeenkovna-24.png</file>
+        <file alias="zeenkovna-32.png">zeenkovna-32.png</file>
+        <file alias="zeenkovna-48.png">zeenkovna-48.png</file>
+        <file alias="zeenkovna-64.png">zeenkovna-64.png</file>
+        <file alias="zeenkovna-128.png">zeenkovna-128.png</file>
+        <file alias="zeenkovna-256.png">zeenkovna-256.png</file>
+    </qresource>
+</RCC>

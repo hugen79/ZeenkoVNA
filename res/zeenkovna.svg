@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- ZeenkoVNA: Smith chart, one trace loop and the point-down marker triangle the charts draw -->
+  <rect width="64" height="64" rx="14" fill="#0b1116"/>
+  <g fill="none" stroke="#333c48" stroke-width="2.2">
+    <circle cx="32" cy="32" r="23.5"/>
+    <circle cx="40" cy="32" r="15.7"/>
+    <circle cx="48" cy="32" r="7.8"/>
+    <path d="M8.5 32h47"/>
+    <path d="M55.5 32a23.5 23.5 0 0 0-23.5-23.5M55.5 32a23.5 23.5 0 0 1-23.5 23.5"/>
+  </g>
+  <path d="M41 17c-14-2-24 7-24 16 0 9 9 15 17 12 7-3 8-10 4-13" fill="none"
+        stroke="#3d8bff" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M34.1 27.6h8.6L38.4 35.05z" fill="#ffb74d"/>
+</svg>

@@ -1,0 +1,205 @@
+// Nederlands (Dutch) dictionary. Keys are the English source strings (see lang_zh.cpp for the full list).
+#include "lang_dicts.h"
+
+const QHash<QString, QString> &dictNl()
+{
+    static const QHash<QString, QString> d = {
+        // tabs
+        {"Stimulus", "Stimulus"}, {"Calibrate", "Kalibratie"}, {"Display", "Weergave"}, {"Markers", "Markers"},
+        {"Measure", "Meting"}, {"Device", "Apparaat"}, {"Files", "Bestanden"},
+        // menus / toolbar
+        {"&File", "&Bestand"}, {"&Device", "&Apparaat"}, {"&View", "&Beeld"}, {"&Help", "&Help"},
+        {"Show log", "Log tonen"}, {"Logarithmic frequency axis", "Logaritmische frequentieas"},
+        {"Save S1P...", "S1P opslaan..."}, {"Save S2P...", "S2P opslaan..."}, {"Save CSV...", "CSV opslaan..."},
+        {"&Quit", "&Afsluiten"}, {"Connect / Disconnect", "Verbinden / Loskoppelen"},
+        {"Firmware update...", "Firmware-update..."}, {"About ZeenkoVNA", "Over ZeenkoVNA"},
+        {"Sweep", "Sweep"}, {"Continuous", "Continu"}, {"Firmware...", "Firmware..."},
+        // device
+        {"Port", "Poort"}, {"Refresh", "Vernieuwen"}, {"Simulator", "Simulator"}, {"Read battery", "Batterij uitlezen"},
+        {"Screenshot", "Schermafbeelding"}, {"Set clock", "Klok instellen"}, {"IF averaging", "IF-gemiddelde"},
+        {"IF bandwidth", "IF-bandbreedte"}, {"Power <100 MHz", "Vermogen <100 MHz"}, {"Power", "Vermogen"}, {"Power >100 MHz", "Vermogen >100 MHz"},
+        {"Channels", "Kanalen"}, {"Diagnostics", "Diagnose"},
+        {"Comms monitor (hex log of every transfer)", "Communicatiemonitor (hexlog van elke overdracht)"},
+        {"S11 + S21", "S11 + S21"}, {"S11 only", "Alleen S11"}, {"S21 only", "Alleen S21"},
+        {"Import .s1p/.s2p (simulator)", ".s1p/.s2p importeren (simulator)"}, {"Device under test", "Te testen apparaat"},
+        // stimulus
+        {"Frequency", "Frequentie"}, {"Start (MHz)", "Start (MHz)"}, {"Stop (MHz)", "Stop (MHz)"},
+        {"Center (MHz)", "Midden (MHz)"}, {"Span (MHz)", "Span (MHz)"},
+        {"Zoom out ×2", "Uitzoomen ×2"}, {"Zoom in ×2", "Inzoomen ×2"},
+        {"Points", "Punten"}, {"Custom points", "Eigen punten"}, {"Mode", "Modus"},
+        {"Linear", "Lineair"}, {"Logarithmic", "Logaritmisch"}, {"CW (zero span)", "CW (zero span)"},
+        {"Sweep averaging", "Sweep-gemiddelde"}, {"CW freq (MHz)", "CW-frequentie (MHz)"}, {"Band presets", "Bandvoorkeuzes"},
+        {"Off", "Uit"},
+        // display
+        {"Traces", "Sporen"}, {"Chart", "Grafiek"}, {"Rectangular", "Rechthoekig"}, {"Smith / polar", "Smith / polair"},
+        {"Overlay (rect + Smith)", "Overlay (rect + Smith)"}, {"Scale (active trace)", "Schaal (actief spoor)"},
+        {"Rectangular + Smith (overlay)", "Rechthoekig + Smith (overlay)"},
+        {"Auto scale", "Automatische schaal"}, {"Scale/div", "Schaal/div"}, {"Ref value", "Ref.waarde"}, {"Ref pos", "Ref.positie"},
+        {"Auto once", "Auto één keer"}, {"Default", "Standaard"}, {"Memory (A–D)", "Geheugen (A–D)"},
+        {"Store", "Opslaan"}, {"Clear", "Wissen"}, {"empty", "leeg"},
+        {"Import reference (.s1p/.s2p)...", "Referentie importeren (.s1p/.s2p)..."},
+        {"Time domain (TDR/DTF)", "Tijddomein (TDR/DTF)"}, {"Enable TDR", "TDR inschakelen"},
+        {"Window", "Venster"}, {"Velocity factor", "Verkortingsfactor"}, {"X axis", "X-as"}, {"Y axis", "Y-as"},
+        {"Max distance (m)", "Max. afstand (m)"}, {"Charts", "Grafieken"}, {"Layout", "Indeling"},
+        {"Impedance (Ω)", "Impedantie (Ω)"}, {"Distance", "Afstand"}, {"Time", "Tijd"},
+        {"Impulse (bandpass)", "Impuls (banddoorlaat)"}, {"Step", "Stap"}, {"Rectangular window", "Rechthoekig venster"},
+        // Smith chart readout formats (WebVNA SmithChart "Smith marker readout" + "Y grid")
+        {"Smith marker readout", "Smith-markeruitlezing"}, {"Show admittance grid", "Admittantieraster tonen"},
+        {"R + L/C", "R + L/C"}, {"R + jX", "R + jX"}, {"G + jB", "G + jB"}, {"Rp + jXp", "Rp + jXp"},
+        {"Rp + L/C", "Rp + L/C"}, {"Lin ∠", "Lin ∠"}, {"Log ∠", "Log ∠"}, {"Re + Im", "Re + Im"},
+        // markers
+        {"Enabled", "Ingeschakeld"}, {"Search on", "Zoekspoor"}, {"Tracking", "Volgen"}, {"No tracking", "Niet volgen"},
+        {"Search", "Zoeken"}, {"Δ ref", "Δ-ref"}, {"All off", "Alles uit"}, {"Operations", "Bewerkingen"},
+        {"Marker tracking", "Marker volgen"}, {"Max", "Max"}, {"Min", "Min"},
+        // measure
+        {"Analysis", "Analyse"}, {"Limit test", "Grenswaardetest"}, {"Enable limit test", "Grenswaardetest inschakelen"},
+        {"Test trace", "Testspoor"}, {"Upper limit", "Bovengrens"}, {"Lower limit", "Ondergrens"},
+        {"+ Add point", "+ Punt toevoegen"}, {"No points: this limit is ignored.", "Geen punten: deze grens wordt genegeerd."},
+        // calibrate
+        {"Open", "Open"}, {"Short", "Kortsluiting"}, {"Load", "Belasting"}, {"Isolation", "Isolatie"}, {"Thru", "Doorverbinding"},
+        {"Reset", "Resetten"}, {"Done (apply)", "Klaar (toepassen)"}, {"Discard", "Verwerpen"},
+        {"Apply calibration", "Kalibratie toepassen"}, {"Use device's own calibration", "Kalibratie van het apparaat gebruiken"},
+        {"Cal range → sweep", "Kal.bereik → sweep"}, {"Enhanced response (S21)", "Verbeterde respons (S21)"},
+        {"Electronic calibration...", "Elektronische kalibratie..."}, {"Calibration coefficients", "Kalibratiecoëfficiënten"},
+        {"Ideal", "Ideaal"}, {"Import", "Importeren"}, {"Export", "Exporteren"},
+        // files
+        {"Touchstone format", "Touchstone-indeling"}, {"File name prefix", "Bestandsnaamvoorvoegsel"},
+        {"Save S1P", "S1P opslaan"}, {"Save S2P", "S2P opslaan"}, {"Save CSV", "CSV opslaan"},
+        {"Import .s1p/.s2p as reference...", ".s1p/.s2p als referentie importeren..."},
+        {"Export settings...", "Instellingen exporteren..."}, {"Import settings...", "Instellingen importeren..."},
+        {"Reset all settings", "Alle instellingen resetten"}, {"Save every sweep as Touchstone", "Elke sweep als Touchstone opslaan"},
+        {"Folder...", "Map..."}, {"Language", "Taal"}, {"Choose chart as PNG", "Grafiek als PNG kiezen"},
+        {"Save chart as PNG", "Grafiek als PNG opslaan"}, {"Fill chart area", "Grafiekgebied vullen"}, {"Restore layout", "Indeling herstellen"},
+        {"Fullscreen", "Volledig scherm"},
+        // chart axes / plots (set dynamically by ChartPane, so the code calls trx() on them)
+        {"Frequency (MHz)", "Frequentie (MHz)"}, {"Time (s)", "Tijd (s)"}, {"Distance (m)", "Afstand (m)"},
+        {"TDR (dB)", "TDR (dB)"}, {"TDR", "TDR"}, {"PASS", "GESLAAGD"}, {"FAIL", "MISLUKT"},
+        // TDR / DTF options
+        {"Time domain (TDR / DTF)", "Tijddomein (TDR / DTF)"},
+        {"Low-pass impulse", "Laagdoorlaatimpuls"}, {"Low-pass step", "Laagdoorlaatstap"}, {"Band-pass", "Banddoorlaat"},
+        {"Minimum (rect)", "Minimum (rechthoek)"}, {"Normal (Kaiser 6)", "Normaal (Kaiser 6)"},
+        {"Maximum (Kaiser 13)", "Maximum (Kaiser 13)"},
+        {"dB", "dB"}, {"dB/Angle", "dB/hoek"}, {"Mag/Angle", "Grootte/hoek"},
+        {"Real/Imag", "Reëel/Imag"}, {"Linear ρ", "Lineair ρ"},
+        {"Impedance (step)", "Impedantie (stap)"}, {"Max distance (m, 0 = all)", "Max. afstand (m, 0 = alles)"},
+        // measure analyses
+        {"SWR band", "SWR-band"}, {"Resonances", "Resonanties"}, {"L/C match", "L/C-afstemming"},
+        {"Filter (S21)", "Filter (S21)"}, {"Crystal (S21)", "Kristal (S21)"}, {"Cable (S11)", "Kabel (S11)"},
+        {"Series LC (S21)", "Serie-LC (S21)"}, {"Shunt LC (S21)", "Parallel-LC (S21)"},
+        {"Select an analysis.", "Selecteer een analyse."}, {"No sweep data yet.", "Nog geen sweepgegevens."}, {"Best match: {0} · VSWR {1} · {2} · RL {3} dB", "Beste aanpassing: {0} · VSWR {1} · {2} · RL {3} dB"}, {"VSWR < 2: {0} – {1} ({2}, {3} %)", "VSWR < 2: {0} – {1} ({2}, {3} %)"}, {"VSWR ≤ 2 across the sweep.", "VSWR ≤ 2 over de hele sweep."}, {"Results are shown under the charts and update with every sweep.", "De resultaten staan onder de grafieken en worden bij elke sweep bijgewerkt."},
+        // marker operations
+        {"Add marker", "Marker toevoegen"}, {"Remove", "Verwijderen"}, {"Remove this point", "Dit punt verwijderen"},
+        {"Normalize", "Normaliseren"}, {"Normalize peak", "Piek normaliseren"},
+        {"Data", "Data"}, {"Data + memory", "Data + geheugen"}, {"Data / memory", "Data / geheugen"},
+        {"Data − memory", "Data − geheugen"}, {"No memory", "Geen geheugen"},
+        {"Trace colour", "Spoorkleur"}, {"Ref position (div)", "Ref.positie (div)"}, {"TR1 shows", "TR1 toont"},
+        {"Peak left", "Piek links"}, {"Peak right", "Piek rechts"}, {"Valley left", "Dal links"}, {"Valley right", "Dal rechts"},
+        // header / dialogs
+        {"Run", "Start"}, {"Stop", "Stop"}, {"Connect", "Verbinden"}, {"Disconnect", "Loskoppelen"},
+        {"Connected:", "Verbonden:"}, {"Not connected", "Niet verbonden"}, {"Disconnected", "Losgekoppeld"}, {"Connecting…", "Verbinden…"},
+        {"Close", "Sluiten"}, {"Menu", "Menu"}, {"Error:", "Fout:"}, {"Browse...", "Bladeren..."},
+        {"Upload", "Uploaden"}, {"Firmware", "Firmware"}, {"Device screenshot", "Schermafbeelding apparaat"},
+        {"Save PNG...", "PNG opslaan..."}, {"not set", "niet ingesteld"}, {"Auto-save folder", "Map voor automatisch opslaan"},
+        {"Sweep error:", "Sweep-fout:"},
+        // calibrate dialogs
+        {"Coefficient set", "Coëfficiëntenset"}, {"Calibration complete", "Kalibratie voltooid"},
+        {"Electronic calibration applied", "Elektronische kalibratie toegepast"},
+        {"Measure open", "Open meten"}, {"Measure short", "Kortsluiting meten"},
+        {"Coefficients: Ideal", "Coëfficiënten: ideaal"}, {"No calibration range yet", "Nog geen kalibratiebereik"},
+        {"Refresh sets", "Sets vernieuwen"}, {"Port 1", "Poort 1"}, {"Port 2", "Poort 2"},
+        // floating panels + chart tooltips
+        {"Float this panel (drag the title bar too)", "Dit paneel losmaken (sleep ook de titelbalk)"},
+        {"Hide this panel", "Dit paneel verbergen"},
+        {"Dock this panel back below the charts", "Dit paneel weer onder de grafieken vastzetten"},
+        {"Drag to resize", "Sleep om het formaat te wijzigen"},
+        {"Auto scale is on — click to keep the current range", "Automatische schaal staat aan — klik om het huidige bereik te behouden"},
+        {"Leave fullscreen (Esc)", "Volledig scherm verlaten (Esc)"},
+        {"Trace the scale tools act on", "Spoor waarop de schaalgereedschappen werken"},
+        {"Move the marker one sweep point down", "Marker één sweep-punt omlaag"},
+        {"Move the marker one sweep point up", "Marker één sweep-punt omhoog"},
+        // traces / files
+        {"Memory (stored traces)", "Geheugen (opgeslagen sporen)"}, {"Reference files", "Referentiebestanden"},
+        {"Custom…", "Aangepast…"},
+        // theme / status bar (WebVNA Toolbar theme + LangSelect)
+        {"Theme", "Thema"}, {"Auto", "Auto"}, {"Auto theme", "Automatisch thema"}, {"Light", "Licht"}, {"Dark", "Donker"},
+        // sweep counters / log panel / legend
+        {"pts", "pnt"}, {"records", "regels"}, {"Log", "Log"}, {"ref", "ref"},
+        {"Open the selected port", "Open de geselecteerde poort"},
+        // stimulus panel labels + hints
+        {"Span ×2", "Span ×2"}, {"Span /2", "Span /2"}, {"CW frequency", "CW-frequentie"}, {"More than 1024 points are swept in 1024-point segments.", "Meer dan 1024 punten worden in segmenten van 1024 punten gesweept."}, {"The device sweeps linearly; log sweeps are made from short linear segments and take longer.", "Het apparaat sweept lineair; log-sweeps worden opgebouwd uit korte lineaire segmenten en duren langer."}, {"Type MHz values (e.g. 435). Step {0}. Range {1} – {2}.", "Voer MHz-waarden in (bijv. 435). Stap {0}. Bereik {1} – {2}."},
+        {"Full range", "Volledig bereik"},
+        // zero span (CW)
+        {"Sweep point", "Sweep-punt"}, {"Point {0}", "Punt {0}"}, {"Zero span (CW): all points are measured at the same frequency.", "Zero span (CW): alle punten worden op dezelfde frequentie gemeten."},
+        // simulator file replay, calibration badge, sweep/run tooltips
+        {"Device cal", "Apparaatkal."}, {"The device does its own calibration; it cannot report whether its error terms interpolate.", "Het apparaat kalibreert zelf; het kan niet melden of zijn fouttermen geïnterpoleerd zijn."}, {"Out of cal range", "Buiten kal.bereik"}, {"Part of the sweep lies outside the calibrated range; the error terms are extrapolated there.", "Een deel van de sweep ligt buiten het gekalibreerde bereik; de fouttermen worden daar geëxtrapoleerd."}, {"Interpolated", "Geïnterpoleerd"}, {"The sweep points differ from the calibration grid, so the error terms are interpolated.", "De sweeppunten verschillen van het kalibratierooster, dus de fouttermen worden geïnterpoleerd."}, {"Calibrated", "Gekalibreerd"}, {"Calibration applied point for point.", "Kalibratie punt voor punt toegepast."}, {"Cal incomplete", "Kal. onvolledig"}, {"Standards are measured but not applied yet.", "Standaarden zijn gemeten, maar nog niet toegepast."}, {"Cal off", "Kal. uit"}, {"Calibration data exists but is switched off.", "Kalibratiegegevens bestaan, maar zijn uitgeschakeld."}, {"Not calibrated", "Niet gekalibreerd"}, {"No calibration applied: the traces show raw measurements.", "Geen kalibratie toegepast: de sporen tonen de ruwe metingen."}, {"Calibration state - click to open the Calibrate panel", "Kalibratiestatus — klik om het Kalibratie-paneel te openen"}, {"Start one sweep (Space)", "Eén sweep starten (spatie)"}, {"Continuous sweep (R)", "Doorlopende sweep (R)"}, {"Replay a measured Touchstone file as the simulated DUT", "Een gemeten Touchstone-bestand als gesimuleerde DUT afspelen"}, {"Import DUT file", "DUT-bestand importeren"}, {"Connect the simulator first (Device panel), then import the file here.", "Verbind eerst de simulator (Apparaat-paneel) en importeer het bestand dan hier."}, {"Cannot open {0}", "Kan {0} niet openen"}, {"Imported file: {0}", "Geïmporteerd bestand: {0}"}, {"{0} points", "{0} punten"}, {"Simulator replaying {0}", "Simulator speelt {0} af"}, {"Simulator replays the imported file {0} ({1} points)", "Simulator speelt het geïmporteerde bestand {0} af ({1} punten)"}, {"Imported file", "Geïmporteerd bestand"}, {"Antenna", "Antenne"}, {"Filter", "Filter"}, {"Crystal", "Kristal"}, {"Cable", "Kabel"}, {"RLC", "RLC"}, {"To show a Touchstone file as a trace, disconnect the device first, then connect the Simulator and import the file in the Device panel - the sweep range then follows the file.", "Om een Touchstone-bestand als spoor te tonen: koppel eerst het apparaat los, verbind dan de Simulator en importeer het bestand in het Apparaat-paneel — daarna volgt het sweepbereik het bestand."},
+        // firmware update (DFU)
+        {"Firmware update (DFU)...", "Firmware-update (DFU)..."}, {"Firmware update (DFU)", "Firmware-update (DFU)"}, {"DFU device", "DFU-apparaat"}, {"DFU device: {0}", "DFU-apparaat: {0}"}, {"DFU device: none", "DFU-apparaat: geen"}, {"No DFU device found", "Geen DFU-apparaat gevonden"}, {"A DFU device was detected - firmware update is ready.", "Er is een DFU-apparaat gevonden - de firmware-update kan beginnen."}, {"Select a DFU device and a firmware file first.", "Kies eerst een DFU-apparaat en een firmwarebestand."}, {"Put the device in DFU mode (restart with the jog/button held, or use its `dfu` command), then Refresh.", "Zet het apparaat in DFU-modus (opstarten met de knop/encoder ingedrukt, of de opdracht dfu), klik dan op Verversen."}, {"Flash the bootloader of a VNA that is in DFU mode", "De bootloader van een VNA in DFU-modus flashen"},
+        // serial-bootloader firmware update
+        {"Firmware update (bootloader)", "Firmware-update (bootloader)"}, {"The device is in bootloader (DFU) mode. Choose the LiteVNA firmware (.bin) and flash it.", "Het apparaat staat in bootloader (DFU) modus. Kies de LiteVNA-firmware (.bin) en flash die."}, {"Do not disconnect the device while flashing.", "Koppel het apparaat niet los tijdens het flashen."}, {"Choose firmware file...", "Firmwarebestand kiezen..."}, {"Flash firmware", "Firmware flashen"}, {"Flashed {0} ({1} bytes)...", "{0} ({1} bytes) flashen..."}, {"Firmware flashed. The device is restarting...", "Firmware geflasht. Het apparaat start opnieuw..."}, {"Flash failed: {0}", "Flashen mislukt: {0}"}, {"This device is in bootloader mode - use the firmware update window.", "Dit apparaat staat in bootloader-modus - gebruik het firmware-updatevenster."}, {"This is a DFU (bootloader) device - use the firmware update window to flash it.", "Dit is een DFU-apparaat (bootloader) - gebruik het firmware-updatevenster om het te flashen."},
+        // firmware update log lines
+        {"Found {0} DFU device(s).", "{0} DFU-apparaat/apparaten gevonden."}, {"Choose firmware", "Firmware kiezen"}, {"Uploading {0} to {1}...", "{0} naar {1} uploaden..."}, {"OK", "OK"}, {"{0} ({1} bytes)", "{0} ({1} bytes)"},
+        {"LiteVNA in DFU/bootloader mode", "LiteVNA in DFU/bootloader-modus"},
+        // firmware update progress steps / results
+        {"Reading", "Lezen"}, {"Erasing", "Wissen"}, {"Writing", "Schrijven"}, {"Verifying", "Verifiëren"}, {"Flashing", "Flashen"}, {"Firmware written and verified", "Firmware geschreven en geverifieerd"}, {"Firmware written", "Firmware geschreven"}, {"The device starts its firmware", "Het apparaat start zijn firmware"}, {"Upload failed", "Uploaden mislukt"},
+        // markers panel (search/tracking, operations, readout)
+        {"Peak ◀", "Piek ◀"},
+        {"Peak ▶", "Piek ▶"},
+        {"Valley ◀", "Dal ◀"},
+        {"Valley ▶", "Dal ▶"},
+        {"Marker {0}", "Marker {0}"},
+        {"Marker frequency: digits in MHz, or a kHz/MHz/GHz suffix", "Markerfrequentie: cijfers in MHz, of een kHz/MHz/GHz-suffix"},
+        {"Show every marker relative to the Δ reference", "Alle markers relatief aan de Δ-referentie tonen"},
+        {"To start", "→ Start"},
+        {"To stop", "→ Stop"},
+        {"To centre", "→ Midden"},
+        {"To span", "→ Span"},
+        {"To delay", "→ Vertraging"},
+        {"Set the sweep start to this marker", "De sweep-start op deze marker zetten"},
+        {"Set the sweep stop to this marker", "De sweep-stop op deze marker zetten"},
+        {"Centre the sweep on this marker", "De sweep op deze marker centreren"},
+        {"Span between this marker and the delta reference (or the centre)", "Span tussen deze marker en de Δ-referentie (of het midden)"},
+        {"Add the group delay at the marker to the electrical delay", "De groepsvertraging bij de marker bij de elektrische vertraging optellen"},
+        // tooltips / labels that were still hard-coded in the UI code
+        {"Assumes an ideal open/short.", "Gaat uit van een ideale open/kortsluiting."},
+        {"Background transparency of the floating panel", "Achtergrondtransparantie van het zwevende paneel"},
+        {"Both", "Beide"},
+        {"Cable velocity factor (used by the cable analysis)", "Verkortingsfactor van de kabel (gebruikt door de kabelanalyse)"},
+        {"Calibration state — click to open the Calibrate panel", "Kalibratiestatus — klik om het Kalibratie-paneel te openen"},
+        {"Chart {0}", "Grafiek {0}"},
+        {"Clear {0}", "{0} wissen"},
+        {"Connect the built-in simulator (no hardware)", "De ingebouwde simulator verbinden (geen hardware)"},
+        {"Delete M{0}", "M{0} verwijderen"},
+        {"Drop the staged measurements and the active calibration", "De klaargezette metingen en de actieve kalibratie weggooien"},
+        {"Electronic calibration (LibreCAL)", "Elektronische kalibratie (LibreCAL)"},
+        {"Float log panel", "Logpaneel losmaken"},
+        {"Float markers panel", "Markerpaneel losmaken"},
+        {"Import .s1p/.s2p...", ".s1p/.s2p importeren..."},
+        {"LiteVNA only: read the device-calibrated data (DATA_MODE 3)", "Alleen LiteVNA: de door het apparaat gekalibreerde gegevens lezen (DATA_MODE 3)"},
+        {"Load C first (C− before L)", "Eerst C aansluiten (C− vóór L)"},
+        {"Load cal slot...", "Kalibratieslot laden..."},
+        {"Log every serial transfer as hex bytes in the log dock", "Elke seriële overdracht als hex-bytes in het logdock vastleggen"},
+        {"Memory {0}", "Geheugen {0}"},
+        {"Port extension / electrical delay", "Poortverlenging / elektrische vertraging"},
+        {"Save cal slot...", "Kalibratieslot opslaan..."},
+        {"Set the sweep to the range the calibration covers", "De sweep op het bereik van de kalibratie zetten"},
+        {"Show calibrated traces; turn off to see the raw measurement", "Gekalibreerde sporen tonen; uitzetten voor de ruwe meting"},
+        {"Store {0}", "Opslaan in {0}"},
+        {"Throw away the standards measured since the last apply", "De sinds de laatste toepassing gemeten standaarden weggooien"},
+        {"Transform rectangular traces to time domain", "Rechthoekige sporen naar het tijddomein transformeren"},
+        {"nanoVNA IF bandwidth (firmware menu entries)", "nanoVNA IF-bandbreedte (firmware-menu-items)"},
+        {"(no ports)", "(geen poorten)"},
+        {"(no LibreCAL found)", "(geen LibreCAL gevonden)"},
+        {"0 = all", "0 = alles"},
+        {"CAL: none", "CAL: geen"},
+        // scale section labels
+        {"Scale — TR{0}", "Schaal — TR{0}"}, {"Scale/div{0}", "Schaal/div{0}"}, {"Ref value{0}", "Ref.waarde{0}"},
+        // device status line
+        {"Screenshot not supported", "Schermafbeelding niet ondersteund"}, {"Set clock not supported", "Klok instellen niet ondersteund"}, {"Clock set", "Klok ingesteld"}, {"Device calibration is only available on a LiteVNA", "Apparaatkalibratie alleen op een LiteVNA"}, {"No serial port found - plug the VNA in and try again", "Geen seriële poort gevonden - sluit de VNA aan en probeer opnieuw"}, {"Simulator  ·  synthetic DUT", "Simulator  ·  synthetische DUT"}, {"Connect a device first", "Sluit eerst een apparaat aan"}, {"Device disconnected ({0})", "Apparaat losgekoppeld ({0})"}, {"Error: {0}", "Fout: {0}"},
+        {"Optional. Measure with both ports left open (no through connected); it only improves S21 on leaky setups.", "Optioneel. Meet met beide poorten open (geen through aangesloten); verbetert S21 alleen bij overspraak tussen de poorten."},
+        {"Isolation (optional)", "Isolatie (optioneel)"},
+        {"Connection", "Verbinding"}, {"Status", "Status"}, {"Port mapping", "Poorttoewijzing"}, {"Calibration", "Kalibratie"}, {"Found {0} coefficient set(s).", "{0} coëfficiëntenset(s) gevonden."},
+        {"Connected", "Verbonden"},
+        {"Module", "Module"},
+    };
+    return d;
+}

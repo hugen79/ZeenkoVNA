@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: User manual (中文)
+    url: https://github.com/hugen79/ZeenkoVNA/blob/main/docs/USER-GUIDE-ZH.pdf
+    about: Installation, panels, calibration, firmware updates, troubleshooting
+  - name: User guide (English)
+    url: https://github.com/hugen79/ZeenkoVNA/blob/main/docs/USER-GUIDE-EN.pdf
+    about: Installation, panels, calibration, firmware updates, troubleshooting

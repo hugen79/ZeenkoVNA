@@ -1,0 +1,205 @@
+// Polski (Polish) dictionary. Keys are the English source strings (see lang_zh.cpp for the full list).
+#include "lang_dicts.h"
+
+const QHash<QString, QString> &dictPl()
+{
+    static const QHash<QString, QString> d = {
+        // tabs
+        {"Stimulus", "Wymuszenie"}, {"Calibrate", "Kalibracja"}, {"Display", "Wyświetlanie"}, {"Markers", "Znaczniki"},
+        {"Measure", "Pomiar"}, {"Device", "Urządzenie"}, {"Files", "Pliki"},
+        // menus / toolbar
+        {"&File", "&Plik"}, {"&Device", "&Urządzenie"}, {"&View", "&Widok"}, {"&Help", "Pomoc"},
+        {"Show log", "Pokaż dziennik"}, {"Logarithmic frequency axis", "Logarytmiczna oś częstotliwości"},
+        {"Save S1P...", "Zapisz S1P..."}, {"Save S2P...", "Zapisz S2P..."}, {"Save CSV...", "Zapisz CSV..."},
+        {"&Quit", "Zakończ"}, {"Connect / Disconnect", "Połącz / Rozłącz"},
+        {"Firmware update...", "Aktualizacja firmware..."}, {"About ZeenkoVNA", "O ZeenkoVNA"},
+        {"Sweep", "Przemiatanie"}, {"Continuous", "Ciągłe"}, {"Firmware...", "Firmware..."},
+        // device
+        {"Port", "Port"}, {"Refresh", "Odśwież"}, {"Simulator", "Symulator"}, {"Read battery", "Odczytaj baterię"},
+        {"Screenshot", "Zrzut ekranu"}, {"Set clock", "Ustaw zegar"}, {"IF averaging", "Uśrednianie IF"},
+        {"IF bandwidth", "Szerokość pasma IF"}, {"Power <100 MHz", "Moc <100 MHz"}, {"Power", "Moc"}, {"Power >100 MHz", "Moc >100 MHz"},
+        {"Channels", "Kanały"}, {"Diagnostics", "Diagnostyka"},
+        {"Comms monitor (hex log of every transfer)", "Monitor komunikacji (log szesnastkowy wszystkich transferów)"},
+        {"S11 + S21", "S11 + S21"}, {"S11 only", "Tylko S11"}, {"S21 only", "Tylko S21"},
+        {"Import .s1p/.s2p (simulator)", "Import .s1p/.s2p (symulator)"}, {"Device under test", "Badane urządzenie"},
+        // stimulus
+        {"Frequency", "Częstotliwość"}, {"Start (MHz)", "Start (MHz)"}, {"Stop (MHz)", "Stop (MHz)"},
+        {"Center (MHz)", "Środek (MHz)"}, {"Span (MHz)", "Rozpiętość (MHz)"},
+        {"Zoom out ×2", "Pomniejsz ×2"}, {"Zoom in ×2", "Powiększ ×2"},
+        {"Points", "Punkty"}, {"Custom points", "Własne punkty"}, {"Mode", "Tryb"},
+        {"Linear", "Liniowy"}, {"Logarithmic", "Logarytmiczny"}, {"CW (zero span)", "CW (zerowa rozpiętość)"},
+        {"Sweep averaging", "Uśrednianie przemiatania"}, {"CW freq (MHz)", "Częstotliwość CW (MHz)"}, {"Band presets", "Presety pasm"},
+        {"Off", "Wyłączone"},
+        // display
+        {"Traces", "Ślady"}, {"Chart", "Wykres"}, {"Rectangular", "Prostokątny"}, {"Smith / polar", "Smith / biegunowy"},
+        {"Overlay (rect + Smith)", "Nakładka (prostokątny + Smith)"}, {"Scale (active trace)", "Skala (aktywny ślad)"},
+        {"Rectangular + Smith (overlay)", "Prostokątny + Smith (nakładka)"},
+        {"Auto scale", "Skala automatyczna"}, {"Scale/div", "Skala/działkę"}, {"Ref value", "Wartość odniesienia"}, {"Ref pos", "Pozycja odn."},
+        {"Auto once", "Automatycznie raz"}, {"Default", "Domyślne"}, {"Memory (A–D)", "Pamięć (A–D)"},
+        {"Store", "Zapisz"}, {"Clear", "Wyczyść"}, {"empty", "puste"},
+        {"Import reference (.s1p/.s2p)...", "Import odniesienia (.s1p/.s2p)..."},
+        {"Time domain (TDR/DTF)", "Dziedzina czasu (TDR/DTF)"}, {"Enable TDR", "Włącz TDR"},
+        {"Window", "Okno"}, {"Velocity factor", "Współczynnik prędkości"}, {"X axis", "Oś X"}, {"Y axis", "Oś Y"},
+        {"Max distance (m)", "Maks. odległość (m)"}, {"Charts", "Wykresy"}, {"Layout", "Układ"},
+        {"Impedance (Ω)", "Impedancja (Ω)"}, {"Distance", "Odległość"}, {"Time", "Czas"},
+        {"Impulse (bandpass)", "Impuls (pasmo przepustowe)"}, {"Step", "Skok"}, {"Rectangular window", "Okno prostokątne"},
+        // Smith chart readout formats (WebVNA SmithChart "Smith marker readout" + "Y grid")
+        {"Smith marker readout", "Odczyt znacznika Smith"}, {"Show admittance grid", "Pokaż siatkę admitancji"},
+        {"R + L/C", "R + L/C"}, {"R + jX", "R + jX"}, {"G + jB", "G + jB"}, {"Rp + jXp", "Rp + jXp"},
+        {"Rp + L/C", "Rp + L/C"}, {"Lin ∠", "Liniowy ∠"}, {"Log ∠", "Logarytmiczny ∠"}, {"Re + Im", "Re + Im"},
+        // markers
+        {"Enabled", "Włączony"}, {"Search on", "Szukaj na"}, {"Tracking", "Śledzenie"}, {"No tracking", "Bez śledzenia"},
+        {"Search", "Szukaj"}, {"Δ ref", "Δ odn."}, {"All off", "Wszystko wyłączone"}, {"Operations", "Operacje"},
+        {"Marker tracking", "Śledzenie znacznika"}, {"Max", "Maks."}, {"Min", "Min."},
+        // measure
+        {"Analysis", "Analiza"}, {"Limit test", "Test granic"}, {"Enable limit test", "Włącz test granic"},
+        {"Test trace", "Ślad testowy"}, {"Upper limit", "Granica górna"}, {"Lower limit", "Granica dolna"},
+        {"+ Add point", "+ Dodaj punkt"}, {"No points: this limit is ignored.", "Brak punktów: ta granica jest pomijana."},
+        // calibrate
+        {"Open", "Otwarte"}, {"Short", "Zwarcie"}, {"Load", "Obciążenie"}, {"Isolation", "Izolacja"}, {"Thru", "Przelot"},
+        {"Reset", "Reset"}, {"Done (apply)", "Gotowe (zastosuj)"}, {"Discard", "Odrzuć"},
+        {"Apply calibration", "Zastosuj kalibrację"}, {"Use device's own calibration", "Użyj kalibracji urządzenia"},
+        {"Cal range → sweep", "Zakres kal. → przemiatanie"}, {"Enhanced response (S21)", "Wzmocniona odpowiedź (S21)"},
+        {"Electronic calibration...", "Kalibracja elektroniczna..."}, {"Calibration coefficients", "Współczynniki kalibracji"},
+        {"Ideal", "Idealne"}, {"Import", "Import"}, {"Export", "Eksport"},
+        // files
+        {"Touchstone format", "Format Touchstone"}, {"File name prefix", "Prefiks nazwy pliku"},
+        {"Save S1P", "Zapisz S1P"}, {"Save S2P", "Zapisz S2P"}, {"Save CSV", "Zapisz CSV"},
+        {"Import .s1p/.s2p as reference...", "Import .s1p/.s2p jako odniesienie..."},
+        {"Export settings...", "Eksportuj ustawienia..."}, {"Import settings...", "Importuj ustawienia..."},
+        {"Reset all settings", "Resetuj wszystkie ustawienia"}, {"Save every sweep as Touchstone", "Zapisuj każde przemiatanie jako Touchstone"},
+        {"Folder...", "Folder..."}, {"Language", "Język"}, {"Choose chart as PNG", "Wybierz wykres jako PNG"},
+        {"Save chart as PNG", "Zapisz wykres jako PNG"}, {"Fill chart area", "Wypełnij obszar wykresu"}, {"Restore layout", "Przywróć układ"},
+        {"Fullscreen", "Pełny ekran"},
+        // chart axes / plots (set dynamically by ChartPane, so the code calls trx() on them)
+        {"Frequency (MHz)", "Częstotliwość (MHz)"}, {"Time (s)", "Czas (s)"}, {"Distance (m)", "Odległość (m)"},
+        {"TDR (dB)", "TDR (dB)"}, {"TDR", "TDR"}, {"PASS", "ZDANY"}, {"FAIL", "NIEZDANY"},
+        // TDR / DTF options
+        {"Time domain (TDR / DTF)", "Dziedzina czasu (TDR / DTF)"},
+        {"Low-pass impulse", "Impuls dolnoprzepustowy"}, {"Low-pass step", "Skok dolnoprzepustowy"}, {"Band-pass", "Pasmo przepustowe"},
+        {"Minimum (rect)", "Minimalne (prostokątne)"}, {"Normal (Kaiser 6)", "Normalne (Kaiser 6)"},
+        {"Maximum (Kaiser 13)", "Maksymalne (Kaiser 13)"},
+        {"dB", "dB"}, {"dB/Angle", "dB/kąt"}, {"Mag/Angle", "Moduł/kąt"},
+        {"Real/Imag", "Część rzeczywista/urojona"}, {"Linear ρ", "Liniowy ρ"},
+        {"Impedance (step)", "Impedancja (skok)"}, {"Max distance (m, 0 = all)", "Maks. odległość (m, 0 = wszystko)"},
+        // measure analyses
+        {"SWR band", "Pasmo SWR"}, {"Resonances", "Rezonanse"}, {"L/C match", "Dopasowanie L/C"},
+        {"Filter (S21)", "Filtr (S21)"}, {"Crystal (S21)", "Rezonator (S21)"}, {"Cable (S11)", "Kabel (S11)"},
+        {"Series LC (S21)", "Szeregowe LC (S21)"}, {"Shunt LC (S21)", "Równoległe LC (S21)"},
+        {"Select an analysis.", "Wybierz analizę."}, {"No sweep data yet.", "Brak danych przemiatania."}, {"Best match: {0} · VSWR {1} · {2} · RL {3} dB", "Najlepsze dopasowanie: {0} · WFS {1} · {2} · RL {3} dB"}, {"VSWR < 2: {0} – {1} ({2}, {3} %)", "WFS < 2: {0} – {1} ({2}, {3} %)"}, {"VSWR ≤ 2 across the sweep.", "WFS ≤ 2 w całym przemiataniu."}, {"Results are shown under the charts and update with every sweep.", "Wyniki są pokazywane pod wykresami i aktualizowane przy każdym przemiataniu."},
+        // marker operations
+        {"Add marker", "Dodaj znacznik"}, {"Remove", "Usuń"}, {"Remove this point", "Usuń ten punkt"},
+        {"Normalize", "Normalizuj"}, {"Normalize peak", "Normalizuj do szczytu"},
+        {"Data", "Dane"}, {"Data + memory", "Dane + pamięć"}, {"Data / memory", "Dane / pamięć"},
+        {"Data − memory", "Dane − pamięć"}, {"No memory", "Bez pamięci"},
+        {"Trace colour", "Kolor śladu"}, {"Ref position (div)", "Pozycja odniesienia (działki)"}, {"TR1 shows", "TR1 pokazuje"},
+        {"Peak left", "Szczyt lewy"}, {"Peak right", "Szczyt prawy"}, {"Valley left", "Dolina lewa"}, {"Valley right", "Dolina prawa"},
+        // header / dialogs
+        {"Run", "Uruchom"}, {"Stop", "Zatrzymaj"}, {"Connect", "Połącz"}, {"Disconnect", "Rozłącz"},
+        {"Connected:", "Połączono:"}, {"Not connected", "Nie połączono"}, {"Disconnected", "Rozłączono"}, {"Connecting…", "Łączenie…"},
+        {"Close", "Zamknij"}, {"Menu", "Menu"}, {"Error:", "Błąd:"}, {"Browse...", "Przeglądaj..."},
+        {"Upload", "Wgraj"}, {"Firmware", "Firmware"}, {"Device screenshot", "Zrzut ekranu urządzenia"},
+        {"Save PNG...", "Zapisz PNG..."}, {"not set", "nie ustawiono"}, {"Auto-save folder", "Folder autozapisu"},
+        {"Sweep error:", "Błąd przemiatania:"},
+        // calibrate dialogs
+        {"Coefficient set", "Zestaw współczynników"}, {"Calibration complete", "Kalibracja zakończona"},
+        {"Electronic calibration applied", "Zastosowano kalibrację elektroniczną"},
+        {"Measure open", "Zmierz otwarte"}, {"Measure short", "Zmierz zwarcie"},
+        {"Coefficients: Ideal", "Współczynniki: idealne"}, {"No calibration range yet", "Brak zakresu kalibracji"},
+        {"Refresh sets", "Odśwież zestawy"}, {"Port 1", "Port 1"}, {"Port 2", "Port 2"},
+        // floating panels + chart tooltips
+        {"Float this panel (drag the title bar too)", "Odłącz ten panel (możesz też przeciągnąć pasek tytułu)"},
+        {"Hide this panel", "Ukryj ten panel"},
+        {"Dock this panel back below the charts", "Przypnij ten panel z powrotem pod wykresy"},
+        {"Drag to resize", "Przeciągnij, aby zmienić rozmiar"},
+        {"Auto scale is on — click to keep the current range", "Skala automatyczna włączona — kliknij, aby zachować bieżący zakres"},
+        {"Leave fullscreen (Esc)", "Wyjdź z pełnego ekranu (Esc)"},
+        {"Trace the scale tools act on", "Ślad, na który działają narzędzia skali"},
+        {"Move the marker one sweep point down", "Przesuń znacznik o jeden punkt przemiatania w dół"},
+        {"Move the marker one sweep point up", "Przesuń znacznik o jeden punkt przemiatania w górę"},
+        // traces / files
+        {"Memory (stored traces)", "Pamięć (zapisane ślady)"}, {"Reference files", "Pliki odniesienia"},
+        {"Custom…", "Własne…"},
+        // theme / status bar (WebVNA Toolbar theme + LangSelect)
+        {"Theme", "Motyw"}, {"Auto", "Auto"}, {"Auto theme", "Motyw automatyczny"}, {"Light", "Jasny"}, {"Dark", "Ciemny"},
+        // sweep counters / log panel / legend
+        {"pts", "pkt"}, {"records", "rekordy"}, {"Log", "Dziennik"}, {"ref", "odn."},
+        {"Open the selected port", "Otwórz wybrany port"},
+        // stimulus panel labels + hints
+        {"Span ×2", "Rozpiętość ×2"}, {"Span /2", "Rozpiętość /2"}, {"CW frequency", "Częstotliwość CW"}, {"More than 1024 points are swept in 1024-point segments.", "Powyżej 1024 punktów jest przemiatane w segmentach po 1024 punkty."}, {"The device sweeps linearly; log sweeps are made from short linear segments and take longer.", "Urządzenie przemita liniowo; przemiatania logarytmiczne powstają z krótkich odcinków liniowych i trwają dłużej."}, {"Type MHz values (e.g. 435). Step {0}. Range {1} – {2}.", "Wpisz wartości w MHz (np. 435). Krok {0}. Zakres {1} – {2}."},
+        {"Full range", "Pełny zakres"},
+        // zero span (CW)
+        {"Sweep point", "Punkt przemiatania"}, {"Point {0}", "Punkt {0}"}, {"Zero span (CW): all points are measured at the same frequency.", "Zerowa rozpiętość (CW): wszystkie punkty są mierzone na tej samej częstotliwości."},
+        // simulator file replay, calibration badge, sweep/run tooltips
+        {"Device cal", "Kalibracja urządzenia"}, {"The device does its own calibration; it cannot report whether its error terms interpolate.", "Urządzenie wykonuje własną kalibrację; nie może zgłosić, czy jego wyrazy błędu są interpolowane."}, {"Out of cal range", "Poza zakresem kalibracji"}, {"Part of the sweep lies outside the calibrated range; the error terms are extrapolated there.", "Część przemiatania leży poza skalibrowanym zakresem; wyrazy błędu są tam ekstrapolowane."}, {"Interpolated", "Interpolacja"}, {"The sweep points differ from the calibration grid, so the error terms are interpolated.", "Punkty przemiatania różnią się od siatki kalibracji, więc wyrazy błędu są interpolowane."}, {"Calibrated", "Skalibrowany"}, {"Calibration applied point for point.", "Kalibracja zastosowana punkt po punkcie."}, {"Cal incomplete", "Kalibracja niekompletna"}, {"Standards are measured but not applied yet.", "Wzorce są zmierzone, ale jeszcze nie zastosowane."}, {"Cal off", "Kalibracja wyłączona"}, {"Calibration data exists but is switched off.", "Dane kalibracji istnieją, ale są wyłączone."}, {"Not calibrated", "Nieskalibrowany"}, {"No calibration applied: the traces show raw measurements.", "Brak kalibracji: ślady pokazują surowe pomiary."}, {"Calibration state - click to open the Calibrate panel", "Stan kalibracji — kliknij, aby otworzyć panel kalibracji"}, {"Start one sweep (Space)", "Wykonaj jedno przemiatanie (spacja)"}, {"Continuous sweep (R)", "Ciągłe przemiatanie (R)"}, {"Replay a measured Touchstone file as the simulated DUT", "Odtwórz zmierzony plik Touchstone jako symulowany badany obiekt"}, {"Import DUT file", "Importuj plik badanego obiektu"}, {"Connect the simulator first (Device panel), then import the file here.", "Najpierw połącz symulator (panel Urządzenie), potem zaimportuj tutaj plik."}, {"Cannot open {0}", "Nie można otworzyć {0}"}, {"Imported file: {0}", "Zaimportowany plik: {0}"}, {"{0} points", "{0} punktów"}, {"Simulator replaying {0}", "Symulator odtwarza {0}"}, {"Simulator replays the imported file {0} ({1} points)", "Symulator odtwarza zaimportowany plik {0} ({1} punktów)"}, {"Imported file", "Zaimportowany plik"}, {"Antenna", "Antena"}, {"Filter", "Filtr"}, {"Crystal", "Rezonator"}, {"Cable", "Kabel"}, {"RLC", "RLC"}, {"To show a Touchstone file as a trace, disconnect the device first, then connect the Simulator and import the file in the Device panel - the sweep range then follows the file.", "Aby pokazać plik Touchstone jako ślad, najpierw rozłącz urządzenie, następnie połącz symulator i zaimportuj plik w panelu Urządzenie — zakres przemiatania podąży wtedy za plikiem."},
+        // firmware update (DFU)
+        {"Firmware update (DFU)...", "Aktualizacja firmware (DFU)..."}, {"Firmware update (DFU)", "Aktualizacja firmware (DFU)"}, {"DFU device", "Urządzenie DFU"}, {"DFU device: {0}", "Urządzenie DFU: {0}"}, {"DFU device: none", "Urządzenie DFU: brak"}, {"No DFU device found", "Nie znaleziono urządzenia DFU"}, {"A DFU device was detected - firmware update is ready.", "Wykryto urządzenie DFU — można aktualizować firmware."}, {"Select a DFU device and a firmware file first.", "Najpierw wybierz urządzenie DFU i plik firmware."}, {"Put the device in DFU mode (restart with the jog/button held, or use its `dfu` command), then Refresh.", "Wprowadź urządzenie w tryb DFU (włącz z wciśniętym pokrętłem/przyciskiem lub polecenie dfu), potem Odśwież."}, {"Flash the bootloader of a VNA that is in DFU mode", "Wgraj bootloader VNA w trybie DFU"},
+        // serial-bootloader firmware update
+        {"Firmware update (bootloader)", "Aktualizacja firmware (bootloader)"}, {"The device is in bootloader (DFU) mode. Choose the LiteVNA firmware (.bin) and flash it.", "Urządzenie jest w trybie bootloadera (DFU). Wybierz firmware LiteVNA (.bin) i wgraj."}, {"Do not disconnect the device while flashing.", "Nie odłączaj urządzenia podczas wgrywania."}, {"Choose firmware file...", "Wybierz plik firmware..."}, {"Flash firmware", "Wgraj firmware"}, {"Flashed {0} ({1} bytes)...", "Wgrywanie {0} ({1} bajtów)..."}, {"Firmware flashed. The device is restarting...", "Firmware wgrany. Urządzenie restartuje się..."}, {"Flash failed: {0}", "Wgrywanie nieudane: {0}"}, {"This device is in bootloader mode - use the firmware update window.", "To urządzenie jest w trybie bootloadera - użyj okna aktualizacji firmware."}, {"This is a DFU (bootloader) device - use the firmware update window to flash it.", "To urządzenie DFU (bootloader) - do wgrania użyj okna aktualizacji firmware."},
+        // firmware update log lines
+        {"Found {0} DFU device(s).", "Znaleziono urządzeń DFU: {0}."}, {"Choose firmware", "Wybierz firmware"}, {"Uploading {0} to {1}...", "Wysyłanie {0} do {1}..."}, {"OK", "OK"}, {"{0} ({1} bytes)", "{0} ({1} bajtów)"},
+        {"LiteVNA in DFU/bootloader mode", "LiteVNA w trybie DFU/bootloader"},
+        // firmware update progress steps / results
+        {"Reading", "Odczyt"}, {"Erasing", "Kasowanie"}, {"Writing", "Zapis"}, {"Verifying", "Weryfikacja"}, {"Flashing", "Wgrywanie"}, {"Firmware written and verified", "Firmware zapisany i sprawdzony"}, {"Firmware written", "Firmware zapisany"}, {"The device starts its firmware", "Urządzenie uruchamia firmware"}, {"Upload failed", "Przesyłanie nieudane"},
+        // markers panel (search/tracking, operations, readout)
+        {"Peak ◀", "Szczyt ◀"},
+        {"Peak ▶", "Szczyt ▶"},
+        {"Valley ◀", "Dolina ◀"},
+        {"Valley ▶", "Dolina ▶"},
+        {"Marker {0}", "Znacznik {0}"},
+        {"Marker frequency: digits in MHz, or a kHz/MHz/GHz suffix", "Częstotliwość znacznika: wartość w MHz lub z sufiksem kHz/MHz/GHz"},
+        {"Show every marker relative to the Δ reference", "Pokazuj wszystkie znaczniki względem odniesienia Δ"},
+        {"To start", "→ Początek"},
+        {"To stop", "→ Koniec"},
+        {"To centre", "→ Środek"},
+        {"To span", "→ Rozpiętość"},
+        {"To delay", "→ Opóźnienie"},
+        {"Set the sweep start to this marker", "Ustaw początek przemiatania na częstotliwość tego znacznika"},
+        {"Set the sweep stop to this marker", "Ustaw koniec przemiatania na częstotliwość tego znacznika"},
+        {"Centre the sweep on this marker", "Wyśrodkuj przemiatanie na tym znaczniku"},
+        {"Span between this marker and the delta reference (or the centre)", "Rozpiętość między tym znacznikiem a odniesieniem Δ (lub środkiem)"},
+        {"Add the group delay at the marker to the electrical delay", "Dodaj opóźnienie grupowe na znaczniku do opóźnienia elektrycznego"},
+        // tooltips / labels that were still hard-coded in the UI code
+        {"Assumes an ideal open/short.", "Zakłada idealne otwarte/zwarcie."},
+        {"Background transparency of the floating panel", "Przezroczystość tła pływającego panelu"},
+        {"Both", "Obie"},
+        {"Cable velocity factor (used by the cable analysis)", "Współczynnik prędkości kabla (używany w analizie kabla)"},
+        {"Calibration state — click to open the Calibrate panel", "Stan kalibracji — kliknij, aby otworzyć panel kalibracji"},
+        {"Chart {0}", "Wykres {0}"},
+        {"Clear {0}", "Wyczyść {0}"},
+        {"Connect the built-in simulator (no hardware)", "Połącz wbudowany symulator (bez sprzętu)"},
+        {"Delete M{0}", "Usuń M{0}"},
+        {"Drop the staged measurements and the active calibration", "Odrzuć zmierzone wzorce i bieżącą kalibrację"},
+        {"Electronic calibration (LibreCAL)", "Kalibracja elektroniczna (LibreCAL)"},
+        {"Float log panel", "Odłącz panel dziennika"},
+        {"Float markers panel", "Odłącz panel znaczników"},
+        {"Import .s1p/.s2p...", "Importuj .s1p/.s2p..."},
+        {"LiteVNA only: read the device-calibrated data (DATA_MODE 3)", "Tylko LiteVNA: odczyt danych skalibrowanych przez urządzenie (DATA_MODE 3)"},
+        {"Load C first (C− before L)", "Najpierw C (C− przed L)"},
+        {"Load cal slot...", "Wczytaj slot kalibracji..."},
+        {"Log every serial transfer as hex bytes in the log dock", "Zapisuj każdy transfer szeregowy jako bajty szesnastkowe w dzienniku"},
+        {"Memory {0}", "Pamięć {0}"},
+        {"Port extension / electrical delay", "Rozszerzenie portu / opóźnienie elektryczne"},
+        {"Save cal slot...", "Zapisz slot kalibracji..."},
+        {"Set the sweep to the range the calibration covers", "Ustaw przemiatanie na zakres objęty kalibracją"},
+        {"Show calibrated traces; turn off to see the raw measurement", "Pokazuj skalibrowane ślady; wyłącz, aby zobaczyć surowy pomiar"},
+        {"Store {0}", "Zapisz w {0}"},
+        {"Throw away the standards measured since the last apply", "Odrzuć wzorce zmierzone od ostatniego zastosowania"},
+        {"Transform rectangular traces to time domain", "Przekształć prostokątne ślady w domenę czasu"},
+        {"nanoVNA IF bandwidth (firmware menu entries)", "Szerokość pasma IF nanoVNA (pozycje menu firmware)"},
+        {"(no ports)", "(brak portów)"},
+        {"(no LibreCAL found)", "(nie znaleziono LibreCAL)"},
+        {"0 = all", "0 = wszystko"},
+        {"CAL: none", "CAL: brak"},
+        // scale section labels
+        {"Scale — TR{0}", "Skala — TR{0}"}, {"Scale/div{0}", "Skala/działka{0}"}, {"Ref value{0}", "Wartość odn.{0}"},
+        // device status line
+        {"Screenshot not supported", "Zrzut ekranu nieobsługiwany"}, {"Set clock not supported", "Ustawianie zegara nieobsługiwane"}, {"Clock set", "Zegar ustawiony"}, {"Device calibration is only available on a LiteVNA", "Kalibracja urządzenia dostępna tylko dla LiteVNA"}, {"No serial port found - plug the VNA in and try again", "Nie znaleziono portu szeregowego — podłącz VNA i spróbuj ponownie"}, {"Simulator  ·  synthetic DUT", "Symulator  ·  syntetyczny DUT"}, {"Connect a device first", "Najpierw podłącz urządzenie"}, {"Device disconnected ({0})", "Urządzenie rozłączone ({0})"}, {"Error: {0}", "Błąd: {0}"},
+        {"Optional. Measure with both ports left open (no through connected); it only improves S21 on leaky setups.", "Opcjonalne. Pomiar przy obu portach otwartych (bez through); poprawia S21 tylko przy przecieku między portami."},
+        {"Isolation (optional)", "Izolacja (opcjonalnie)"},
+        {"Connection", "Połączenie"}, {"Status", "Stan"}, {"Port mapping", "Mapowanie portów"}, {"Calibration", "Kalibracja"}, {"Found {0} coefficient set(s).", "Znaleziono zestawów współczynników: {0}."},
+        {"Connected", "Połączono"},
+        {"Module", "Moduł"},
+    };
+    return d;
+}

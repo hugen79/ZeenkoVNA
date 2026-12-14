@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config \
+            qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev libusb-1.0-0-dev \
+            || sudo apt-get install -y build-essential cmake pkg-config \
+            qt6-base-dev qt6-serialport-dev libgl1-mesa-dev libusb-1.0-0-dev
+      - name: Build, test and package
+        run: ./build-linux.sh --package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: ZeenkoVNA-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 (MSVC 2022, Qt 6.10.3)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Qt 6.10.3 (msvc2022_64 + SerialPort)
+        shell: bash
+        run: |
+          python -m pip install aqtinstall
+          python -m aqt install-qt windows desktop 6.10.3 win64_msvc2022_64 -O C:/Qt --archives qtbase
+          python -m aqt install-qt windows desktop 6.10.3 win64_msvc2022_64 -O C:/Qt -m qtserialport
+      - name: Build, test and package
+        shell: cmd
+        run: build-msvc.bat dist
+      - name: Pack as 7z
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          SEVEN="C:/Program Files/7-Zip/7z.exe"
+          if [ ! -x "$SEVEN" ]; then choco install 7zip -y; fi
+          (cd dist-msvc && "$SEVEN" a -t7z -mx=9 "../ZeenkoVNA-${VERSION}-win64.7z" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: ZeenkoVNA-*-win64.7z
+          if-no-files-found: error
+
+  macos:
+    name: macOS x86_64 (runs on Apple Silicon through Rosetta)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Qt 6.10.3 (macOS) and libusb
+        run: |
+          python -m pip install aqtinstall
+          python -m aqt install-qt mac desktop 6.10.3 clang_64 -O "$HOME/Qt" --archives qtbase
+          python -m aqt install-qt mac desktop 6.10.3 clang_64 -O "$HOME/Qt" -m qtserialport
+          brew install libusb pkg-config
+      - name: Build and test
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/macos"
+          cmake --build build --parallel 3
+          ./build/tst_core
+      - name: Deploy application bundle
+        run: |
+          "$HOME/Qt/6.10.3/macos/bin/macdeployqt" build/ZeenkoVNA.app -dmg -always-overwrite
+          VERSION="${GITHUB_REF_NAME#v}"
+          mv build/ZeenkoVNA.dmg "ZeenkoVNA-${VERSION}-macos.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: ZeenkoVNA-*-macos.dmg
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: ZeenkoVNA ${{ github.ref_name }}
+          body: |
+            First public release. Qt 6 desktop VNA app for nanoVNA-H/H4, LiteVNA, LibreVNA.
+
+            Assets:
+
+            - **Windows x64** (MSVC ABI): `ZeenkoVNA-<version>-win64.7z` — extract with 7-Zip,
+              run `ZeenkoVNA.exe`. Self-contained (Qt DLLs and VC runtime included).
+            - **Linux x86_64**: `ZeenkoVNA-<version>-linux-x86_64.tar.gz` — `sudo tar -xzf … -C /`,
+              needs the distribution's Qt 6, Qt Serial Port and libusb packages.
+            - **macOS x86_64**: `ZeenkoVNA-<version>-macos.dmg` — open the image and drag
+              `ZeenkoVNA` to Applications (runs on Apple Silicon through Rosetta).
+
+            The user manuals (Chinese and English, PDF and Markdown) are in `docs/` in the repository.
+          files: artifacts/*
+          fail_on_unmatched_files: true

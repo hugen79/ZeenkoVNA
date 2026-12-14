@@ -1,0 +1,25 @@
+# ZeenkoVNA udev rules: LiteVNA / nanoVNA-H/H4 / LibreCAL
+#
+#   sudo cp 99-zeenkovna.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=tty
+#   # then unplug and replug the device
+#
+# MODE+GROUP  : members of dialout can read/write the port (add yourself: sudo usermod -aG dialout $USER)
+# TAG+=uaccess: the user logged into the desktop session gets an ACL, no group change needed
+# SYMLINK     : stable name, e.g. /dev/litevna
+# ID_MM_*     : keep ModemManager from probing the port with AT commands (it corrupts the binary
+#               protocol, which shows up as a sweep that stalls or a device that disconnects)
+
+# LiteVNA (Cypress CDC)            04b4:0008
+SUBSYSTEM=="tty", ATTRS{idVendor}=="04b4", ATTRS{idProduct}=="0008", MODE="0660", GROUP="dialout", TAG+="uaccess", SYMLINK+="litevna", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+
+# nanoVNA-H / H4 (STM32 VCP)       0483:5740
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE="0660", GROUP="dialout", TAG+="uaccess", SYMLINK+="nanovna", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+
+# LibreCAL (SCPI over CDC)         1209:4122
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4122", MODE="0660", GROUP="dialout", TAG+="uaccess", SYMLINK+="librecal", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+
+# STM32 DFU bootloader (raw USB device, used by the firmware updater through libusb).
+# The tty rules above do not apply: in DFU mode the device exposes no serial port.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", MODE="0660", GROUP="dialout", TAG+="uaccess"

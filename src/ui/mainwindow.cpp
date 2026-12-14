@@ -1,0 +1,8068 @@
+#include "mainwindow.h"
+#include "buildinfo.h"
+#include "core/deviceservice.h"
+#include "core/librevna/device.h"
+#include "collapsiblesection.h"
+#include "core/analysis.h"
+#include "core/calslot.h"
+#include "core/export.h"
+#include "core/librecal.h"
+#include "core/panelcaps.h"
+#include "core/settings.h"
+#include "core/simulator.h"
+#include "core/log.h"
+#include "core/units.h"
+#include "core/vna.h"
+#include "ecaldialog.h"
+#include "firmwaredialog.h"
+#include "serialflashdialog.h"
+#include "dfu/dfuusb.h"
+#include "i18n.h"
+#include "panelhost.h"
+
+#include <QAction>
+#include <QActionGroup>
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QHeaderView>
+#include <QHash>
+#include <QPalette>
+#include <QTableWidget>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QColorDialog>
+#include <QDateTime>
+#include <QCloseEvent>
+#include <QDir>
+#include <QAbstractSpinBox>
+#include <QDialog>
+#include <QDockWidget>
+#include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QIcon>
+#include <QLineEdit>
+#include <QPainter>
+#include <QPixmap>
+#include <QScreen>
+#include <QSignalBlocker>
+#include <QFile>
+#include <QFileDialog>
+#include <QFrame>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QInputDialog>
+#include <QMouseEvent>
+#include <QResizeEvent>
+#include <QGuiApplication>
+#include <QSaveFile>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QDateTime>
+#include <QShowEvent>
+#include <QSizeGrip>
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <windowsx.h>
+#endif
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSerialPortInfo>
+#include <QShortcut>
+#include <QSignalBlocker>
+#include <QElapsedTimer>
+#include <QScrollBar>
+#include <QSpinBox>
+#include <QSplitter>
+#include <QStringList>
+#include <QTimer>
+#include <QTextStream>
+#include <QToolBar>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+
+#ifndef APP_VERSION
+#define APP_VERSION "1.0"
+#endif
+
+namespace {
+
+// ZEENKOVNA_LOG_TIMING=1 turns on the timing diagnostics (event-loop stalls, repaint cost, sweep
+// pacing). Read once: the checks sit in per-frame code paths.
+bool timingEnabled()
+{
+    static const bool on = qEnvironmentVariableIsSet("ZEENKOVNA_LOG_TIMING");
+    return on;
+}
+
+void applyFormatScaleDefaults(TraceSpec &t)
+{
+    const FormatScaleDefaults s = scaleDefaultsForFormat(t.fmt);
+    t.autoScale = s.autoOn;
+    t.perDiv = s.perDiv;
+    t.ref = s.ref;
+    t.refPos = s.refPos;
+}
+
+QString channelLabel(int channel)
+{
+    static const char *names[] = {"S11", "S21", "S12", "S22"};
+    return QString::fromLatin1(names[qBound(0, channel, 3)]);
+}
+
+double sweepDifference(const QVector<SweepPoint> &a, const QVector<SweepPoint> &b)
+{
+    if (a.size() != b.size() || a.isEmpty())
+        return std::numeric_limits<double>::infinity();
+    QVector<double> diffs;
+    diffs.reserve(a.size());
+    for (int i = 0; i < a.size(); ++i) {
+        const double d11 = std::abs(a[i].s11 - b[i].s11);
+        const double d21 = std::abs(a[i].s21 - b[i].s21);
+        diffs << std::max({d11, d21, std::abs(a[i].s12 - b[i].s12), std::abs(a[i].s22 - b[i].s22)});
+    }
+    std::sort(diffs.begin(), diffs.end());
+    return diffs[diffs.size() / 2];
+}
+
+bool sweepsDiffer(const QVector<SweepPoint> &a, const QVector<SweepPoint> &b, double threshold)
+{
+    return sweepDifference(a, b) > threshold;
+}
+
+// Chart arrangements, in the WebVNA DisplayPanel LayoutIcon() order and geometry (22×16 box):
+// 0 left/right, 1 top/bottom, 2 two-on-top, 3 one-on-top, 4 two-on-left, 5 one-on-left.
+struct LayoutShape {
+    int count;
+    double rects[4][4];
+};
+const LayoutShape kLayoutShapes[8] = {
+    {1, {{0.5, 0.5, 21, 15}, {0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}},
+    {2, {{0.5, 0.5, 9, 15}, {12.5, 0.5, 9, 15}, {0, 0, 0, 0}, {0, 0, 0, 0}}},
+    {2, {{0.5, 0.5, 21, 6.5}, {0.5, 9, 21, 6.5}, {0, 0, 0, 0}, {0, 0, 0, 0}}},
+    {3, {{0.5, 0.5, 9, 6.5}, {12.5, 0.5, 9, 6.5}, {0.5, 9, 21, 6.5}, {0, 0, 0, 0}}},
+    {3, {{0.5, 0.5, 21, 6.5}, {0.5, 9, 9, 6.5}, {12.5, 9, 9, 6.5}, {0, 0, 0, 0}}},
+    {3, {{0.5, 0.5, 9, 6.5}, {0.5, 9, 9, 6.5}, {12.5, 0.5, 9, 15}, {0, 0, 0, 0}}},
+    {3, {{0.5, 0.5, 9, 15}, {12.5, 0.5, 9, 6.5}, {12.5, 9, 9, 6.5}, {0, 0, 0, 0}}},
+    {4, {{0.5, 0.5, 9, 6.5}, {12.5, 0.5, 9, 6.5}, {0.5, 9, 9, 6.5}, {12.5, 9, 9, 6.5}}},
+};
+
+// Tiny box diagram for a chart arrangement (the icon of the Display tab layout picker).
+QIcon layoutIcon(int shape)
+{
+    QPixmap pm(26, 20);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setPen(QPen(QColor(0xc8, 0xc8, 0xce), 1.0));
+    p.setBrush(QColor(0x2c, 0x2c, 0x33));
+    const double sx = 26.0 / 22.0, sy = 20.0 / 16.0;
+    const LayoutShape &s = kLayoutShapes[shape < 0 || shape > 5 ? 0 : shape];
+    for (int i = 0; i < s.count; ++i)
+        p.drawRect(QRectF(s.rects[i][0] * sx, s.rects[i][1] * sy, s.rects[i][2] * sx, s.rects[i][3] * sy));
+    p.end();
+    return QIcon(pm);
+}
+
+// Marker table header that paints a section label in the colour of the trace it belongs to.
+// QHeaderView draws its section text from the style/palette and ignores Qt::ForegroundRole (the
+// app-wide stylesheet forces one colour), so the labelled sections are painted by hand: the
+// background comes from the style, the text in the trace colour.
+class TraceHeader : public QHeaderView {
+public:
+    explicit TraceHeader(QWidget *parent = nullptr) : QHeaderView(Qt::Horizontal, parent) {}
+
+    void setSectionColors(const QHash<int, QColor> &colors)
+    {
+        m_colors = colors;
+        viewport()->update();
+    }
+
+protected:
+    void paintSection(QPainter *painter, const QRect &rect, int logicalIndex) const override
+    {
+        const auto it = m_colors.constFind(logicalIndex);
+        if (it == m_colors.constEnd() || !it.value().isValid() || rect.isEmpty()) {
+            QHeaderView::paintSection(painter, rect, logicalIndex);
+            return;
+        }
+        QStyleOptionHeader opt;
+        initStyleOption(&opt);
+        opt.rect = rect;
+        opt.section = logicalIndex;
+        opt.state |= QStyle::State_Enabled;
+        opt.text.clear();   // the label is drawn below, in the trace colour
+        style()->drawControl(QStyle::CE_HeaderSection, &opt, painter, this);
+
+        const QRect label = style()->subElementRect(QStyle::SE_HeaderLabel, &opt, this);
+        const QString text = model() ? model()->headerData(logicalIndex, orientation(), Qt::DisplayRole).toString()
+                                     : QString();
+        painter->save();
+        painter->setPen(it.value());
+        painter->setFont(font());
+        painter->drawText(label, Qt::AlignVCenter | Qt::AlignLeft,
+                          QFontMetrics(font()).elidedText(text, Qt::ElideRight, label.width()));
+        painter->restore();
+    }
+
+private:
+    QHash<int, QColor> m_colors;
+};
+
+// Narrowest the right-hand tab column may get; the section buttons ("Calibrate") still fit.
+constexpr int kSidePanelMinWidth = 110;
+// Tab row heights: 54 px is the normal look, 38 px is the floor the column may shrink to before the
+// window itself refuses to get shorter (the layout's minimum size follows from this).
+constexpr int kTabButtonHeight = 54;
+constexpr int kTabButtonMinHeight = 38;
+
+// A one pixel light edge line drawn inside the window. The window is frameless (the native frame
+// is invisible), so without this it has no visible border at all, unlike every other desktop
+// window; it is drawn as a transparent-for-mouse overlay so the native resize hit-test still works.
+// Keeps the outline overlay of a panel dialog in step with its size.
+class PanelResizeWatch : public QObject {
+public:
+    explicit PanelResizeWatch(QObject *parent) : QObject(parent) {}
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if (e->type() == QEvent::Resize || e->type() == QEvent::Show) {
+            if (auto *w = qobject_cast<QWidget *>(o)) {
+                if (auto *frame = w->findChild<QWidget *>(QStringLiteral("windowFrame"))) {
+                    frame->setGeometry(w->rect());
+                    frame->raise();
+                }
+            }
+        }
+        return QObject::eventFilter(o, e);
+    }
+};
+
+class WindowFrameOverlay : public QWidget {
+public:
+    explicit WindowFrameOverlay(QWidget *parent, int width = 1) : QWidget(parent), m_width(width)
+    {
+        setObjectName(QStringLiteral("windowFrame"));
+        setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        setAttribute(Qt::WA_NoSystemBackground, true);
+        setAutoFillBackground(false);
+        setFocusPolicy(Qt::NoFocus);
+        // The application style sheet paints a background on every QWidget; this overlay must stay
+        // transparent except for its edge line, or it would hide the whole window.
+        setStyleSheet(QStringLiteral("background: transparent; border: none;"));
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        // Corners stay square: a rounded window would need a translucent top level window.
+        p.setPen(QPen(themeColors().windowBorder, 1));
+        const int w = width(), h = height();
+        if (w < 2 || h < 2)
+            return;
+        // Four explicit lines so every edge lands on the outermost pixel.
+        const int w1 = w - 1, h1 = h - 1;
+        for (int i = 0; i < m_width; ++i) {
+            p.drawLine(i, i, w1 - i, i);
+            p.drawLine(i, h1 - i, w1 - i, h1 - i);
+            p.drawLine(i, i, i, h1 - i);
+            p.drawLine(w1 - i, i, w1 - i, h1 - i);
+        }
+    }
+
+private:
+    int m_width = 1;
+};
+
+// Set a text that the application changes at runtime *and* that is a dictionary key
+// (Connect/Disconnect, Run/Stop, the sweep counter …). Remembering the English source together with
+// what we applied keeps retranslateWidgets() from mistaking our own translation for a new source.
+void setKeyText(QObject *o, const QString &en)
+{
+    if (!o)
+        return;
+    const QString shown = trx(en);
+    o->setProperty("enText", en);
+    o->setProperty("appliedText", shown);
+    if (auto *b = qobject_cast<QAbstractButton *>(o))
+        b->setText(shown);
+    else if (auto *l = qobject_cast<QLabel *>(o))
+        l->setText(shown);
+}
+
+// Same as setKeyText() for tooltips that are dictionary keys.
+void setKeyTip(QWidget *w, const QString &en)
+{
+    if (!w)
+        return;
+    const QString shown = trx(en);
+    w->setProperty("enTip", en);
+    w->setProperty("appliedTip", shown);
+    w->setToolTip(shown);
+}
+
+struct PaneSpec {
+    ChartPane::Kind kind;
+    QString title;
+    Format fmt;
+    bool showS21 = false;
+};
+
+const QVector<QVector<PaneSpec>> &layoutPresets()
+{
+    static const QVector<QVector<PaneSpec>> presets = {
+        // 0: Smith + LOGMAG (default)
+        {
+            {ChartPane::Kind::Smith,     QStringLiteral("S11 · SMITH"),          Format::Smith,  false},
+            {ChartPane::Kind::Cartesian, QStringLiteral("S11 / S21 · LOGMAG"),   Format::LogMag, true},
+        },
+        // 1: Smith only
+        {
+            {ChartPane::Kind::Smith,     QStringLiteral("S11 · SMITH"),          Format::Smith,  false},
+        },
+        // 2: LOGMAG only
+        {
+            {ChartPane::Kind::Cartesian, QStringLiteral("S11 / S21 · LOGMAG"),   Format::LogMag, true},
+        },
+        // 3: 2x2 —Smith, LOGMAG, SWR, PHASE
+        {
+            {ChartPane::Kind::Smith,     QStringLiteral("S11 · SMITH"),          Format::Smith,  false},
+            {ChartPane::Kind::Cartesian, QStringLiteral("S11 / S21 · LOGMAG"),   Format::LogMag, true},
+            {ChartPane::Kind::Cartesian, QStringLiteral("S11 · SWR"),            Format::Swr,    false},
+            {ChartPane::Kind::Cartesian, QStringLiteral("S11 · PHASE"),          Format::Phase,  false},
+        },
+    };
+    return presets;
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
+{
+    setWindowTitle(QStringLiteral("ZeenkoVNA"));
+    resize(1280, 820);
+    m_kit = idealKit();
+
+    // Device I/O lives in its own thread: a blocking sweep then cannot stall the UI.
+    m_dev = new DeviceService;
+    connect(m_dev, &DeviceService::sweepPartial, this, [this](quint64 id, const QVector<SweepPoint> &pts) {
+        if (m_linkUp && m_activeSweepId == id) {
+            if (m_sweepWatchdog && m_sweepWatchdog->isActive())
+                m_sweepWatchdog->start();
+            publishPartial(pts);
+        }
+    });
+    connect(m_dev, &DeviceService::sweepFinished, this,
+            [this](quint64 id, const QVector<SweepPoint> &pts, const QString &err) {
+                if (m_activeSweepId != id)
+                    return; // stale queued completion must not satisfy a newer capture
+                m_activeSweepId = 0;
+                if (m_sweepWatchdog)
+                    m_sweepWatchdog->stop();
+                m_pendingCaptureId = id;
+                onSweepFinished(pts, err);
+            });
+    connect(m_dev, &DeviceService::deviceLost, this, &MainWindow::onDeviceLost);
+    connect(m_dev, &DeviceService::deviceRestarting, this, [this](const QString &port) {
+        if (!m_linkUp || m_dev->isOpen())
+            return;
+        waitForDeviceReconnect(port, false);
+        m_deviceLabel->setText(trx(QStringLiteral("Firmware flashed. The device is restarting...")));
+        logLine(LogLevel::Info, QStringLiteral("Waiting for LibreVNA to restart (%1)").arg(port));
+    });
+    connect(m_dev, &DeviceService::opened, this, &MainWindow::onDeviceOpened);
+    // The upload blocks sweeping: refresh the Sweep/Run buttons when it ends (or fails).
+    connect(m_dev, &DeviceService::flashFinished, this, [this](bool ok, const QString &) {
+        if (!ok)
+            return;
+        updateDeviceInfo();
+    });
+
+    m_traces.resize(8);
+    // Same factory defaults as "Reset all settings" (defaultAppSettings()): TR1 S11 LOGMAG on C1,
+    // TR2 S11 SWR, TR3 S11 SMITH on C2, TR4 S21 LOGMAG on C1; TR5..TR8 start hidden.
+    const AppSettings defaults = defaultAppSettings();
+    for (int i = 0; i < 8; ++i) {
+        m_traces[i].channel = defaults.traces[i].channel;
+        m_traces[i].fmt = Format(defaults.traces[i].fmt);
+        m_traces[i].chart = defaults.traces[i].chart;
+        m_traces[i].color = QColor(defaults.traces[i].color);
+        applyFormatScaleDefaults(m_traces[i]);
+    }
+    m_memories.resize(4);
+    m_memNames << QStringLiteral("A") << QStringLiteral("B") << QStringLiteral("C") << QStringLiteral("D");
+
+    buildMenus();
+    // WebVNA keeps no menu bar: the menus live behind the ☰button in the header.
+    m_hamburger = new QMenu(this);
+    for (QAction *a : menuBar()->actions())
+        if (a->menu())
+            m_hamburger->addMenu(a->menu());
+    menuBar()->hide();
+    buildToolbar();
+    // Frameless: the header bar acts as the window title bar (see eventFilter/resizeEvent).
+    setWindowFlag(Qt::FramelessWindowHint, true);
+    restoreWindowGeometry();
+
+    auto *central = new QWidget(this);
+    auto *hbox = new QHBoxLayout(central);
+    hbox->setContentsMargins(0, 0, 0, 0);
+    hbox->setSpacing(0);
+
+    // The chart column holds the charts and, below them, the marker table and the log dock,
+    // so those panels never extend under the right-hand tab column.
+    m_chartColumn = new QWidget(central);
+    m_chartColumnLayout = new QVBoxLayout(m_chartColumn);
+    m_chartColumnLayout->setContentsMargins(0, 0, 0, 0);
+    m_chartColumnLayout->setSpacing(0);
+    m_chartArea = new QWidget(m_chartColumn);
+    m_chartGrid = new QGridLayout(m_chartArea);
+    m_chartGrid->setContentsMargins(8, 8, 8, 8);
+    m_chartGrid->setSpacing(8);
+
+    QWidget *side = buildSidePanel();
+    m_sidePanel = side;
+    for (QAbstractSpinBox *sb : findChildren<QAbstractSpinBox *>())
+        sb->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    hbox->addWidget(m_chartColumn, 1);
+    hbox->addWidget(side, 0);
+    setCentralWidget(central);
+    // Width once the header has laid out (the window buttons are not sized before the first show).
+    QMetaObject::invokeMethod(this, [this] { alignSidePanel(); }, Qt::QueuedConnection);
+
+    // Start-up: the marker table header picks up the theme colours (the language is applied at the
+    // end of the constructor, once every widget exists).
+    syncUiCombos();
+    applyMarkerHeaderStyle();
+
+    // ZEENKOVNA_LOG_TIMING=1 also reports event-loop stalls: a 20 ms tick that arrives late means the
+    // UI thread was blocked (chart rebuild, paint or a synchronous device call).
+    if (timingEnabled()) {
+        auto *stall = new QTimer(this);
+        auto *last = new qint64(QDateTime::currentMSecsSinceEpoch());
+        connect(stall, &QTimer::timeout, this, [last] {
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            const qint64 gap = now - *last;
+            *last = now;
+            if (gap > 120)
+                std::fprintf(stderr, "TIMING stall: %lld ms\n", static_cast<long long>(gap));
+        });
+        stall->start(20);
+    }
+
+    m_timer = new QTimer(this);
+    m_timer->setSingleShot(true);
+    connect(m_timer, &QTimer::timeout, this, &MainWindow::runSweep);
+    m_sweepWatchdog = new QTimer(this);
+    m_sweepWatchdog->setSingleShot(true);
+    connect(m_sweepWatchdog, &QTimer::timeout, this, [this] {
+        if (!m_continuous || !m_sweepPending || !m_linkUp || m_pendingCapture)
+            return;
+        logLine(LogLevel::Warn, QStringLiteral("Continuous sweep stalled; retrying after the device worker becomes available"));
+        m_sweepPending = false;
+        runSweep();
+    });
+
+    // Esc leaves a fullscreen chart (the per-chart ⛶button enters it).
+    m_fsShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    m_fsShortcut->setContext(Qt::ApplicationShortcut);
+    m_fsShortcut->setEnabled(false);
+    connect(m_fsShortcut, &QShortcut::activated, this, &MainWindow::exitFullscreenChart);
+
+    // Panels below the charts: the marker table (drag its title bar to float it) and the
+    // log dock, which lives in the chart column so it never covers the tab buttons.
+    if (m_markerDeltaLabel)
+        m_markerDeltaLabel->hide();  // the panel title carries the Δ hint now
+    m_markerPanel = new PanelHost(trx(QStringLiteral("Markers")), m_markerTable, m_chartColumn);
+    m_markerPanel->setMinimumHeight(120);
+    m_markerPanel->setReferenceWidget(m_chartArea);
+    m_markerPanel->setExpandable(true);
+
+    // Measurement readout (the reference implementation's "Analysis" box): the measurement results live under the
+    // charts next to the marker table, not inside the Measure tab.
+    m_measureView = new QPlainTextEdit(m_chartColumn);
+    m_measureView->setReadOnly(true);
+    m_measureView->setFrameShape(QFrame::NoFrame);
+    m_measureView->setObjectName(QStringLiteral("measureView"));
+    // Same colours as the marker table it sits next to (the theme's window surface + normal text),
+    // instead of the dim label look it had inside the Measure tab.
+    {
+        QPalette pal = m_measureView->palette();
+        pal.setColor(QPalette::Base, themeColors().windowBg);
+        pal.setColor(QPalette::Text, themeColors().text);
+        m_measureView->setPalette(pal);
+    }
+    m_measureView->setPlainText(trx(QStringLiteral("No sweep data yet.")));
+    m_measurePanel = new PanelHost(trx(QStringLiteral("Analysis")), m_measureView, m_chartColumn);
+    // The readout uses the chart surface, so it reads as part of the plot area above it.
+    m_measurePanel->setTextSurface(themeColors().chartBg, themeColors().chartText);
+    m_measurePanel->setMinimumHeight(120);
+    m_measurePanel->setReferenceWidget(m_chartArea);
+    m_measurePanel->setExpandable(true);
+
+    // Markers 60 % / analysis 40 %, the WebVNA bottom grid kept for its readout row.
+    m_readoutSplit = new QSplitter(Qt::Horizontal, m_chartColumn);
+    m_readoutSplit->setObjectName(QStringLiteral("readoutSplit"));
+    m_readoutSplit->addWidget(m_markerPanel);
+    m_readoutSplit->addWidget(m_measurePanel);
+    m_readoutSplit->setStretchFactor(0, 3);
+    m_readoutSplit->setStretchFactor(1, 2);
+    m_readoutSplit->setSizes({600, 400});
+    m_readoutSplit->setChildrenCollapsible(false);
+
+    m_logView = new QPlainTextEdit(m_chartColumn);
+    m_logView->setReadOnly(true);
+    m_logView->setMaximumBlockCount(5000);
+    m_logView->setMinimumHeight(80);
+    m_logView->setObjectName(QStringLiteral("logView"));   // colours come from the theme style sheet
+    m_logPanel = new PanelHost(trx(QStringLiteral("Log")), m_logView, m_chartColumn);
+    m_logPanel->setClosable(true);
+    m_logPanel->setMinimumHeight(100);
+    m_logPanel->setReferenceWidget(m_chartArea);
+    m_logPanel->hide();
+
+    // Charts on top, then the marker table and the log; the splitter keeps them inside the
+    // chart column so the right-hand tab column is never covered.
+    auto *split = new QSplitter(Qt::Vertical, m_chartColumn);
+    m_chartSplit = split;
+    split->setObjectName(QStringLiteral("chartSplit"));
+    split->addWidget(m_chartArea);
+    split->addWidget(m_readoutSplit);
+    split->addWidget(m_logPanel);
+    split->setStretchFactor(0, 1);
+    split->setStretchFactor(1, 0);
+    split->setStretchFactor(2, 0);
+    split->setSizes({560, 170, 180});
+    split->setChildrenCollapsible(false);
+    m_chartColumnLayout->addWidget(split, 1);
+    connect(m_logPanel, &PanelHost::closed, this, [this] {
+        if (m_showLogCheck) {
+            const QSignalBlocker b(m_showLogCheck);
+            m_showLogCheck->setChecked(false);
+        }
+        if (m_actShowLog) {
+            const QSignalBlocker b(m_actShowLog);
+            m_actShowLog->setChecked(false);
+        }
+    });
+    if (m_markerPanel)
+        connect(m_markerPanel, &PanelHost::floatingChanged, this, [this] { scheduleSessionSave(); });
+    if (m_logPanel)
+        connect(m_logPanel, &PanelHost::floatingChanged, this, [this] { scheduleSessionSave(); });
+    if (m_measurePanel)
+        connect(m_measurePanel, &PanelHost::floatingChanged, this, [this] { scheduleSessionSave(); });
+    if (m_markerPanel)
+        connect(m_markerPanel, &PanelHost::expandRequested, this, [this] { setReadoutFocus(ReadoutFocus::Markers); });
+    if (m_measurePanel)
+        connect(m_measurePanel, &PanelHost::expandRequested, this, [this] { setReadoutFocus(ReadoutFocus::Analysis); });
+    setLogSink([this](LogLevel level, const QString &text) {
+        QMetaObject::invokeMethod(this, [this, level, text] { appendLog(int(level), text); }, Qt::QueuedConnection);
+    });
+
+    // device
+    connect(m_connectButton, &QPushButton::clicked, this, &MainWindow::toggleConnect);
+    connect(m_simButton, &QPushButton::clicked, this, &MainWindow::connectSimulator);
+    connect(m_dutCombo, &QComboBox::currentIndexChanged, this, &MainWindow::setSimDut);
+    // sweep
+    connect(m_sweepButton, &QPushButton::clicked, this, &MainWindow::sweepOnce);
+    connect(m_continuousButton, &QPushButton::toggled, this, &MainWindow::toggleContinuous);
+    // display
+    connect(m_logCheck, &QCheckBox::toggled, this, &MainWindow::applyLogX);
+    // calibration buttons are connected in buildSidePanel
+    // export
+    connect(m_saveS1P, &QPushButton::clicked, this, &MainWindow::saveS1P);
+    connect(m_saveS2P, &QPushButton::clicked, this, &MainWindow::saveS2P);
+    connect(m_saveCsv, &QPushButton::clicked, this, &MainWindow::saveCsv);
+
+    m_markers.resize(8);
+    m_markers[0].enabled = true;
+
+    rebuildCharts();
+    refreshPorts();
+    syncMarkerControls();
+    rebuildLimitEditors();
+    // Language + theme from the previous run: the selects follow the state, the marker table
+    // header picks up the theme colours and the English source texts are captured for switching.
+    m_langChoice = QSettings().value(QStringLiteral("ui/lang"), QStringLiteral("auto")).toString();
+    syncUiCombos();
+    applyMarkerHeaderStyle();
+    retranslateWidgets(this);
+    for (PanelHost *p : {m_markerPanel, m_measurePanel, m_logPanel})
+        if (p)
+            retranslateWidgets(p);
+    for (QWidget *w : {static_cast<QWidget *>(m_fwDialog), static_cast<QWidget *>(m_serialFlash)})
+        if (w)
+            retranslateWidgets(w);
+
+    // Window edge line (created last so it stays above the central widget and its children).
+    m_windowFrame = new WindowFrameOverlay(this);
+    m_savedToastTimer = new QTimer(this);
+    m_savedToastTimer->setSingleShot(true);
+    connect(m_savedToastTimer, &QTimer::timeout, this, [this] { if (m_savedToast) m_savedToast->hide(); });
+    updateWindowFrame();
+
+    updateCalLabel();       // paint the calibration badge for the initial (uncalibrated) state
+    syncDeviceControls();   // Sweep / Run stay hidden until a link is up
+
+    // Hot plug: while disconnected the port list re-enumerates itself every 2 s.
+    m_portTimer = new QTimer(this);
+    m_portTimer->setInterval(2000);
+    connect(m_portTimer, &QTimer::timeout, this, &MainWindow::pollPorts);
+    m_portTimer->start();
+
+    // Bring back what the user had last time (or the factory defaults on the first run).
+    restoreSession();
+
+    // Autosave: a getter-only comparison against the last snapshot, so an idle app writes nothing.
+    m_sessionTimer = new QTimer(this);
+    m_sessionTimer->setInterval(30000);
+    // Change-driven: the snapshot covers settings + geometry + layout, so a real edit is written
+    // within 30 s and an idle app writes nothing.
+    connect(m_sessionTimer, &QTimer::timeout, this, [this] {
+        if (sessionSnapshot() != m_lastSnapshot)
+            saveSession();
+    });
+    m_sessionTimer->start();
+    m_sessionSaveTimer = new QTimer(this);
+    m_sessionSaveTimer->setSingleShot(true);
+    m_sessionSaveTimer->setInterval(1500);
+    connect(m_sessionSaveTimer, &QTimer::timeout, this, &MainWindow::saveSession);
+    m_sessionReady = true;   // from here on a move/resize may be persisted
+    // The "Quit" menu action ends the event loop without a closeEvent(), so persist there too.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::saveSession);
+
+    // Resolve the theme once more now that every widget exists and force a full repaint: an earlier
+    // apply during start-up could leave the window painted with the previous palette while the side
+    // panels already use the new one (light panel next to a dark window).
+    applyThemeStyleSheet();
+    for (QWidget *w : findChildren<QWidget *>())
+        w->update();
+}
+
+MainWindow::~MainWindow()
+{
+    dockFloatingPanels();
+    if (m_dev) {
+        m_dev->shutdown();  // closes the device in the worker thread and stops it
+        delete m_dev;
+        m_dev = nullptr;
+    }
+    setLogSink({});
+}
+
+// Bring torn-out panels back into the window, so they are destroyed with it (a floating panel is
+// a parentless top-level widget and would otherwise survive after the main window closes).
+void MainWindow::dockFloatingPanels()
+{
+    if (m_markerPanel && m_markerPanel->isFloating())
+        m_markerPanel->setFloating(false);
+    if (m_measurePanel && m_measurePanel->isFloating())
+        m_measurePanel->setFloating(false);
+    if (m_logPanel && m_logPanel->isFloating())
+        m_logPanel->setFloating(false);
+}
+
+void MainWindow::closeEvent(QCloseEvent *e)
+{
+    saveSession();          // records the float state, so it has to run before docking
+    dockFloatingPanels();   // a floating panel is a parentless window: destroy it with the app
+    QMainWindow::closeEvent(e);
+}
+
+// Everything the user changed (sweep, traces, markers, limit test, measure mode, layout) is kept in
+// one JSON blob under session/. Written on close and by the autosave timer, so a crash loses at most
+// the last few seconds of tweaking.
+// The session log lives next to the settings (AppDataLocation) so a "it did not remember" report can
+// be checked without a debugger: it records every restore and every save.
+void MainWindow::sessionLog(const QString &line)
+{
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (dir.isEmpty())
+        return;
+    QDir().mkpath(dir);
+    QFile f(dir + QStringLiteral("/session.log"));
+    if (!f.open(QIODevice::Append | QIODevice::Text))
+        return;
+    QTextStream(&f) << QDateTime::currentDateTime().toString(Qt::ISODate) << ' ' << line << '\n';
+    if (f.size() > 200000) {
+        f.close();
+        f.remove();
+    }
+}
+
+// Everything saveSession() writes, as one comparable blob: the settings JSON alone would miss a
+// moved/resized window, which made the periodic save rewrite the file for no reason.
+QByteArray MainWindow::sessionSnapshot() const
+{
+    const AppSettings s = const_cast<MainWindow *>(this)->captureSettings();
+    const QRect r = windowNormalRect();
+    QStringList parts{QJsonDocument(settingsToJson(s)).toJson(QJsonDocument::Compact)};
+    parts << QStringLiteral("%1,%2,%3,%4").arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())
+          << QString::number(isMaximized())
+          << QString::number(m_displayLayout) << QString::number(m_maximizedSlot);
+    if (m_chartSplit) {
+        for (int v : m_chartSplit->sizes())
+            parts << QString::number(v);
+    }
+    for (const PanelHost *p : {m_markerPanel, m_measurePanel, m_logPanel}) {
+        if (!p)
+            continue;
+        parts << QString::number(p->isFloating()) << QString::number(p->floatPosition().x())
+              << QString::number(p->floatPosition().y()) << QString::number(p->floatWidth())
+              << QString::number(p->transparency());
+    }
+    return parts.join(QLatin1Char('|')).toUtf8();
+}
+
+void MainWindow::saveSession()
+{
+    saveCurrentProfile();
+    const QByteArray json = QJsonDocument(settingsToJson(captureSettings())).toJson(QJsonDocument::Compact);
+    QSettings st;
+
+    st.setValue(QStringLiteral("session/layout2"), m_layout2);
+    st.setValue(QStringLiteral("session/layout3"), m_layout3);
+    st.setValue(QStringLiteral("session/maximizedSlot"), m_maximizedSlot);
+    st.setValue(QStringLiteral("session/displayLayout"), m_displayLayout);
+    // Window size and position travel with the session: the "Quit" action does not run closeEvent(),
+    // which used to be the only place writing the geometry. While the window is maximised the
+    // rectangle to keep is the restored one: storing the full-screen rectangle made "restore" a
+    // no-op on the next start (the reported "cannot go back to a small window" bug).
+    const QRect normal = windowNormalRect();
+    st.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    sessionLog(QStringLiteral("save: %1 bytes, %2 pts, %3-%4 MHz, geometry %5,%6 %7x%8%9")
+                   .arg(json.size())
+                   .arg(captureSettings().points)
+                   .arg(captureSettings().startMHz)
+                   .arg(captureSettings().stopMHz)
+                   .arg(normal.x())
+                   .arg(normal.y())
+                   .arg(normal.width())
+                   .arg(normal.height())
+                   .arg(isMaximized() ? QStringLiteral(" (maximised)") : QString()));
+    // The frameless window came back ~19 px higher through restoreGeometry(); store the plain
+    // client rectangle as well and prefer it on the next start.
+    st.setValue(QStringLiteral("window/rect"), QStringLiteral("%1,%2,%3,%4")
+                                                  .arg(normal.x()).arg(normal.y())
+                                                  .arg(normal.width()).arg(normal.height()));
+    st.setValue(QStringLiteral("window/maximized"), isMaximized());
+    // Torn-out panels: which ones float, where, how wide, and the background transparency.
+    const auto savePanel = [&st](const QString &name, const PanelHost *p) {
+        if (!p)
+            return;
+        const QString base = QStringLiteral("session/float/") + name;
+        st.setValue(base + QStringLiteral("/on"), p->isFloating());
+        st.setValue(base + QStringLiteral("/x"), p->floatPosition().x());
+        st.setValue(base + QStringLiteral("/y"), p->floatPosition().y());
+        st.setValue(base + QStringLiteral("/w"), p->floatWidth());
+        st.setValue(base + QStringLiteral("/transparency"), p->transparency());
+    };
+    savePanel(QStringLiteral("markers"), m_markerPanel);
+    savePanel(QStringLiteral("analysis"), m_measurePanel);
+    savePanel(QStringLiteral("log"), m_logPanel);
+    st.setValue(QStringLiteral("session/log/visible"), m_logPanel && m_logPanel->isVisible());
+    if (m_chartSplit) {
+        const QList<int> sizes = m_chartSplit->sizes();
+        QStringList parts;
+        for (int v : sizes)
+            parts << QString::number(v);
+        st.setValue(QStringLiteral("session/chartSplit"), parts.join(QLatin1Char(',')));
+    }
+    m_lastSessionJson = json;
+    m_lastSnapshot = sessionSnapshot();
+}
+
+void MainWindow::restoreSession()
+{
+    QSettings st;
+    migrateLegacyProfiles();
+    const DeviceSettingsProfiles store = DeviceSettingsProfiles::load(
+        st.value(QStringLiteral("profiles/store")).toByteArray(), defaultAppSettings());
+    const int family = qBound(0, st.value(QStringLiteral("profile/active"), store.active).toInt(), 2);
+    m_layout2 = st.value(QStringLiteral("session/layout2"), 0).toInt();
+    m_layout3 = st.value(QStringLiteral("session/layout3"), 0).toInt();
+    loadCalibrationSlots();
+    loadProfile(family);
+    sessionLog(QStringLiteral("restore: VNA profile %1, display layout %2").arg(family).arg(m_displayLayout));
+    m_maximizedSlot = st.value(QStringLiteral("session/maximizedSlot"), -1).toInt();
+    rebuildCharts();
+    if (m_chartSplit) {
+        const QStringList parts = st.value(QStringLiteral("session/chartSplit")).toString()
+                                      .split(QLatin1Char(','), Qt::SkipEmptyParts);
+        if (parts.size() == 3) {
+            QList<int> sizes;
+            for (const QString &p : parts)
+                sizes << p.toInt();
+            if (sizes[0] > 80)   // ignore nonsense from an older build
+                m_chartSplit->setSizes(sizes);
+        }
+    }
+
+    // Put the torn-out panels back where they were (and make the log visible again if it was).
+    const auto restorePanel = [&st](const QString &name, PanelHost *p, bool *visible) {
+        if (!p)
+            return;
+        const QString base = QStringLiteral("session/float/") + name;
+        const int x = st.value(base + QStringLiteral("/x"), -1).toInt();
+        const int y = st.value(base + QStringLiteral("/y"), -1).toInt();
+        const int w = st.value(base + QStringLiteral("/w"), 0).toInt();
+        if (w > 0 && x > -1 && y > -1)
+            p->restoreFloatGeometry(QPoint(x, y), w);
+        p->setTransparency(st.value(base + QStringLiteral("/transparency"), 80).toInt());
+        if (st.value(base + QStringLiteral("/on"), false).toBool()) {
+            if (visible)
+                *visible = true;
+            p->show();
+            p->setFloating(true);
+        }
+    };
+    bool logVisible = st.value(QStringLiteral("session/log/visible"), false).toBool();
+    restorePanel(QStringLiteral("markers"), m_markerPanel, nullptr);
+    restorePanel(QStringLiteral("analysis"), m_measurePanel, nullptr);
+    restorePanel(QStringLiteral("log"), m_logPanel, &logVisible);
+    if (m_showLogCheck) {
+        const QSignalBlocker b(m_showLogCheck);
+        m_showLogCheck->setChecked(logVisible);
+    }
+    if (m_logPanel)
+        m_logPanel->setVisible(logVisible || m_logPanel->isFloating());
+
+    // Float/dock changes do not alter the settings JSON, so force the next autosave to notice.
+    connect(m_markerPanel, &PanelHost::floatingChanged, this, [this] { m_lastSessionJson.clear(); });
+    connect(m_measurePanel, &PanelHost::floatingChanged, this, [this] { m_lastSessionJson.clear(); });
+    connect(m_logPanel, &PanelHost::floatingChanged, this, [this] { m_lastSessionJson.clear(); });
+    m_lastSessionJson = QJsonDocument(settingsToJson(captureSettings())).toJson(QJsonDocument::Compact);
+}
+
+// The rectangle that "restore" (▢ and the header double-click) has to bring back. While the window
+// is maximised Windows reports the full-screen rectangle in geometry(), so that must never be
+// remembered as the restored size: the next start would then open a full-screen window that cannot
+// be shrunk again.
+QRect MainWindow::windowNormalRect() const
+{
+    if (isMaximized() || isFullScreen())
+        return m_normalRect;
+    return geometry();
+}
+
+void MainWindow::rememberNormalGeometry()
+{
+    if (!isVisible() || m_startMaximized || m_normalCapturePending)
+        return;
+    // Deferred: a native maximise (header double-click, Win+Up, snap) resizes the window before Qt
+    // reports isMaximized(), so an immediate capture would mistake the full-screen rectangle for
+    // the restored one. By the time this runs the state has settled.
+    m_normalCapturePending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_normalCapturePending = false;
+        if (!isVisible() || m_startMaximized || isMaximized() || isFullScreen())
+            return;
+        const QRect r = geometry();
+        if (r.width() > 200 && r.height() > 150)
+            m_normalRect = r;
+    });
+}
+
+// ▢ button and header double-click share this path, so both always leave the same small window.
+void MainWindow::toggleWindowMaximized()
+{
+#ifdef Q_OS_WIN
+    // Native maximise/restore, the same path Windows uses for the header double-click and Win+Up:
+    // dragging a maximised window then un-maximises it instead of moving a full-screen window.
+    auto *hwnd = reinterpret_cast<HWND>(winId());
+    if (isMaximized())
+        ShowWindow(hwnd, SW_RESTORE);
+    else
+        ShowWindow(hwnd, SW_MAXIMIZE);
+#else
+    if (isMaximized())
+        showNormal();
+    else
+        showMaximized();
+#endif
+}
+
+// Restore the window geometry of the previous run; on the first run take 2/3 of the screen.
+void MainWindow::restoreWindowGeometry()
+{
+    QSettings st;
+    const QRect avail = screen() ? screen()->availableGeometry()
+                                 : QGuiApplication::primaryScreen()->availableGeometry();
+    const bool wasMaximized = st.value(QStringLiteral("window/maximized"), false).toBool();
+    bool restored = false;
+    bool fallBackToDefault = false;
+    const QString rect = st.value(QStringLiteral("window/rect")).toString();
+    if (!rect.isEmpty()) {
+        const QStringList p = rect.split(QLatin1Char(','));
+        if (p.size() == 4) {
+            const QRect r(p[0].toInt(), p[1].toInt(), p[2].toInt(), p[3].toInt());
+            // Builds before this fix stored the maximised rectangle here (e.g. 0,0,1536,816, or
+            // -7,-7,1550,830 for the old frame overshoot). Ignore such a record: the window comes
+            // back at the default size, which can be maximised and restored normally again.
+            const bool fullScreenRecord = wasMaximized
+                && r.width() >= avail.width() - 16 && r.height() >= avail.height() - 16
+                && r.adjusted(-16, -16, 16, 16).contains(avail);
+            if (r.width() > 200 && r.height() > 150 && !fullScreenRecord) {
+                setGeometry(r);
+                restored = true;
+            } else {
+                fallBackToDefault = true;
+                if (fullScreenRecord)
+                    sessionLog(QStringLiteral("restore: ignoring full-screen window/rect %1 from an "
+                                              "older build, using the default window size")
+                                   .arg(rect));
+            }
+        }
+    }
+    // Older builds without window/rect: Qt's own blob still knows the restored geometry.
+    if (!restored && !fallBackToDefault && st.contains(QStringLiteral("window/geometry"))) {
+        restoreGeometry(st.value(QStringLiteral("window/geometry")).toByteArray());
+        if (isMaximized() || isFullScreen())
+            showNormal();   // the saved state is applied after show, see showEvent()
+        restored = true;
+    }
+    if (!restored) {
+        const int w = qMax(900, avail.width() * 2 / 3);
+        const int h = qMax(600, avail.height() * 2 / 3);
+        resize(w, h);
+        move(avail.center() - QPoint(w / 2, h / 2));
+    }
+    m_normalRect = geometry();
+    // The maximised state itself is applied in showEvent(), once the window exists and its native
+    // frame is in place; restoring the plain rectangle first also leaves Qt a clean "normal geometry".
+    m_startMaximized = wasMaximized;
+}
+
+void MainWindow::buildMenus()
+{
+    QMenu *file = menuBar()->addMenu(QStringLiteral("&File"));
+    connect(file->addAction(QStringLiteral("Save S1P...")), &QAction::triggered, this, &MainWindow::saveS1P);
+    connect(file->addAction(QStringLiteral("Save S2P...")), &QAction::triggered, this, &MainWindow::saveS2P);
+    connect(file->addAction(QStringLiteral("Save CSV...")), &QAction::triggered, this, &MainWindow::saveCsv);
+    file->addSeparator();
+    connect(file->addAction(QStringLiteral("&Quit")), &QAction::triggered, qApp, &QApplication::quit);
+
+    QMenu *device = menuBar()->addMenu(QStringLiteral("&Device"));
+    connect(device->addAction(QStringLiteral("Connect / Disconnect")), &QAction::triggered, this, &MainWindow::toggleConnect);
+    m_dfuMenuAction = device->addAction(QStringLiteral("Firmware update (DFU)..."));
+    connect(m_dfuMenuAction, &QAction::triggered, this, &MainWindow::openFirmwareDialog);
+
+    QMenu *view = menuBar()->addMenu(QStringLiteral("&View"));
+    m_actLogX = view->addAction(QStringLiteral("Logarithmic frequency axis"));
+    m_actLogX->setCheckable(true);
+    connect(m_actLogX, &QAction::toggled, this, &MainWindow::applyLogX);
+    view->addSeparator();
+    m_actShowLog = view->addAction(QStringLiteral("Show log"));
+    m_actShowLog->setCheckable(true);
+    m_actShowLog->setShortcut(QKeySequence(QStringLiteral("Ctrl+L")));
+    view->addSeparator();
+    connect(view->addAction(QStringLiteral("Float markers panel")), &QAction::triggered, this, [this] {
+        if (m_markerPanel) {
+            if (m_markerPanel->isHidden())
+                m_markerPanel->show();
+            m_markerPanel->setFloating(!m_markerPanel->isFloating());
+        }
+    });
+    connect(view->addAction(QStringLiteral("Float log panel")), &QAction::triggered, this, [this] {
+        if (m_logPanel) {
+            if (m_logPanel->isHidden())
+                m_logPanel->show();
+            m_logPanel->setFloating(!m_logPanel->isFloating());
+        }
+    });
+    connect(m_actShowLog, &QAction::toggled, this, [this](bool on) {
+        if (m_logPanel) {
+            m_logPanel->setVisible(on);
+            if (on)
+                m_logPanel->raise();
+        }
+    });
+
+    QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
+    connect(help->addAction(QStringLiteral("About ZeenkoVNA")), &QAction::triggered, this, &MainWindow::showAbout);
+}
+
+// Header bar = title bar: drag to move the frameless window, double-click to maximise.
+bool MainWindow::eventFilter(QObject *o, QEvent *e)
+{
+    // Markers panel: double-clicking M1..M8 switches that marker on or off.
+    if (e->type() == QEvent::MouseButtonDblClick) {
+        if (auto *btn = qobject_cast<QToolButton *>(o)) {
+            const int idx = m_markerButtons.indexOf(btn);
+            if (idx >= 0) {
+                // The first press of this double-click already selected (and possibly enabled) it,
+                // so toggle relative to the state it had before that press.
+                setMarkerEnabled(idx, !m_markerToggleBase);
+                return true;
+            }
+        }
+    }
+    const bool onHeader = qobject_cast<QToolBar *>(o) != nullptr || o == m_headerState;
+    if (onHeader) {
+        switch (e->type()) {
+        case QEvent::MouseButtonPress: {
+            auto *me = static_cast<QMouseEvent *>(e);
+            if (me->button() == Qt::LeftButton) {
+                m_headerDragging = !isMaximized();
+                m_dragOffset = me->globalPosition().toPoint() - frameGeometry().topLeft();
+                return true;
+            }
+            break;
+        }
+        case QEvent::MouseMove: {
+            if (!m_headerDragging)
+                break;
+            auto *me = static_cast<QMouseEvent *>(e);
+            move(me->globalPosition().toPoint() - m_dragOffset);
+            return true;
+        }
+        case QEvent::MouseButtonRelease:
+            m_headerDragging = false;
+            return true;
+        case QEvent::MouseButtonDblClick:
+            toggleWindowMaximized();
+            return true;
+        default:
+            break;
+        }
+    }
+    return QMainWindow::eventFilter(o, e);
+}
+
+void MainWindow::scheduleSessionSave()
+{
+    if (m_sessionReady && m_sessionSaveTimer)
+        m_sessionSaveTimer->start();   // restarts the countdown; one write after the user stops
+}
+
+void MainWindow::moveEvent(QMoveEvent *e)
+{
+    QMainWindow::moveEvent(e);
+    scheduleSessionSave();
+    rememberNormalGeometry();
+}
+
+void MainWindow::resizeEvent(QResizeEvent *e)
+{
+    QMainWindow::resizeEvent(e);
+    scheduleSessionSave();
+    rememberNormalGeometry();
+    scheduleHeaderFit();
+    updateWindowMinimumSize();
+    if (m_sizeGrip) {
+        m_sizeGrip->move(width() - m_sizeGrip->width() - 2, height() - m_sizeGrip->height() - 2);
+        m_sizeGrip->raise();
+    }
+    updateWindowFrame();
+    alignSidePanel();
+}
+
+// The window edge line is only meaningful for a floating window: maximised (and fullscreen) windows
+// sit flush against the screen edge, where a line would just draw inside the monitor bezel.
+void MainWindow::updateWindowFrame()
+{
+    if (!m_windowFrame)
+        return;
+    const bool show = !isMaximized() && !isFullScreen();
+    m_windowFrame->setGeometry(rect());
+    m_windowFrame->setVisible(show);
+    if (show)
+        m_windowFrame->raise();
+}
+
+// The right-hand tab column ends where the header's minimise button begins, so its buttons never
+// run under the window controls (— ▢ ✕) in the top-right corner.
+void MainWindow::alignSidePanel()
+{
+    if (!m_sidePanel || !m_winMin)
+        return;
+    // Before the first show the header has no geometry yet (every button sits at 0,0).
+    if (!isVisible() || !m_headerBar || m_headerBar->width() <= 0)
+        return;
+    const QPoint minPos = m_winMin->mapTo(this, QPoint(0, 0));
+    if (minPos.x() < width() / 2)
+        return;
+    // The panel's buttons (not its transparent padding) line up with the header button: the column
+    // is as wide as the — ▢ ✕ block plus the layout's left margin.
+    int leftMargin = 6;
+    if (auto *v = qobject_cast<QVBoxLayout *>(m_sidePanel->layout()))
+        leftMargin = v->contentsMargins().left();
+    const int w = qMax(kSidePanelMinWidth, width() - minPos.x() + leftMargin);
+    if (m_sidePanel->width() != w || m_sidePanel->maximumWidth() != w)
+        m_sidePanel->setFixedWidth(w);
+}
+
+// A QToolBar drops its rightmost items into an overflow menu when it no longer fits - which used to
+// take the window controls with it. Instead of letting that happen, give up the informative and
+// decorative header items (m_headerHideOrder) as soon as the toolbar's preferred width exceeds the
+// window, so — ▢ ✕ stay on screen at any width.
+void MainWindow::scheduleHeaderFit()
+{
+    if (m_headerFitPending)
+        return;
+    m_headerFitPending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_headerFitPending = false;
+        fitHeaderItems();
+    });
+}
+
+void MainWindow::fitHeaderItems()
+{
+    if (!m_headerBar || m_headerBar->width() <= 0 || m_headerFitting)
+        return;
+    m_headerFitting = true;
+
+    const bool open = m_dev && m_dev->isOpen();
+    const bool canSweep = open && m_dev && !m_dev->isBootloader() && !m_dev->isFlashing();
+    const auto setVisible = [](QAction *a, bool on) {
+        if (a && a->isVisible() != on)
+            a->setVisible(on);
+    };
+    // What the current device state wants; the width check below then hides a prefix of the same list.
+    setVisible(m_logoAction, true);
+    setVisible(m_headerStateAction, true);
+    setVisible(m_headerConnectAction, true);
+    setVisible(m_headerSimAction, !open);
+    setVisible(m_headerSweepAction, canSweep);
+    setVisible(m_headerRunAction, canSweep);
+    setVisible(m_headerInfoAction, m_headerInfo && !m_headerInfo->text().isEmpty());
+    setVisible(m_headerCalAction, true);
+    setVisible(m_statusThemeAction, true);
+    setVisible(m_statusLangAction, true);
+    setVisible(m_headerMenuAction, true);
+
+    m_headerBar->layout()->invalidate();
+    for (const auto &item : m_headerHideOrder) {
+        if (m_headerBar->sizeHint().width() <= m_headerBar->width())
+            break;
+        if (item.second && item.second->isVisible()) {
+            item.second->setVisible(false);
+            m_headerBar->layout()->invalidate();
+        }
+    }
+    m_headerFitting = false;
+    alignSidePanel();
+}
+
+// The frameless window is resized through paths that don't consult Qt's layout (the size grip and the
+// native edge drag), so the content's minimum has to become the window's minimum explicitly.
+// Otherwise the right-hand tab column - or the charts - can be dragged into a clipped state.
+void MainWindow::updateWindowMinimumSize()
+{
+    if (m_minSizeUpdating || !centralWidget())
+        return;
+    const int headerH = m_headerBar ? qMax(m_headerBar->height(), m_headerBar->sizeHint().height()) : 0;
+    QSize need = centralWidget()->minimumSizeHint();
+    need.setHeight(need.height() + headerH);
+    // The tab column must always fit at its lowest row height, even if the chart column would allow
+    // a shorter window.
+    if (m_sidePanel && m_sidePanel->layout())
+        need.setHeight(qMax(need.height(), m_sidePanel->layout()->minimumSize().height() + headerH));
+    if (need != minimumSize()) {
+        m_minSizeUpdating = true;
+        setMinimumSize(need);
+        m_minSizeUpdating = false;
+    }
+}
+
+// Give the frameless window a native resize border and shadow, but no non-client area, so the
+// header bar we draw ourselves is the actual title bar.
+// Maximise / restore changes whether the edge line is drawn.
+void MainWindow::changeEvent(QEvent *e)
+{
+    QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::WindowStateChange)
+        updateWindowFrame();
+}
+
+void MainWindow::showEvent(QShowEvent *e)
+{
+    QMainWindow::showEvent(e);
+    updateWindowFrame();
+    scheduleHeaderFit();
+    updateWindowMinimumSize();
+#ifdef Q_OS_WIN
+    if (!m_framePrepared) {
+        m_framePrepared = true;
+        HWND hwnd = reinterpret_cast<HWND>(winId());
+        const LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
+        SetWindowLongPtr(hwnd, GWL_STYLE,
+                         style | WS_THICKFRAME | WS_CAPTION | WS_MAXIMIZEBOX | WS_MINIMIZEBOX | WS_SYSMENU);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+#endif
+    // The maximised state saved last time is applied only now: the native frame above has to be in
+    // place first, and the WM_NCCALCSIZE clip keeps the client on the work area even though Windows
+    // sizes a maximised window past the screen edges.
+    if (m_startMaximized) {
+        m_startMaximized = false;
+        showMaximized();
+    }
+}
+
+// Native hit testing: edges/corners resize, the header drags/maximises/snaps like a real title bar.
+bool MainWindow::nativeEvent(const QByteArray &eventType, void *message, qintptr *result)
+{
+#ifdef Q_OS_WIN
+    if (eventType == "windows_generic_MSG") {
+        MSG *msg = static_cast<MSG *>(message);
+        switch (msg->message) {
+        case WM_NCCALCSIZE:
+            if (msg->wParam == TRUE) {
+                // A native maximise (header double-click, Win+Up, snap) sizes the window to the
+                // work area *plus* the invisible resize frame. Returning 0 there would stretch the
+                // client 7 px past every screen edge, hiding the top of the header; clip the client
+                // to the monitor's work area in that one case. Normal windows stay fully frameless.
+                if (IsZoomed(msg->hwnd)) {
+                    auto *params = reinterpret_cast<NCCALCSIZE_PARAMS *>(msg->lParam);
+                    MONITORINFO mi;
+                    mi.cbSize = sizeof(mi);
+                    if (GetMonitorInfo(MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                        params->rgrc[0] = mi.rcWork;
+                        *result = WVR_REDRAW;
+                        return true;
+                    }
+                }
+                *result = 0;  // client area covers the whole window: no drawn frame/title bar
+                return true;
+            }
+            break;
+        case WM_NCHITTEST: {
+            // GET_X_LPARAM gives physical pixels; Qt works in logical ones.
+            const qreal dpr = devicePixelRatioF();
+            const QPoint screenPh(GET_X_LPARAM(msg->lParam), GET_Y_LPARAM(msg->lParam));
+            const QPoint screenLg(qRound(screenPh.x() / dpr), qRound(screenPh.y() / dpr));
+            const QRect r = geometry();  // logical, screen coordinates
+            if (!isMaximized()) {
+                const int border = 6;
+                const bool left = screenLg.x() < r.left() + border;
+                const bool right = screenLg.x() > r.right() - border;
+                const bool top = screenLg.y() < r.top() + border;
+                const bool bottom = screenLg.y() > r.bottom() - border;
+                if (top && left) { *result = HTTOPLEFT; return true; }
+                if (top && right) { *result = HTTOPRIGHT; return true; }
+                if (bottom && left) { *result = HTBOTTOMLEFT; return true; }
+                if (bottom && right) { *result = HTBOTTOMRIGHT; return true; }
+                if (left) { *result = HTLEFT; return true; }
+                if (right) { *result = HTRIGHT; return true; }
+                if (top) { *result = HTTOP; return true; }
+                if (bottom) { *result = HTBOTTOM; return true; }
+            }
+            // The header band acts as the caption: native drag, double-click maximise, Aero snap.
+            const QPoint local = mapFromGlobal(screenLg);
+            if (m_headerBar && local.y() >= 0 && local.y() < m_headerBar->height()) {
+                QWidget *w = childAt(local);
+                if (!qobject_cast<QAbstractButton *>(w) && !qobject_cast<QComboBox *>(w)) {
+                    *result = HTCAPTION;
+                    return true;
+                }
+            }
+            break;
+        }
+        case WM_GETMINMAXINFO: {
+            // Without a non-client frame Windows would size a maximised window to the whole screen.
+            auto *mmi = reinterpret_cast<MINMAXINFO *>(msg->lParam);
+            // A frameless window has no native minimum size: enforce ours so neither resize path
+            // (size grip, native edge drag) can push the tab column out of view.
+            const qreal dpr = devicePixelRatioF();
+            if (minimumWidth() > 0)
+                mmi->ptMinTrackSize.x = qMax<LONG>(mmi->ptMinTrackSize.x,
+                                                   qRound(minimumWidth() * dpr));
+            if (minimumHeight() > 0)
+                mmi->ptMinTrackSize.y = qMax<LONG>(mmi->ptMinTrackSize.y,
+                                                   qRound(minimumHeight() * dpr));
+            MONITORINFO mi;
+            mi.cbSize = sizeof(mi);
+            const HMONITOR mon = MonitorFromWindow(msg->hwnd, MONITOR_DEFAULTTONEAREST);
+            if (GetMonitorInfo(mon, &mi)) {
+                mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                return true;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+#endif
+    return QMainWindow::nativeEvent(eventType, message, result);
+}
+
+void MainWindow::showAbout()
+{
+    // The build stamp is what tells a copied exe apart from the one that was just built - "I do not
+    // see the change" is usually an older copy in another folder. It is generated before every
+    // build (tools/write_build_stamp.cmake), not the compile time of this file.
+    QString text = QStringLiteral("<b>ZeenkoVNA %1</b><br>").arg(QString::fromLatin1(APP_VERSION));
+    text += trx(QStringLiteral("Vector network analyser for the nanoVNA, LiteVNA and LibreVNA families."));
+    text += QStringLiteral("<br><br><b>%1</b><ul>").arg(trx(QStringLiteral("Supported devices")));
+    for (const char *device : {"nanoVNA-H / nanoVNA-H4 (USB serial, 101 / 401 points)",
+                               "LiteVNA (USB, binary protocol, up to 6.3 GHz)",
+                               "LibreVNA (USB, two-port S11/S21/S12/S22, 12-term calibration)",
+                               "LibreCAL (electronic-calibration module)"})
+        text += QStringLiteral("<li>%1</li>").arg(trx(QString::fromLatin1(device)));
+    text += QStringLiteral("</ul>");
+    text += QStringLiteral("<b>%1</b><br>%2<br><br>")
+                .arg(trx(QStringLiteral("Calibration")),
+                     trx(QStringLiteral("SOL / SOLT, 12-term two-port SOLT, electronic calibration with a "
+                                        "LibreCAL module, port extension, one slot set per device family.")));
+    text += QStringLiteral("<b>%1</b><br>%2<br><br>")
+                .arg(trx(QStringLiteral("Firmware update")),
+                     trx(QStringLiteral("STM32 DFU (nanoVNA), serial bootloader (LiteVNA), .vnafw (LibreVNA); "
+                                        "the device restarts into the new firmware when the update is done.")));
+    text += trx(QStringLiteral("Device protocols and algorithms ported from DiSlord/NanoVNA-App and WebVNA."));
+    text += QStringLiteral("<br>GPL-3.0-or-later · Qt 6 (LGPL-3) · QCustomPlot 2.1.1 (GPL)<br>");
+    text += trx(QStringLiteral("Zeenko reserves all rights to the trademarks and patents mentioned in this software."));
+    text += QStringLiteral("<br>");
+    text += trx(QStringLiteral("Zeenko, LiteVNA, LibreVNA and LibreCAL are trademarks of Zeenko."));
+    text += QStringLiteral("<br>");
+    text += trx(QStringLiteral("nanoVNA-H and nanoVNA-H4 are vector network analysers developed by Zeenko."));
+    text += QStringLiteral("<br><br>");
+    text += trArgs(QStringLiteral("Build {0}"), {QString::fromLatin1(vnaBuildStamp())});
+    text += QStringLiteral("<br>zeenko.tech");
+    QMessageBox::about(this, trx(QStringLiteral("About ZeenkoVNA")), text);
+}
+
+// WebVNA-style header bar (replaces the menu bar): logo, device state, cal badge, sweep controls
+// and a ☰button that holds the old menus.
+void MainWindow::buildToolbar()
+{
+    QToolBar *tb = addToolBar(QStringLiteral("Header"));
+    tb->setObjectName(QStringLiteral("headerBar"));
+    m_headerBar = tb;
+    tb->setMovable(false);
+    tb->setFloatable(false);
+    tb->setToolButtonStyle(Qt::ToolButtonTextOnly);
+
+    // Zeenko.tech logo; drop res/zeenko-logo.png in to use the real artwork.
+    m_logoBtn = new QToolButton(tb);
+    m_logoBtn->setObjectName(QStringLiteral("logoBtn"));
+    m_logoBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    if (QFile::exists(QStringLiteral("res/zeenko-logo.png"))) {
+        m_logoBtn->setIcon(QIcon(QStringLiteral("res/zeenko-logo.png")));
+        m_logoBtn->setIconSize(QSize(84, 22));
+        m_logoBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    } else {
+        m_logoBtn->setText(QStringLiteral("ZeenkoVNA"));
+    }
+    m_logoBtn->setToolTip(QStringLiteral("About ZeenkoVNA"));
+    m_logoBtn->setCursor(Qt::PointingHandCursor);
+
+    connect(m_logoBtn, &QToolButton::clicked, this, &MainWindow::showAbout);
+    m_logoAction = tb->addWidget(m_logoBtn);
+
+    m_headerState = new QLabel(QStringLiteral("Not connected"), tb);
+    m_headerState->setObjectName(QStringLiteral("headerState"));
+    m_headerStateAction = tb->addWidget(m_headerState);
+
+    // Connect / Simulator, like WebVNA's toolbar: Connect turns into Disconnect once a link is up.
+    m_headerConnect = new QPushButton(QStringLiteral("Connect"), tb);
+    m_headerConnect->setObjectName(QStringLiteral("primaryBtn"));
+    m_headerConnect->setToolTip(QStringLiteral("Open the selected port"));
+    connect(m_headerConnect, &QPushButton::clicked, this, &MainWindow::toggleConnect);
+    m_headerConnectAction = tb->addWidget(m_headerConnect);
+
+    m_headerSim = new QPushButton(QStringLiteral("Simulator"), tb);
+    m_headerSim->setToolTip(QStringLiteral("Connect the built-in simulator (no hardware)"));
+    connect(m_headerSim, &QPushButton::clicked, this, &MainWindow::connectSimulator);
+    m_headerSimAction = tb->addWidget(m_headerSim);
+
+    // Sweep / Run sit right next to Connect and only exist while a link is up (WebVNA's toolbar).
+    m_headerSweep = new QPushButton(QStringLiteral("Sweep"), tb);
+    m_headerSweep->setObjectName(QStringLiteral("primaryBtn"));
+    m_headerSweep->setToolTip(QStringLiteral("Start one sweep (Space)"));
+    connect(m_headerSweep, &QPushButton::clicked, this, &MainWindow::sweepOnce);
+    m_headerSweepAction = tb->addWidget(m_headerSweep);
+
+    m_headerRun = new QPushButton(QStringLiteral("Run"), tb);
+    m_headerRun->setCheckable(true);
+    m_headerRun->setToolTip(QStringLiteral("Continuous sweep (R)"));
+    connect(m_headerRun, &QPushButton::clicked, this, &MainWindow::toggleContinuous);
+    connect(m_headerRun, &QPushButton::toggled, this, [this](bool on) {
+        setKeyText(m_headerRun, on ? QStringLiteral("Stop") : QStringLiteral("Run"));
+    });
+    m_headerRunAction = tb->addWidget(m_headerRun);
+
+    // Nothing is connected yet: the two sweep controls only appear once a link is up.
+    m_headerSweep->setVisible(false);
+    m_headerSweepAction->setVisible(false);
+    m_headerRun->setVisible(false);
+    m_headerRunAction->setVisible(false);
+
+    m_headerInfo = new QLabel(tb);
+    m_headerInfo->setObjectName(QStringLiteral("headerInfo"));
+    m_headerInfoAction = tb->addWidget(m_headerInfo);
+
+    auto *spacer = new QWidget(tb);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    tb->addWidget(spacer);
+
+    m_headerCal = new QPushButton(QStringLiteral("RAW"), tb);
+    m_headerCal->setObjectName(QStringLiteral("headerBadge"));
+    m_headerCal->setCursor(Qt::PointingHandCursor);
+    m_headerCal->setToolTip(QStringLiteral("Calibration state — click to open the Calibrate panel"));
+    m_headerCal->setStyleSheet(QStringLiteral("QPushButton { background:transparent; border:none;"
+                                              " color:#ffcc66; font-weight:700; padding:0px 6px; }"
+                                              "QPushButton:hover { text-decoration:underline; }"));
+    connect(m_headerCal, &QPushButton::clicked, this, [this] {
+        if (!m_tabCalibrate)
+            return;
+        if (m_tabCalibrate->isChecked()) {
+            m_tabCalibrate->click();  // close it, like the tab itself
+        } else {
+            m_tabCalibrate->click();
+        }
+    });
+    m_headerCalAction = tb->addWidget(m_headerCal);
+
+    // UI selects, like WebVNA's toolbar (Theme / Language): right of Run, before the menu button.
+    m_statusTheme = new QComboBox(tb);
+    m_statusTheme->setObjectName(QStringLiteral("headerCombo"));
+    m_statusTheme->setToolTip(QStringLiteral("Theme"));
+    m_statusTheme->setFocusPolicy(Qt::NoFocus);
+    m_statusTheme->setMinimumContentsLength(6);
+    m_statusTheme->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_statusTheme->setMaximumWidth(132);
+    for (Theme t : {Theme::Auto, Theme::Light, Theme::Dark})
+        m_statusTheme->addItem(themeName(t), themeSettingName(t));
+    m_statusThemeAction = tb->addWidget(m_statusTheme);
+
+    m_statusLang = new QComboBox(tb);
+    m_statusLang->setObjectName(QStringLiteral("headerCombo"));
+    m_statusLang->setToolTip(QStringLiteral("Language"));
+    m_statusLang->setFocusPolicy(Qt::NoFocus);
+    m_statusLang->setMinimumContentsLength(6);
+    m_statusLang->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_statusLang->setMaximumWidth(132);
+    populateLanguageCombo(m_statusLang);
+    m_statusLangAction = tb->addWidget(m_statusLang);
+
+    connect(m_statusLang, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (m_statusLang)
+            setUiLanguage(m_statusLang->itemData(idx).toString());
+    });
+    connect(m_statusTheme, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        if (m_statusTheme)
+            setUiThemeChoice(themeFromName(m_statusTheme->itemData(idx).toString()));
+    });
+
+    m_headerMenu = new QToolButton(tb);
+    m_headerMenu->setObjectName(QStringLiteral("headerMenuBtn"));
+    m_headerMenu->setText(QStringLiteral("☰"));
+    m_headerMenu->setPopupMode(QToolButton::InstantPopup);
+    m_headerMenu->setToolTip(QStringLiteral("Menu"));
+    if (m_hamburger)
+        m_headerMenu->setMenu(m_hamburger);
+    m_headerMenuAction = tb->addWidget(m_headerMenu);
+
+    // Frameless window: the header doubles as the title bar, so it also carries the window buttons.
+    auto winBtn = [tb](const QString &text, const QString &tip) {
+        auto *b = new QToolButton(tb);
+        b->setText(text);
+        b->setToolTip(tip);
+        b->setCursor(Qt::ArrowCursor);
+        b->setObjectName(QStringLiteral("winBtn"));   // themed by the style sheet
+        return b;
+    };
+    m_winMin = winBtn(QStringLiteral("—"), QStringLiteral("Minimise"));
+    m_winMax = winBtn(QStringLiteral("▢"), QStringLiteral("Maximise / restore"));
+    m_winClose = winBtn(QStringLiteral("✕"), QStringLiteral("Close"));
+    m_winClose->setObjectName(QStringLiteral("winClose"));
+    connect(m_winMin, &QToolButton::clicked, this, &QWidget::showMinimized);
+    connect(m_winMax, &QToolButton::clicked, this, &MainWindow::toggleWindowMaximized);
+    connect(m_winClose, &QToolButton::clicked, this, &QWidget::close);
+    tb->addWidget(m_winMin);
+    tb->addWidget(m_winMax);
+    tb->addWidget(m_winClose);
+
+    // Everything above may be hidden when the window gets narrow - in this order, so the informative
+    // and decorative items go first while the window controls above never do.
+    m_headerHideOrder = {
+        {m_headerInfo, m_headerInfoAction},
+        {m_headerState, m_headerStateAction},
+        {m_logoBtn, m_logoAction},
+        {m_statusTheme, m_statusThemeAction},
+        {m_statusLang, m_statusLangAction},
+        {m_headerCal, m_headerCalAction},
+        {m_headerSweep, m_headerSweepAction},
+        {m_headerRun, m_headerRunAction},
+        {m_headerConnect, m_headerConnectAction},
+        {m_headerMenu, m_headerMenuAction},
+    };
+
+    // Drag the header to move the frameless window; double-click toggles maximise.
+    tb->installEventFilter(this);
+    if (m_headerState)
+        m_headerState->installEventFilter(this);
+    if (m_logoBtn)
+        m_logoBtn->installEventFilter(this);
+    // Bottom-right resize corner (a frameless window has no system borders).
+    m_sizeGrip = new QSizeGrip(this);
+    m_sizeGrip->resize(16, 16);
+    m_sizeGrip->raise();
+}
+
+namespace {
+// The right-hand tab column: every tab prefers the established 54 px row but may shrink down to
+// kTabButtonMinHeight when the window is too short. The window's minimum height follows from that
+// floor, so the column is never cut off and the window cannot be dragged smaller than it needs.
+class TabButton : public QPushButton {
+public:
+    explicit TabButton(const QString &text, QWidget *parent) : QPushButton(text, parent) {}
+    QSize sizeHint() const override
+    {
+        QSize s = QPushButton::sizeHint();
+        s.setHeight(qMax(s.height(), kTabButtonHeight));
+        return s;
+    }
+};
+
+// Frameless tool windows need their own title bar; this one moves the window when dragged.
+class PanelTitleBar : public QWidget {
+public:
+    explicit PanelTitleBar(QWidget *parent) : QWidget(parent) {}
+protected:
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        m_off = e->globalPosition().toPoint() - window()->frameGeometry().topLeft();
+    }
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (e->buttons() & Qt::LeftButton)
+            window()->move(e->globalPosition().toPoint() - m_off);
+    }
+private:
+    QPoint m_off;
+};
+
+QWidget *makePanelTitleBar(QDialog *dlg, const QString &title)
+{
+    auto *bar = new PanelTitleBar(dlg);
+    bar->setObjectName(QStringLiteral("panelTitleBar"));
+    bar->setFixedHeight(26);
+
+    auto *h = new QHBoxLayout(bar);
+    h->setContentsMargins(8, 0, 4, 0);
+    h->setSpacing(4);
+    auto *label = new QLabel(title, bar);
+    label->setObjectName(QStringLiteral("panelTitleBar"));
+    h->addWidget(label, 1);
+    auto *close = new QToolButton(bar);
+    close->setText(QStringLiteral("✕"));
+    close->setToolTip(QStringLiteral("Close"));
+    close->setObjectName(QStringLiteral("panelTitleClose"));
+    h->addWidget(close);
+    QObject::connect(close, &QToolButton::clicked, dlg, &QDialog::close);
+    return bar;
+}
+} // namespace
+
+QWidget *MainWindow::buildSidePanel()
+{
+    auto *panel = new QWidget(this);
+    auto *v = new QVBoxLayout(panel);
+    v->setContentsMargins(6, 6, 6, 6);
+    v->setSpacing(8);
+
+    auto addSection = [&](const QString &title) -> QVBoxLayout * {
+        auto *dlg = new QDialog(this);
+        dlg->setWindowTitle(title);
+        dlg->setModal(false);
+        dlg->setWindowFlag(Qt::Tool, true);
+        dlg->setWindowFlag(Qt::FramelessWindowHint, true);  // our own title bar, like the header
+        dlg->setAttribute(Qt::WA_DeleteOnClose, false);
+        dlg->resize(400, 560);
+        auto *dlgLayout = new QVBoxLayout(dlg);
+        dlgLayout->setContentsMargins(0, 0, 0, 0);
+        dlgLayout->setSpacing(0);
+        dlgLayout->addWidget(makePanelTitleBar(dlg, title));
+        dlg->setProperty("vnaChrome", true);   // same style sheet as the main window
+        dlg->setStyleSheet(qApp->styleSheet());
+        auto *scroll = new QScrollArea(dlg);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto *content = new QWidget(scroll);
+        auto *g = new QVBoxLayout(content);
+        g->setContentsMargins(4, 4, 4, 4);
+        g->setSpacing(4);
+        scroll->setWidget(content);
+        dlgLayout->addWidget(scroll);
+        // Chrome last, so it sits on top of the scroll area: a 1 px outline around the whole panel
+        // (title bar included), the same one the main window draws.
+        auto *panelFrame = new WindowFrameOverlay(dlg, 2);
+        panelFrame->setGeometry(dlg->rect());
+        panelFrame->raise();
+        dlg->installEventFilter(new PanelResizeWatch(dlg));
+        auto *btn = new TabButton(title, panel);
+        btn->setObjectName(QStringLiteral("bigButton"));
+        // Shrinkable row: preferred 54 px, never below kTabButtonMinHeight (that floor is what the
+        // window's minimum height is derived from).
+        btn->setMinimumHeight(kTabButtonMinHeight);
+        btn->setMaximumHeight(kTabButtonHeight);
+        btn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
+        btn->setCheckable(true);
+        m_panelPanels << qMakePair(btn, dlg);
+        // The header's calibration badge opens this panel.
+        if (title == QLatin1String("Calibrate"))
+            m_tabCalibrate = btn;
+        connect(btn, &QPushButton::clicked, dlg, [this, dlg, btn, panel] {
+            const bool show = !dlg->isVisible();
+            // WebVNA's tabs are exclusive: opening one panel closes the others.
+            for (const auto &pp : m_panelPanels) {
+                const bool self = (pp.second == dlg);
+                if (show && !self)
+                    pp.second->hide();
+                pp.first->setChecked(show && self);
+            }
+            if (show) {
+                // Enter in a spin box must only commit the edit. These panels are QDialogs, so
+                // Enter would also click their default button — the first QPushButton added, which
+                // in the Stimulus panel is "Span ×2": typing a span and pressing Enter doubled it.
+                for (QAbstractButton *b : dlg->findChildren<QAbstractButton *>())
+                    if (auto *pb = qobject_cast<QPushButton *>(b))
+                        pb->setAutoDefault(false);
+                // Pop up beside the right-hand sidebar, aligned with the button.
+                const QPoint btnPos = btn->mapToGlobal(QPoint(0, 0));
+                const int sidebarLeft = panel->mapToGlobal(QPoint(0, 0)).x();
+                const QRect avail = btn->screen() ? btn->screen()->availableGeometry() : QRect(0, 0, 1920, 1080);
+                int x = sidebarLeft - dlg->width() - 6;
+                if (x < avail.left())
+                    x = avail.left();
+                int y = btnPos.y();
+                if (y + dlg->height() > avail.bottom())
+                    y = avail.bottom() - dlg->height();
+                if (y < avail.top())
+                    y = avail.top();
+                dlg->move(x, y);
+            }
+            dlg->setVisible(show);
+        });
+        v->addWidget(btn);
+        return g;
+    };
+
+    // --- Device ---
+    {
+        auto *g = addSection(QStringLiteral("Device"));
+        m_portCombo = new QComboBox(panel);
+        m_portCombo->setMinimumWidth(140);
+        auto *portRow = new QHBoxLayout();
+        portRow->addWidget(new QLabel(QStringLiteral("Port"), panel));
+        portRow->addWidget(m_portCombo, 1);
+        auto *refreshBtn = new QPushButton(QStringLiteral("Refresh"), panel);
+        portRow->addWidget(refreshBtn);
+        g->addLayout(portRow);
+        connect(refreshBtn, &QPushButton::clicked, this, &MainWindow::refreshPorts);
+
+        m_connectButton = new QPushButton(QStringLiteral("Connect"), panel);
+        m_connectButton->setCheckable(true);
+        g->addWidget(m_connectButton);
+
+        // The simulator and everything that only makes sense for it (the simulated DUT, the two-port
+        // demo, replaying a Touchstone file) lives in one row that disappears as soon as a real
+        // instrument is connected - see syncDeviceControls().
+        m_simRow = new QWidget(panel);
+        auto *simRow = new QHBoxLayout(m_simRow);
+        simRow->setContentsMargins(0, 0, 0, 0);
+        m_simButton = new QPushButton(QStringLiteral("Simulator"), m_simRow);
+        m_dutCombo = new QComboBox(m_simRow);
+        for (const DutDef &d : dutDefs())
+            m_dutCombo->addItem(d.label, QVariant::fromValue(int(d.id)));
+        simRow->addWidget(m_simButton);
+        simRow->addWidget(m_dutCombo, 1);
+        g->addWidget(m_simRow);
+        m_twoPortDemoBtn = new QPushButton(QStringLiteral("LibreVNA demo"), panel);
+        g->addWidget(m_twoPortDemoBtn);
+        connect(m_twoPortDemoBtn, &QPushButton::clicked, this, [this] { connectDemo(true); });
+
+        m_simFileBtn = new QPushButton(QStringLiteral("Import .s1p/.s2p (simulator)"), panel);
+        m_simFileBtn->setToolTip(QStringLiteral("Replay a measured Touchstone file as the simulated DUT"));
+        g->addWidget(m_simFileBtn);
+        m_simFileLabel = new QLabel(panel);
+        m_simFileLabel->setObjectName(QStringLiteral("dimLabel"));
+        m_simFileLabel->setWordWrap(true);
+        m_simFileLabel->setVisible(false);   // only after a file was imported
+        g->addWidget(m_simFileLabel);
+        connect(m_simFileBtn, &QPushButton::clicked, this, [this] {
+            if (!m_dev || !m_dev->isSimulator()) {
+                QMessageBox::information(this, trx(QStringLiteral("Import DUT file")),
+                                         trx(QStringLiteral("Connect the simulator first (Device panel), then "
+                                                            "import the file here.")));
+                return;
+            }
+            const QString path = QFileDialog::getOpenFileName(this, trx(QStringLiteral("Import DUT file")),
+                                                              QString(),
+                                                              QStringLiteral("Touchstone (*.s1p *.s2p)"));
+            if (!path.isEmpty())
+                importSimulatorFile(path);
+        });
+
+        // Firmware update: the bootloader has no serial port, so the entry sits next to the port
+        // list. It is only shown while nothing is connected (or with a nanoVNA); the panel itself
+        // reports the connected device, so there is no separate DFU counter line.
+        m_dfuButton = new QPushButton(QStringLiteral("Firmware update (DFU)..."), panel);
+        m_dfuButton->setToolTip(QStringLiteral("Flash the bootloader of a VNA that is in DFU mode"));
+        g->addWidget(m_dfuButton);
+        connect(m_dfuButton, &QPushButton::clicked, this, &MainWindow::openFirmwareDialog);
+        m_libreFlashButton = new QPushButton(QStringLiteral("LibreVNA firmware update…"), panel);
+        m_libreFlashButton->setVisible(m_dev && m_dev->isLibreVna());
+        g->addWidget(m_libreFlashButton);
+        connect(m_libreFlashButton, &QPushButton::clicked, this, [this] {
+            if (!m_dev || !m_dev->isLibreVna())
+                return;
+            if (m_continuous)
+                toggleContinuous(false);
+            openSerialFlashDialog();
+        });
+
+        m_deviceLabel = new QLabel(QStringLiteral("Not connected"), panel);
+        m_deviceLabel->setWordWrap(true);
+        g->addWidget(m_deviceLabel);
+
+        m_infoLabel = new QLabel(panel);
+        m_infoLabel->setWordWrap(true);
+        m_infoLabel->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(m_infoLabel);
+
+        m_statsLabel = new QLabel(panel);
+        m_statsLabel->setWordWrap(true);
+        m_statsLabel->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(m_statsLabel);
+
+        auto *batRow = new QHBoxLayout();
+        m_batteryBtn = new QPushButton(QStringLiteral("Read battery"), panel);
+        m_batteryLabel = new QLabel(QStringLiteral("—"), panel);
+        batRow->addWidget(m_batteryBtn);
+        batRow->addWidget(m_batteryLabel, 1);
+        g->addLayout(batRow);
+
+        auto *shotBtn = new QPushButton(QStringLiteral("Screenshot"), panel);
+        m_screenshotBtn = shotBtn;
+        g->addWidget(shotBtn);
+        // The capture runs on the device worker and comes back through screenshotReady(); a device
+        // that answers a `capture` with a whole picture file spends seconds in serial timeouts, and
+        // waiting for that on the UI thread froze the window (looked like a crash).
+        connect(shotBtn, &QPushButton::clicked, this, [this, shotBtn] {
+            if (!m_dev || !m_dev->isOpen())
+                return;
+            shotBtn->setEnabled(false);
+            m_deviceLabel->setText(trx(QStringLiteral("Capturing the device screen...")));
+            m_dev->requestScreenshot();
+        });
+        connect(m_dev, &DeviceService::screenshotReady, this,
+                [this, shotBtn](const Screenshot &s, const QString &error) {
+                    shotBtn->setEnabled(true);
+                    if (s.width <= 0) {
+                        m_deviceLabel->setText(error.isEmpty() ? trx(QStringLiteral("Screenshot not supported"))
+                                                               : trx(error));
+                        return;
+                    }
+                    m_deviceLabel->clear();
+                    QImage img(reinterpret_cast<const uchar *>(s.rgb.constData()), s.width, s.height, s.width * 3, QImage::Format_RGB888);
+                    QDialog dlg(this);
+                    dlg.setWindowTitle(QStringLiteral("Device screenshot"));
+                    auto *v = new QVBoxLayout(&dlg);
+                    auto *lbl = new QLabel(&dlg);
+                    lbl->setPixmap(QPixmap::fromImage(img));
+                    v->addWidget(lbl);
+                    auto *save = new QPushButton(QStringLiteral("Save PNG..."), &dlg);
+                    v->addWidget(save);
+                    connect(save, &QPushButton::clicked, &dlg, [&img, this] {
+                        const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Save screenshot")),
+                                                                          QStringLiteral("screenshot.png"),
+                                                                          QStringLiteral("PNG (*.png)"));
+                        if (!path.isEmpty())
+                            img.save(path, "PNG");
+                    });
+                    dlg.exec();
+                });
+
+        auto *clockBtn = new QPushButton(QStringLiteral("Set clock"), panel);
+        m_clockBtn = clockBtn;
+        g->addWidget(clockBtn);
+        connect(clockBtn, &QPushButton::clicked, this, [this] {
+            if (!m_dev || !m_dev->isOpen())
+                return;
+            QString err;
+            if (!m_dev->setClock(QDateTime::currentSecsSinceEpoch(), &err))
+                m_deviceLabel->setText(err.isEmpty() ? trx(QStringLiteral("Set clock not supported")) : trx(err));
+            else
+                m_deviceLabel->setText(trx(QStringLiteral("Clock set")));
+        });
+
+        // Device-specific instrument controls (the reference implementation device panel): a nanoVNA has one IF bandwidth
+        // and a single power level, a LiteVNA has IF averaging plus separate low/high band power and
+        // the channel mode. Each row is a widget so the whole line can disappear, not just the combo.
+        auto makeRow = [&](const QString &text, QComboBox **combo) -> QWidget * {
+            auto *row = new QWidget(panel);
+            auto *lay = new QHBoxLayout(row);
+            lay->setContentsMargins(0, 0, 0, 0);
+            auto *label = new QLabel(text, row);
+            lay->addWidget(label);
+            *combo = new QComboBox(row);
+            lay->addWidget(*combo, 1);
+            g->addWidget(row);
+            return row;
+        };
+
+        m_ifAvgRow = makeRow(QStringLiteral("IF averaging"), &m_ifAvgCombo);
+        for (int n : {1, 2, 4, 8, 16, 32, 64, 80})
+            m_ifAvgCombo->addItem(QStringLiteral("%1×").arg(n), n);
+
+        m_ifBwRow = makeRow(QStringLiteral("IF bandwidth"), &m_ifBwCombo);
+        m_ifBwCombo->setToolTip(QStringLiteral("nanoVNA IF bandwidth (firmware menu entries)"));
+
+        m_nanoPowerRow = makeRow(QStringLiteral("Power"), &m_nanoPowerCombo);
+        m_nanoPowerCombo->addItem(QStringLiteral("Auto"), 255);   // firmware decides (Si5351A AGC)
+        for (int p = 0; p < 4; ++p)
+            m_nanoPowerCombo->addItem(p == 3 ? QStringLiteral("3 (max)") : QString::number(p), p);
+
+        m_powerLfRow = makeRow(QStringLiteral("Power <100 MHz"), &m_powerLfCombo);
+        for (int p = 0; p < 4; ++p)
+            m_powerLfCombo->addItem(QString::number(p), p);
+        m_powerLfCombo->setCurrentIndex(1);
+
+        m_powerHfRow = makeRow(QStringLiteral("Power >100 MHz"), &m_powerHfCombo);
+        for (int p = 0; p < 4; ++p)
+            m_powerHfCombo->addItem(QString::number(p), p);
+        m_powerHfCombo->setCurrentIndex(3);
+
+        m_channelsRow = makeRow(QStringLiteral("Channels"), &m_channelsCombo);
+        m_channelsCombo->addItem(QStringLiteral("S11 + S21"), 0);
+        m_channelsCombo->addItem(QStringLiteral("S11 only"), 1);
+        m_channelsCombo->addItem(QStringLiteral("S21 only"), 2);
+
+        m_librePowerRow = [&]() {
+            auto *row = new QWidget(panel);
+            auto *lay = new QHBoxLayout(row);
+            lay->setContentsMargins(0, 0, 0, 0);
+            lay->addWidget(new QLabel(QStringLiteral("Power (dBm)"), row));
+            m_librePowerSpin = new QDoubleSpinBox(row);
+            lay->addWidget(m_librePowerSpin, 1);
+            g->addWidget(row);
+            return row;
+        }();
+        m_librePowerSpin->setRange(-327.68, 327.67);
+        m_librePowerSpin->setDecimals(2);
+        m_librePowerSpin->setSingleStep(0.25);
+        m_librePowerSpin->setValue(-10.0);
+        m_libreIfBwRow = makeRow(QStringLiteral("IF bandwidth (Hz)"), &m_libreIfBwCombo);
+        m_libreIfBwCombo->addItem(fmtHz(1000), 1000);
+        connect(m_librePowerSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double dbm) { if (m_dev && m_dev->isLibreVna()) m_dev->setLibrePowerDbm(dbm); });
+        connect(m_libreIfBwCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int idx) { if (m_dev && m_dev->isLibreVna() && idx >= 0) m_dev->setIfBandwidth(m_libreIfBwCombo->currentData().toInt()); });
+
+        connect(m_powerLfCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_dev->setPower(m_powerLfCombo->currentData().toInt(), m_powerHfCombo->currentData().toInt());
+        });
+        connect(m_powerHfCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_dev->setPower(m_powerLfCombo->currentData().toInt(), m_powerHfCombo->currentData().toInt());
+        });
+        connect(m_channelsCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_dev->setChannels(m_channelsCombo->currentData().toInt());
+        });
+        connect(m_nanoPowerCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_dev && m_dev->isOpen())
+                m_dev->setPowerLevel(m_nanoPowerCombo->currentData().toInt());
+        });
+
+        connect(m_batteryBtn, &QPushButton::clicked, this, [this] {
+            if (m_dev && m_dev->isOpen())
+                m_batteryLabel->setText(QStringLiteral("%1 V").arg(m_dev->readVbat(), 0, 'f', 3));
+        });
+        connect(m_ifAvgCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_dev && m_dev->isOpen())
+                m_dev->setAverage(m_ifAvgCombo->currentData().toInt());
+        });
+        connect(m_ifBwCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_dev && m_dev->isOpen() && m_ifBwCombo->currentData().toInt() > 0)
+                m_dev->setIfBandwidth(m_ifBwCombo->currentData().toInt());
+        });
+
+        // Diagnostics (WebVNA DevicePanel): log dock + hex comms monitor.
+        auto *diagHdr = new QLabel(QStringLiteral("Diagnostics"), panel);
+        diagHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(diagHdr);
+        m_showLogCheck = new QCheckBox(QStringLiteral("Show log"), panel);
+        g->addWidget(m_showLogCheck);
+        m_commsCheck = new QCheckBox(QStringLiteral("Comms monitor (hex log of every transfer)"), panel);
+        m_commsCheck->setToolTip(QStringLiteral("Log every serial transfer as hex bytes in the log dock"));
+        g->addWidget(m_commsCheck);
+        connect(m_showLogCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_logPanel) {
+                m_logPanel->setVisible(on);
+                if (on)
+                    m_logPanel->raise();
+            }
+        });
+        connect(m_commsCheck, &QCheckBox::toggled, this, [this](bool on) {
+            setCommsMonitor(on);
+            logLine(LogLevel::Info, on ? QStringLiteral("Comms monitor on") : QStringLiteral("Comms monitor off"));
+        });
+        syncDeviceControls();
+        g->addStretch(1);   // controls stay at the top; the section scrolls
+}
+
+    // --- Stimulus ---
+    {
+        auto *g = addSection(QStringLiteral("Stimulus"));
+
+        auto *freqHdr = new QLabel(QStringLiteral("Frequency"), panel);
+        freqHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(freqHdr);
+        auto *freqGrid = new QGridLayout();
+        freqGrid->setHorizontalSpacing(6);
+        freqGrid->setVerticalSpacing(2);
+        auto addFreq = [&](const QString &label, int row, QDoubleSpinBox **out) {
+            auto *lab = new QLabel(label, panel);
+            auto *sp = new QDoubleSpinBox(panel);
+            sp->setRange(stimMinHz() / 1e6, stimMaxHz() / 1e6);
+            sp->setDecimals(6);
+            sp->setMinimumWidth(90);
+            // Commit on Enter / focus-out only: firing per keystroke made the other fields
+            // re-derive and overwrite the text while it was still being typed (continuous sweep).
+            sp->setKeyboardTracking(false);
+            freqGrid->addWidget(lab, row, 0);
+            freqGrid->addWidget(sp, row, 1);
+            *out = sp;
+        };
+        addFreq(QStringLiteral("Start (MHz)"), 0, &m_startSpin);
+        addFreq(QStringLiteral("Stop (MHz)"), 1, &m_stopSpin);
+        addFreq(QStringLiteral("Center (MHz)"), 2, &m_centerSpin);
+        addFreq(QStringLiteral("Span (MHz)"), 3, &m_spanSpin);
+        m_spanSpin->setMinimum(0.0);   // span 0 = zero span (CW), so 0 must be allowed
+        // WebVNA defaults: 10 MHz – 900 MHz, 201 points, linear, CW 435 MHz, no software averaging.
+        const AppSettings d0 = defaultAppSettings();
+        m_startSpin->setValue(d0.startMHz);
+        m_stopSpin->setValue(d0.stopMHz);
+        m_centerSpin->setValue(455.0);
+        m_spanSpin->setValue(890.0);
+        g->addLayout(freqGrid);
+
+        m_stimHint = new QLabel(panel);
+        m_stimHint->setObjectName(QStringLiteral("hint"));
+        m_stimHint->setWordWrap(true);
+        g->addWidget(m_stimHint);
+
+        auto *zoomRow = new QHBoxLayout();
+        auto *span2 = new QPushButton(QStringLiteral("Span \u00d72"), panel);
+        auto *spanHalf = new QPushButton(QStringLiteral("Span /2"), panel);
+        auto *shiftL = new QPushButton(QStringLiteral("\u25c0"), panel);
+        auto *shiftR = new QPushButton(QStringLiteral("\u25b6"), panel);
+        zoomRow->addWidget(span2);
+        zoomRow->addWidget(spanHalf);
+        zoomRow->addWidget(shiftL);
+        zoomRow->addWidget(shiftR);
+        g->addLayout(zoomRow);
+
+        auto *sweepHdr = new QLabel(QStringLiteral("Sweep"), panel);
+        sweepHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(sweepHdr);
+        auto *sweepGrid = new QGridLayout();
+        sweepGrid->setHorizontalSpacing(6);
+        sweepGrid->setVerticalSpacing(2);
+        int sr = 0;
+        m_pointsPreset = new QComboBox(panel);
+        m_pointsSpin = new QSpinBox(panel);
+        m_pointsSpin->setRange(2, 65535);
+        m_pointsSpin->setValue(defaultAppSettings().points);
+        sweepGrid->addWidget(new QLabel(QStringLiteral("Points"), panel), sr, 0);
+        sweepGrid->addWidget(m_pointsPreset, sr, 1);
+        ++sr;
+        sweepGrid->addWidget(new QLabel(QStringLiteral("Custom points"), panel), sr, 0);
+        sweepGrid->addWidget(m_pointsSpin, sr, 1);
+        ++sr;
+        m_modeCombo = new QComboBox(panel);
+        m_modeCombo->addItem(QStringLiteral("Linear"), 0);
+        m_modeCombo->addItem(QStringLiteral("Logarithmic"), 1);
+        m_modeCombo->addItem(QStringLiteral("CW (zero span)"), 2);
+        sweepGrid->addWidget(new QLabel(QStringLiteral("Mode"), panel), sr, 0);
+        sweepGrid->addWidget(m_modeCombo, sr, 1);
+        ++sr;
+        m_averageCombo = new QComboBox(panel);
+        for (int a : {1, 2, 4, 8, 16, 32})
+            m_averageCombo->addItem(a == 1 ? QStringLiteral("Off") : QString::number(a), a);  // numbers need no translation
+        sweepGrid->addWidget(new QLabel(QStringLiteral("Sweep averaging"), panel), sr, 0);
+        sweepGrid->addWidget(m_averageCombo, sr, 1);
+        ++sr;
+        m_cwSpin = new QDoubleSpinBox(panel);
+        m_cwSpin->setRange(stimMinHz() / 1e6, stimMaxHz() / 1e6);
+        m_cwSpin->setDecimals(6);
+        m_cwSpin->setKeyboardTracking(false);
+        m_cwSpin->setValue(435.0);  // WebVNA default
+        m_cwLabel = new QLabel(QStringLiteral("CW frequency"), panel);
+        sweepGrid->addWidget(m_cwLabel, sr, 0);
+        sweepGrid->addWidget(m_cwSpin, sr, 1);
+        ++sr;
+        g->addLayout(sweepGrid);
+        m_cwLabel->setVisible(false);  // WebVNA only shows it in CW mode
+        m_cwSpin->setVisible(false);
+
+        m_logHint = new QLabel(QStringLiteral("The device sweeps linearly; log sweeps are made from short "
+                                              "linear segments and take longer."),
+                               panel);
+        m_logHint->setWordWrap(true);
+        m_logHint->setVisible(false);
+        g->addWidget(m_logHint);
+
+        auto *row = new QHBoxLayout();
+        m_sweepButton = new QPushButton(QStringLiteral("Sweep"), panel);
+        m_continuousButton = new QPushButton(QStringLiteral("Continuous"), panel);
+        m_continuousButton->setCheckable(true);
+        row->addWidget(m_sweepButton);
+        row->addWidget(m_continuousButton);
+        g->addLayout(row);
+
+        auto *bandHdr = new QLabel(QStringLiteral("Band presets"), panel);
+        bandHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(bandHdr);
+        // WebVNA StimulusPanel BANDS: amateur, ISM, GNSS and Wi-Fi presets plus HF and Full range.
+        static const struct { const char *name; double lo, hi; bool exact; } kBands[] = {
+            {"160 m", 1.8e6, 2.0e6, false}, {"80 m", 3.5e6, 4.0e6, false}, {"60 m", 5.3e6, 5.4e6, false},
+            {"40 m", 7.0e6, 7.3e6, false}, {"30 m", 10.1e6, 10.15e6, false}, {"20 m", 14.0e6, 14.35e6, false},
+            {"17 m", 18.068e6, 18.168e6, false}, {"15 m", 21.0e6, 21.45e6, false}, {"12 m", 24.89e6, 24.99e6, false},
+            {"10 m", 28.0e6, 29.7e6, false}, {"6 m", 50e6, 54e6, false}, {"4 m", 70e6, 70.5e6, false},
+            {"2 m", 144e6, 148e6, false}, {"1.25 m", 222e6, 225e6, false}, {"70 cm", 420e6, 450e6, false},
+            {"LoRa / ISM 433", 433.05e6, 434.79e6, false}, {"ISM 868", 863e6, 870e6, false},
+            {"ISM 915", 902e6, 928e6, false}, {"23 cm", 1240e6, 1300e6, false}, {"GPS L1", 1565e6, 1585e6, false},
+            {"13 cm / Wi-Fi 2.4", 2300e6, 2500e6, false}, {"9 cm", 3300e6, 3500e6, false},
+            {"Wi-Fi 5", 5150e6, 5850e6, false}, {"HF 1\u201330 MHz", 1e6, 30e6, false},
+            {"Full range", 50e3, 6.3e9, true}};
+        auto *bandGrid = new QGridLayout();
+        bandGrid->setHorizontalSpacing(4);
+        bandGrid->setVerticalSpacing(3);
+        int bi = 0;
+        for (const auto &b : kBands) {
+            const QString bandName = qstrcmp(b.name, "Full range") == 0
+                                      ? trx(QStringLiteral("Full range"))
+                                      : QString::fromUtf8(b.name);
+            auto *btn = new QPushButton(bandName, panel);
+            const double lo = b.lo, hi = b.hi;
+            const bool exact = b.exact;
+            // Bands get a 10% margin so the sweep shows a little context around them; "Full range"
+            // is exact and stops at the rated sweep width instead of overshooting it.
+            connect(btn, &QPushButton::clicked, this, [this, lo, hi, exact] {
+                const double limit = exact ? stimSweepMaxHz() : stimMaxHz();
+                const double m = exact ? 0.0 : (hi - lo) * 0.1;
+                setStimulusRange(std::max(stimMinHz(), lo - m) / 1e6, std::min(hi + m, limit) / 1e6);
+            });
+            bandGrid->addWidget(btn, bi / 3, bi % 3);
+            m_stimBands.append({btn, lo, hi, exact});
+            ++bi;
+        }
+        g->addLayout(bandGrid);
+
+        connect(m_startSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingStim) return;
+            // Keep the typed Start and push Stop up if needed (WebVNA: setRange(v, max(v, stop)));
+            // swapping the two fields instead made the entered value look "wrong".
+            setStimulusRange(v, std::max(m_stopSpin->value(), v));
+            syncZeroSpanMode(m_startSpin->value(), m_stopSpin->value());
+            if (m_continuous) m_timer->start(0);
+        });
+        connect(m_stopSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingStim) return;
+            setStimulusRange(std::min(m_startSpin->value(), v), v);
+            syncZeroSpanMode(m_startSpin->value(), m_stopSpin->value());
+            if (m_continuous) m_timer->start(0);
+        });
+        connect(m_centerSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingStim) return;
+            // Keep the centre the user typed, even when the current span does not fit around it: the
+            // span is what gets clipped at the band edges (WebVNA clamps the range and would move the
+            // centre instead, which makes the entered frequency look wrong).
+            const double loMHz = stimMinHz() / 1e6;
+            const double hiMHz = std::max(loMHz + 1e-6, stimMaxHz() / 1e6);
+            double half = m_spanSpin->value() / 2.0;
+            if (v - half < loMHz)
+                half = std::max(0.0, v - loMHz);
+            if (v + half > hiMHz)
+                half = std::max(0.0, hiMHz - v);
+            setStimulusRange(v - half, v + half);
+            syncZeroSpanMode(m_startSpin->value(), m_stopSpin->value());
+            if (m_continuous) m_timer->start(0);
+        });
+        connect(m_spanSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingStim) return;
+            // Keep the span the user typed: move the window inside the device limits instead of
+            // shrinking the span (only a span wider than the whole tuning range gets clipped).
+            const double loMHz = stimMinHz() / 1e6;
+            const double hiMHz = std::max(loMHz + 1e-6, stimMaxHz() / 1e6);
+            double span = std::min(std::max(v, 0.0), hiMHz - loMHz);
+            double c = m_centerSpin->value();
+            c = std::clamp(c, loMHz + span / 2.0, hiMHz - span / 2.0);
+            setStimulusRange(c - span / 2.0, c + span / 2.0);
+            syncZeroSpanMode(m_startSpin->value(), m_stopSpin->value());
+            if (m_continuous) m_timer->start(0);
+        });
+        connect(span2, &QPushButton::clicked, this, [this] {
+            const double c = (m_startSpin->value() + m_stopSpin->value()) / 2.0;
+            const double span = (m_stopSpin->value() - m_startSpin->value()) * 2.0;
+            setStimulusRange(c - span / 2.0, c + span / 2.0);
+        });
+        connect(spanHalf, &QPushButton::clicked, this, [this] {
+            const double c = (m_startSpin->value() + m_stopSpin->value()) / 2.0;
+            const double span = (m_stopSpin->value() - m_startSpin->value()) / 2.0;
+            setStimulusRange(c - span / 2.0, c + span / 2.0);
+        });
+        connect(shiftL, &QPushButton::clicked, this, [this] {
+            const double d = (m_stopSpin->value() - m_startSpin->value()) / 4.0;
+            setStimulusRange(m_startSpin->value() - d, m_stopSpin->value() - d);
+        });
+        connect(shiftR, &QPushButton::clicked, this, [this] {
+            const double d = (m_stopSpin->value() - m_startSpin->value()) / 4.0;
+            setStimulusRange(m_startSpin->value() + d, m_stopSpin->value() + d);
+        });
+        connect(m_pointsPreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            const int v = m_pointsPreset->itemData(idx).toInt();
+            if (v > 0)
+                m_pointsSpin->setValue(v);  // "Custom…" (-1) keeps the current number
+        });
+        connect(m_pointsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+            syncPointsPreset();
+            updateStimulusHints();
+            if (m_continuous) m_timer->start(0);
+        });
+        connect(m_modeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            const int mode = m_modeCombo->currentData().toInt();
+            if (mode == 2)
+                setStimulusRange(m_cwSpin->value(), m_cwSpin->value());
+            if (mode == 1)
+                applyLogX(true);
+            if (mode == 0 && std::abs(m_stopSpin->value() - m_startSpin->value()) < 1e-9) {
+                // Leaving zero span: re-open a span around the current frequency.
+                const double c = m_startSpin->value();
+                const double loMHz = stimMinHz() / 1e6;
+                const double hiMHz = std::max(loMHz + 1e-6, stimMaxHz() / 1e6);
+                const double half = std::min(std::max(1.0, m_lastSpanMHz) / 2.0,
+                                             std::min(c - loMHz, hiMHz - c));
+                setStimulusRange(c - half, c + half);
+            }
+            updateStimulusHints();
+            if (m_continuous) m_timer->start(0);
+        });
+        connect(m_cwSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_modeCombo->currentData().toInt() == 2)
+                setStimulusRange(v, v);
+        });
+        syncPointsPreset();
+        refreshStimulusLimits();
+        g->addStretch(1);   // controls stay at the top; the section scrolls
+}
+
+    // --- Display ---
+    {
+        auto *g = addSection(QStringLiteral("Display"));
+
+        // Display layout picker first, like the reference implementation: the layout decides how many charts are on
+        // screen and how they are arranged; the chart kinds follow from the traces.
+        auto *layoutHdr = new QLabel(QStringLiteral("Layout"), panel);
+        layoutHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(layoutHdr);
+        m_layoutCombo = new QComboBox(panel);
+        const char *layoutNames[] = {"Single chart", "Left-right", "Top-bottom", "Two on top, one below",
+                                     "One on top, two below", "Two on the left, one on the right",
+                                     "One on the left, two on the right", "Four charts (2x2)"};
+        for (int i = 0; i < 8; ++i)
+            m_layoutCombo->addItem(layoutIcon(i), QString::fromLatin1(layoutNames[i]), i);
+        m_layoutCombo->setCurrentIndex(std::clamp(m_displayLayout, 0, 7));
+        g->addWidget(m_layoutCombo);
+        connect(m_layoutCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            if (idx >= 0)
+                setDisplayLayout(idx);
+        });
+
+        // Traces (WebVNA DisplayPanel "Traces"): TRn | channel | format | chart | colour.
+        // The format list follows the channel (SWR / return / mismatch loss are S11-only, gain is
+        // S21-only) and the chart list follows the format (Smith only for circular formats).
+        auto *trHdr = new QLabel(QStringLiteral("Traces"), panel);
+        trHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(trHdr);
+        for (int i = 0; i < 8; ++i) {
+            auto *row = new QHBoxLayout();
+            auto *trBtn = new QPushButton(QStringLiteral("TR%1").arg(i + 1), panel);
+            trBtn->setCheckable(true);
+            trBtn->setChecked(i == m_activeTrace);
+            trBtn->setFixedWidth(46);
+            auto *ch = new QComboBox(panel);
+            ch->addItem(QStringLiteral("S11"), 0);
+            ch->addItem(QStringLiteral("S21"), 1);
+            ch->addItem(QStringLiteral("S12"), 2);
+            ch->addItem(QStringLiteral("S22"), 3);
+            ch->setCurrentIndex(m_traces[i].channel);
+            auto *fm = new QComboBox(panel);
+            auto *chSlot = new QComboBox(panel);
+            auto *col = new QPushButton(panel);
+            col->setFixedWidth(26);
+            col->setToolTip(QStringLiteral("Trace colour"));
+            col->setStyleSheet(QStringLiteral("background:%1;").arg(m_traces[i].color.name()));
+            row->addWidget(trBtn);
+            row->addWidget(ch);
+            row->addWidget(fm, 1);
+            row->addWidget(chSlot);
+            row->addWidget(col);
+            g->addLayout(row);
+            const int idx = i;
+            connect(trBtn, &QPushButton::clicked, this, [this, idx] {
+                m_activeTrace = idx;
+                syncScaleWidgets();
+            });
+            connect(ch, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, idx](int v) {
+                m_traces[idx].channel = v;
+                QMetaObject::invokeMethod(this, [this, idx] { repopulateTraceCombos(idx); refreshTraceAssignments(); },
+                                          Qt::QueuedConnection);
+            });
+            connect(fm, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, idx, fm](int) {
+                m_traces[idx].fmt = Format(fm->currentData().toInt());
+                applyFormatScaleDefaults(m_traces[idx]);  // WebVNA scaleFor(format)
+                QMetaObject::invokeMethod(this, [this, idx] {
+                    repopulateTraceCombos(idx);
+                    syncSlotKinds();   // a Smith/phase change switches the chart it lives in
+                    refreshTraceAssignments();
+                    syncScaleWidgets();
+                }, Qt::QueuedConnection);
+            });
+            connect(chSlot, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, idx, chSlot](int) {
+                m_traces[idx].chart = chSlot->currentData().toInt();
+                QMetaObject::invokeMethod(this, [this] {
+                    syncSlotKinds();          // the receiving chart may have to become a Smith chart
+                    refreshTraceAssignments();
+                }, Qt::QueuedConnection);
+            });
+            connect(col, &QPushButton::clicked, this, [this, idx, col] {
+                const QColor c = QColorDialog::getColor(m_traces[idx].color, this);
+                if (c.isValid()) {
+                    m_traces[idx].color = c;
+                    col->setStyleSheet(QStringLiteral("background:%1;").arg(c.name()));
+                    QMetaObject::invokeMethod(this, [this] { refreshTraceAssignments(); }, Qt::QueuedConnection);
+                }
+            });
+            m_traceButtons << trBtn;
+            m_traceChannelCombos << ch;
+            m_traceFmtCombos << fm;
+            m_traceChartCombos << chSlot;
+            m_traceColorButtons << col;
+        }
+
+        // Scale — TRn (WebVNA hides it for Smith/polar, which have no /div scale).
+        m_scaleBox = new QWidget(panel);
+        auto *sb = new QVBoxLayout(m_scaleBox);
+        sb->setContentsMargins(0, 0, 0, 0);
+        sb->setSpacing(3);
+        m_scaleTitle = new QLabel(m_scaleBox);
+        m_scaleTitle->setObjectName(QStringLiteral("subHeader"));
+        sb->addWidget(m_scaleTitle);
+        auto *scTop = new QHBoxLayout();
+        m_scaleAuto = new QCheckBox(QStringLiteral("Auto scale"), m_scaleBox);
+        auto *autoOnce = new QPushButton(QStringLiteral("Auto once"), m_scaleBox);
+        auto *defBtn = new QPushButton(QStringLiteral("Default"), m_scaleBox);
+        scTop->addWidget(m_scaleAuto);
+        scTop->addWidget(autoOnce);
+        scTop->addWidget(defBtn);
+        sb->addLayout(scTop);
+        auto *scGrid = new QGridLayout();
+        scGrid->setHorizontalSpacing(6);
+        scGrid->setVerticalSpacing(2);
+        m_scalePerDivLabel = new QLabel(m_scaleBox);
+        m_scaleRefLabel = new QLabel(m_scaleBox);
+        m_scalePerDiv = new QDoubleSpinBox(m_scaleBox);
+        m_scaleRef = new QDoubleSpinBox(m_scaleBox);
+        m_scaleRefPos = new QDoubleSpinBox(m_scaleBox);
+        m_scalePerDiv->setRange(1e-12, 1e12);
+        m_scalePerDiv->setDecimals(6);
+        m_scalePerDiv->setKeyboardTracking(false);
+        m_scaleRef->setRange(-1e12, 1e12);
+        m_scaleRef->setDecimals(6);
+        m_scaleRef->setKeyboardTracking(false);
+        m_scaleRefPos->setRange(0, 12);
+        m_scaleRefPos->setDecimals(2);
+        m_scaleRefPos->setKeyboardTracking(false);
+        scGrid->addWidget(m_scalePerDivLabel, 0, 0);
+        scGrid->addWidget(m_scalePerDiv, 0, 1);
+        scGrid->addWidget(m_scaleRefLabel, 1, 0);
+        scGrid->addWidget(m_scaleRef, 1, 1);
+        scGrid->addWidget(new QLabel(QStringLiteral("Ref position (div)"), m_scaleBox), 2, 0);
+        scGrid->addWidget(m_scaleRefPos, 2, 1);
+        sb->addLayout(scGrid);
+        g->addWidget(m_scaleBox);
+        connect(autoOnce, &QPushButton::clicked, this, [this] {
+            if (m_activeTrace >= 0 && m_activeTrace < m_traces.size()) {
+                m_traces[m_activeTrace].autoScale = true;
+                syncScaleWidgets();
+                applyActiveScale();
+            }
+        });
+        connect(defBtn, &QPushButton::clicked, this, [this] {
+            if (m_activeTrace < 0 || m_activeTrace >= m_traces.size())
+                return;
+            applyFormatScaleDefaults(m_traces[m_activeTrace]);  // this format's WebVNA defaults
+            syncScaleWidgets();
+            applyActiveScale();
+        });
+        auto scaleUpd = [this] {
+            if (m_activeTrace < 0 || m_activeTrace >= m_traces.size())
+                return;
+            TraceSpec &t = m_traces[m_activeTrace];
+            t.autoScale = m_scaleAuto->isChecked();
+            t.perDiv = m_scalePerDiv->value();
+            t.ref = m_scaleRef->value();
+            t.refPos = m_scaleRefPos->value();
+            applyActiveScale();
+        };
+        connect(m_scaleAuto, &QCheckBox::toggled, this, [scaleUpd](bool) { scaleUpd(); });
+        connect(m_scalePerDiv, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [scaleUpd](double) { scaleUpd(); });
+        connect(m_scaleRef, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [scaleUpd](double) { scaleUpd(); });
+        connect(m_scaleRefPos, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [scaleUpd](double) { scaleUpd(); });
+
+        // Memory (stored traces): four slots A–D plus "TRn shows" overlay + math (WebVNA layout).
+        auto *memHdr = new QLabel(QStringLiteral("Memory (stored traces)"), panel);
+        memHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(memHdr);
+        auto *memGrid = new QGridLayout();
+        memGrid->setHorizontalSpacing(4);
+        memGrid->setVerticalSpacing(3);
+        for (int s = 0; s < 4; ++s) {
+            auto *storeBtn = new QPushButton(trArgs(QStringLiteral("Store {0}"), {QString(QChar('A' + s))}), panel);
+            auto *clearBtn = new QPushButton(trArgs(QStringLiteral("Clear {0}"), {QString(QChar('A' + s))}), panel);
+            memGrid->addWidget(storeBtn, 0, s);
+            memGrid->addWidget(clearBtn, 1, s);
+            connect(storeBtn, &QPushButton::clicked, this, [this, s] { storeMemory(s); });
+            connect(clearBtn, &QPushButton::clicked, this, [this, s] { clearMemory(s); });
+        }
+        g->addLayout(memGrid);
+        auto *showRow = new QHBoxLayout();
+        m_memShowLabel = new QLabel(QStringLiteral("TR1 shows"), panel);
+        showRow->addWidget(m_memShowLabel);
+        m_memShowCombo = new QComboBox(panel);
+        m_memMathCombo = new QComboBox(panel);
+        m_memMathCombo->addItem(QStringLiteral("Data"), 0);
+        m_memMathCombo->addItem(QStringLiteral("Data / memory"), 1);
+        m_memMathCombo->addItem(QStringLiteral("Data + memory"), 2);
+        m_memMathCombo->addItem(QStringLiteral("Data \u2212 memory"), 3);
+        m_memMathCombo->addItem(QStringLiteral("Normalize"), 4);
+        m_memMathCombo->addItem(QStringLiteral("Normalize peak"), 5);
+        showRow->addWidget(m_memShowCombo);
+        showRow->addWidget(m_memMathCombo);
+        g->addLayout(showRow);
+        connect(m_memShowCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_activeTrace < 0 || m_activeTrace >= m_traces.size())
+                return;
+            m_traces[m_activeTrace].memory = m_memShowCombo->currentData().toInt();
+            if (m_traces[m_activeTrace].memory < 0 && m_memMathCombo)
+                m_memMathCombo->setCurrentIndex(0);
+            refreshTraceAssignments();
+        });
+        connect(m_memMathCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_activeTrace < 0 || m_activeTrace >= m_traces.size())
+                return;
+            m_traces[m_activeTrace].math = m_memMathCombo->currentData().toInt();
+            refreshTraceAssignments();
+        });
+
+        // Reference files (imported .s1p/.s2p overlays).
+        auto *refHdr = new QLabel(QStringLiteral("Reference files"), panel);
+        refHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(refHdr);
+        auto *refBtn = new QPushButton(QStringLiteral("Import .s1p/.s2p..."), panel);
+        g->addWidget(refBtn);
+        connect(refBtn, &QPushButton::clicked, this, [this] { importReference(); });
+        m_refListHost = new QWidget(panel);
+        m_refListLayout = new QVBoxLayout(m_refListHost);
+        m_refListLayout->setContentsMargins(0, 0, 0, 0);
+        m_refListLayout->setSpacing(2);
+        g->addWidget(m_refListHost);
+
+        // Time domain (TDR / DTF), WebVNA option set and defaults.
+        auto *tdrHdr = new QLabel(QStringLiteral("Time domain (TDR/DTF)"), panel);
+        tdrHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(tdrHdr);
+        m_tdrEnable = new QCheckBox(QStringLiteral("Transform rectangular traces to time domain"), panel);
+        g->addWidget(m_tdrEnable);
+        auto *tdrGrid = new QGridLayout();
+        tdrGrid->setHorizontalSpacing(6);
+        tdrGrid->setVerticalSpacing(2);
+        m_tdrMode = new QComboBox(panel);
+        m_tdrMode->addItem(QStringLiteral("Low-pass impulse"), 0);
+        m_tdrMode->addItem(QStringLiteral("Low-pass step"), 1);
+        m_tdrMode->addItem(QStringLiteral("Band-pass"), 2);
+        m_tdrWindow = new QComboBox(panel);
+        m_tdrWindow->addItem(QStringLiteral("Minimum (rect)"), 0);
+        m_tdrWindow->addItem(QStringLiteral("Normal (Kaiser 6)"), 1);
+        m_tdrWindow->addItem(QStringLiteral("Maximum (Kaiser 13)"), 2);
+        m_tdrWindow->setCurrentIndex(1);
+        m_tdrVf = new QDoubleSpinBox(panel);
+        m_tdrVf->setRange(0.1, 1.0);
+        m_tdrVf->setDecimals(2);
+        m_tdrVf->setSingleStep(0.01);
+        m_tdrVf->setValue(0.66);
+        m_tdrXAxis = new QComboBox(panel);
+        m_tdrXAxis->addItem(QStringLiteral("Time"), 0);
+        m_tdrXAxis->addItem(QStringLiteral("Distance"), 1);
+        m_tdrXAxis->setCurrentIndex(1);
+        m_tdrYAxis = new QComboBox(panel);
+        m_tdrYAxis->addItem(QStringLiteral("Linear \u03c1"), 0);
+        m_tdrYAxis->addItem(QStringLiteral("dB"), 1);
+        m_tdrYAxis->addItem(QStringLiteral("Impedance (step)"), 2);
+        m_tdrMaxDist = new QDoubleSpinBox(panel);
+        m_tdrMaxDist->setRange(0, 1e6);
+        m_tdrMaxDist->setDecimals(1);
+        m_tdrMaxDist->setToolTip(QStringLiteral("0 = all"));
+        tdrGrid->addWidget(new QLabel(QStringLiteral("Mode"), panel), 0, 0);
+        tdrGrid->addWidget(m_tdrMode, 0, 1);
+        tdrGrid->addWidget(new QLabel(QStringLiteral("Window"), panel), 1, 0);
+        tdrGrid->addWidget(m_tdrWindow, 1, 1);
+        tdrGrid->addWidget(new QLabel(QStringLiteral("Velocity factor"), panel), 2, 0);
+        tdrGrid->addWidget(m_tdrVf, 2, 1);
+        tdrGrid->addWidget(new QLabel(QStringLiteral("Max distance (m, 0 = all)"), panel), 3, 0);
+        tdrGrid->addWidget(m_tdrMaxDist, 3, 1);
+        tdrGrid->addWidget(new QLabel(QStringLiteral("X axis"), panel), 4, 0);
+        tdrGrid->addWidget(m_tdrXAxis, 4, 1);
+        tdrGrid->addWidget(new QLabel(QStringLiteral("Y axis"), panel), 5, 0);
+        tdrGrid->addWidget(m_tdrYAxis, 5, 1);
+        g->addLayout(tdrGrid);
+        auto *tdrHint = new QLabel(QStringLiteral("Low-pass modes need a sweep that starts near 0 Hz with evenly "
+                                                 "spaced points (e.g. 50 kHz \u2013 1 GHz); the data is resampled "
+                                                 "onto a harmonic grid."),
+                                   panel);
+        tdrHint->setWordWrap(true);
+        g->addWidget(tdrHint);
+        connect(m_tdrEnable, &QCheckBox::toggled, this, [this](bool) { applyTdr(); });
+        connect(m_tdrMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { applyTdr(); });
+        connect(m_tdrWindow, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { applyTdr(); });
+        connect(m_tdrXAxis, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { applyTdr(); });
+        connect(m_tdrYAxis, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int v) {
+            // "Impedance (step)" only makes sense on the step response (WebVNA labels it that way).
+            if (v == 2 && m_tdrMode->currentData().toInt() != 1) {
+                const QSignalBlocker b(m_tdrMode);
+                m_tdrMode->setCurrentIndex(m_tdrMode->findData(1));
+            }
+            applyTdr();
+        });
+        connect(m_tdrMaxDist, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { applyTdr(); });
+        connect(m_tdrVf, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { applyTdr(); });
+
+        m_logCheck = new QCheckBox(QStringLiteral("Logarithmic frequency axis"), panel);
+        g->addWidget(m_logCheck);
+
+        auto *chartHdr = new QLabel(QStringLiteral("Charts"), panel);
+        chartHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(chartHdr);
+        // Like the reference implementation the kind of a chart is derived from the traces placed in it: circular
+        // formats need a Smith chart, magnitude curves a rectangular one, a mix an overlay. The
+        // label only reports the result; pick a layout and traces, not chart types.
+        m_chartKindLabel = new QLabel(panel);
+        m_chartKindLabel->setWordWrap(true);
+        m_chartKindLabel->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(m_chartKindLabel);
+        for (int k = 0; k < m_traces.size(); ++k)
+            repopulateTraceCombos(k);
+        syncScaleWidgets();  // fill the scale boxes / hide the section for Smith, per WebVNA
+    }
+
+    // --- Marker ---
+    {
+        auto *g = addSection(QStringLiteral("Markers"));
+
+        // M1..M8: one row of eight equal-width buttons, the checked one is the active marker
+        // (WebVNA MarkersPanel: click selects + enables).
+        auto *mkRow = new QHBoxLayout();
+        mkRow->setSpacing(3);
+        for (int i = 0; i < 8; ++i) {
+            auto *btn = new QToolButton(panel);
+            btn->setObjectName(QStringLiteral("panelTool"));
+            btn->setCheckable(true);
+            btn->setText(QStringLiteral("M%1").arg(i + 1));
+            btn->setToolTip(trArgs(QStringLiteral("Marker {0}"), {QString::number(i + 1)}));
+            btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            btn->setMinimumHeight(26);
+            mkRow->addWidget(btn, 1);
+            m_markerButtons << btn;
+            // A single click selects the marker (and enables it); a double-click turns it on or off
+            // with the 启用 checkbox staying in sync. `pressed` instead of `clicked`: the second
+            // click of a double-click would otherwise re-enable what the toggle just disabled.
+            connect(btn, &QToolButton::pressed, this, [this, i] {
+                m_markerToggleBase = (i >= 0 && i < m_markers.size()) && m_markers[i].enabled;
+                selectMarker(i);
+            });
+            btn->installEventFilter(this);
+        }
+        g->addLayout(mkRow);
+
+        m_markerEnabled = new QCheckBox(QStringLiteral("Enabled"), panel);
+        g->addWidget(m_markerEnabled);
+        connect(m_markerEnabled, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+                return;
+            m_markers[m_activeMarker].enabled = on;
+            updateMarkerTable();
+            syncMarkerLines();
+            syncMarkerControls();
+        });
+
+        // Frequency field with one-point stepping on the same row (saves a whole row).
+        auto *freqRow = new QHBoxLayout();
+        freqRow->setSpacing(4);
+        freqRow->addWidget(new QLabel(QStringLiteral("Frequency"), panel));
+        m_markerFreqEdit = new QLineEdit(panel);
+        m_markerFreqEdit->setPlaceholderText(QStringLiteral("433M / 100MHz"));
+        m_markerFreqEdit->setToolTip(QStringLiteral("Marker frequency: digits in MHz, or a kHz/MHz/GHz suffix"));
+        freqRow->addWidget(m_markerFreqEdit, 1);
+        for (int dir : {-1, 1}) {
+            auto *step = new QToolButton(panel);
+            step->setObjectName(QStringLiteral("panelTool"));
+            step->setText(dir < 0 ? QStringLiteral("◀") : QStringLiteral("▶"));
+            step->setToolTip(dir < 0 ? QStringLiteral("Move the marker one sweep point down")
+                                     : QStringLiteral("Move the marker one sweep point up"));
+            step->setFixedWidth(24);
+            step->setMinimumHeight(24);
+            freqRow->addWidget(step);
+            connect(step, &QToolButton::clicked, this, [this, dir] { stepMarker(dir); });
+        }
+        g->addLayout(freqRow);
+        connect(m_markerFreqEdit, &QLineEdit::editingFinished, this, &MainWindow::applyMarkerFrequency);
+
+        // Search trace + tracking in one aligned form (labels share a fixed column).
+        auto *form = new QGridLayout();
+        form->setHorizontalSpacing(6);
+        form->setVerticalSpacing(4);
+        form->setColumnMinimumWidth(0, 76);
+        auto addFormRow = [&](const QString &label, QWidget *w, int row) {
+            form->addWidget(new QLabel(label, panel), row, 0);
+            form->addWidget(w, row, 1);
+            form->setColumnStretch(1, 1);
+        };
+        // Per-marker search trace (which TR the search/tracking runs on).
+        m_markerTraceCombo = new QComboBox(panel);
+        addFormRow(QStringLiteral("Search on"), m_markerTraceCombo, 0);
+        m_trackingCombo = new QComboBox(panel);
+        m_trackingCombo->addItem(QStringLiteral("No tracking"), -1);
+        m_trackingCombo->addItem(QStringLiteral("Max"), int(SearchMode::Max));
+        m_trackingCombo->addItem(QStringLiteral("Min"), int(SearchMode::Min));
+        m_trackingCombo->addItem(QStringLiteral("Peak \u25c0"), int(SearchMode::PeakLeft));
+        m_trackingCombo->addItem(QStringLiteral("Peak \u25b6"), int(SearchMode::PeakRight));
+        m_trackingCombo->addItem(QStringLiteral("Valley \u25c0"), int(SearchMode::ValleyLeft));
+        m_trackingCombo->addItem(QStringLiteral("Valley \u25b6"), int(SearchMode::ValleyRight));
+        addFormRow(QStringLiteral("Tracking"), m_trackingCombo, 1);
+        g->addLayout(form);
+        connect(m_trackingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+                return;
+            m_markers[m_activeMarker].tracking = m_trackingCombo->currentData().toInt();
+            updateMarkers();
+        });
+        connect(m_markerTraceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+                return;
+            m_markers[m_activeMarker].trace = m_markerTraceCombo->currentData().toInt();
+            updateMarkers();
+        });
+
+        // Search function + Search / delta / all-off, in one row.
+        m_searchCombo = new QComboBox(panel);
+        m_searchCombo->addItem(QStringLiteral("Max"), QVariant::fromValue(int(SearchMode::Max)));
+        m_searchCombo->addItem(QStringLiteral("Min"), QVariant::fromValue(int(SearchMode::Min)));
+        m_searchCombo->addItem(QStringLiteral("Peak left"), QVariant::fromValue(int(SearchMode::PeakLeft)));
+        m_searchCombo->addItem(QStringLiteral("Peak right"), QVariant::fromValue(int(SearchMode::PeakRight)));
+        m_searchCombo->addItem(QStringLiteral("Valley left"), QVariant::fromValue(int(SearchMode::ValleyLeft)));
+        m_searchCombo->addItem(QStringLiteral("Valley right"), QVariant::fromValue(int(SearchMode::ValleyRight)));
+
+        auto *searchRow = new QHBoxLayout();
+        searchRow->setSpacing(4);
+        auto *searchBtn = new QPushButton(QStringLiteral("Search"), panel);
+        m_deltaButton = new QPushButton(QStringLiteral("\u0394 ref"), panel);
+        m_deltaButton->setCheckable(true);
+        m_deltaButton->setToolTip(QStringLiteral("Show every marker relative to the \u0394 reference"));
+        auto *clearBtn = new QPushButton(QStringLiteral("All off"), panel);
+        searchRow->addWidget(m_searchCombo, 1);
+        searchRow->addWidget(searchBtn);
+        searchRow->addWidget(m_deltaButton);
+        searchRow->addWidget(clearBtn);
+        g->addLayout(searchRow);
+
+        // Compact readout of the active marker (frequency + one value per trace), filled by
+        // updateMarkerTable() so it always matches the table below the charts.
+        m_markerSummary = new QLabel(panel);
+        m_markerSummary->setObjectName(QStringLiteral("markerSummary"));
+        m_markerSummary->setWordWrap(true);
+        m_markerSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_markerSummary->setMinimumHeight(46);
+        g->addWidget(m_markerSummary);
+
+        // Marker -> stimulus operations (WebVNA MarkersPanel "Operations"), 2 columns x 3 rows.
+        auto *opsHdr = new QLabel(QStringLiteral("Operations"), panel);
+        opsHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(opsHdr);
+        auto *ops = new QGridLayout();
+        ops->setSpacing(3);
+        const char *opLabels[5] = {"To start", "To stop", "To centre", "To span", "To delay"};
+        const char *opTips[5] = {"Set the sweep start to this marker",
+                                 "Set the sweep stop to this marker",
+                                 "Centre the sweep on this marker",
+                                 "Span between this marker and the delta reference (or the centre)",
+                                 "Add the group delay at the marker to the electrical delay"};
+        for (int i = 0; i < 5; ++i) {
+            auto *btn = new QToolButton(panel);
+            btn->setObjectName(QStringLiteral("panelTool"));
+            btn->setText(QString::fromLatin1(opLabels[i]));
+            btn->setToolTip(QString::fromLatin1(opTips[i]));
+            btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            btn->setMinimumHeight(26);
+            if (i == 4)
+                ops->addWidget(btn, i / 2, 0, 1, 2);   // odd count: the last one spans both columns
+            else
+                ops->addWidget(btn, i / 2, i % 2);
+            connect(btn, &QToolButton::clicked, this, [this, i] { markerOperation(i); });
+        }
+        ops->setColumnStretch(0, 1);
+        ops->setColumnStretch(1, 1);
+        g->addLayout(ops);
+
+        m_markerTable = new QTableWidget(0, 4, panel);
+        m_markerTable->setHorizontalHeader(new TraceHeader(m_markerTable));
+        m_markerTable->verticalHeader()->setVisible(false);
+        m_markerTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        m_markerTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+        m_markerTable->setSelectionMode(QAbstractItemView::SingleSelection);
+        // Small minimum so the table can shrink with its panel and show its own scroll bars; a
+        // 150 px floor made the content overflow the panel instead of scrolling.
+        m_markerTable->setMinimumHeight(60);
+        // Compact rows: without this a single marker row is stretched to the panel height and the
+        // readout looks like a banner instead of a table.
+        // Rows size to their content: a Fixed 22 px default is ignored for rows that already exist,
+        // so a single marker row kept the stretched height it got from the panel.
+        m_markerTable->verticalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        m_markerTable->verticalHeader()->setMinimumSectionSize(20);
+        m_markerTable->setAlternatingRowColors(false);
+        // Every trace column is labelled in its trace colour: the section headings therefore must
+        // not force a colour of their own (the app-wide QSS does, so it is repeated here minus the
+        // colour property, which lets the item foreground through).
+        applyMarkerHeaderStyle();
+        // The readout table is created here but actually lives **below the charts** - the PanelHost
+        // at the end of the constructor takes it over - so it must not be added to this panel; the
+        // compact readout label above replaces it here.
+
+        connect(searchBtn, &QPushButton::clicked, this, &MainWindow::searchMarker);
+        connect(m_deltaButton, &QPushButton::toggled, this, &MainWindow::toggleDelta);
+        connect(clearBtn, &QPushButton::clicked, this, &MainWindow::clearMarkers);
+        connect(m_markerTable, &QTableWidget::cellClicked, this, &MainWindow::onMarkerRow);
+        m_markerTable->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(m_markerTable, &QTableWidget::customContextMenuRequested, this,
+                &MainWindow::onMarkerTableContextMenu);
+
+        g->addStretch(1);  // keep the controls at the top: the section scrolls instead of spreading
+    }
+
+    // --- Measure ---
+    {
+        auto *g = addSection(QStringLiteral("Measure"));
+
+        // Label column + fields, like the Markers panel: the labels line up instead of jumping
+        // around with their control's width.
+        auto *form = new QGridLayout();
+        form->setHorizontalSpacing(6);
+        form->setVerticalSpacing(4);
+        form->setColumnMinimumWidth(0, 84);
+        form->setColumnStretch(1, 1);
+        int formRow = 0;
+        const auto formLabel = [&](const QString &text) {
+            auto *lab = new QLabel(text, panel);
+            form->addWidget(lab, formRow, 0);
+            return lab;
+        };
+        formLabel(QStringLiteral("Analysis"));
+        m_measureMode = new QComboBox(panel);
+        m_measureMode->addItem(QStringLiteral("Off"), 0);
+        m_measureMode->addItem(QStringLiteral("SWR band"), 1);
+        m_measureMode->addItem(QStringLiteral("Resonances"), 2);
+        m_measureMode->addItem(QStringLiteral("L/C match"), 3);
+        m_measureMode->addItem(QStringLiteral("Filter (S21)"), 4);
+        m_measureMode->addItem(QStringLiteral("Crystal (S21)"), 5);
+        m_measureMode->addItem(QStringLiteral("Cable (S11)"), 6);
+        m_measureMode->addItem(QStringLiteral("Series LC (S21)"), 7);
+        m_measureMode->addItem(QStringLiteral("Shunt LC (S21)"), 8);
+        form->addWidget(m_measureMode, formRow++, 1);
+
+        formLabel(QStringLiteral("Velocity factor"));
+        m_measureVf = new QDoubleSpinBox(panel);
+        m_measureVf->setRange(0.1, 1.0);
+        m_measureVf->setDecimals(3);
+        m_measureVf->setSingleStep(0.01);
+        m_measureVf->setValue(0.66);
+        m_measureVf->setToolTip(QStringLiteral("Cable velocity factor (used by the cable analysis)"));
+        form->addWidget(m_measureVf, formRow++, 1);
+        g->addLayout(form);
+
+        auto *measureHint = new QLabel(
+            trx(QStringLiteral("Results are shown under the charts and update with every sweep.")), panel);
+        measureHint->setWordWrap(true);
+        measureHint->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(measureHint);
+
+        connect(m_measureMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { updateMeasurePanel(); });
+        connect(m_measureVf, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { updateMeasurePanel(); });
+
+        // --- Limit test (WebVNA MeasurePanel "Limit test") ---
+        auto *limHdr = new QLabel(QStringLiteral("Limit test"), panel);
+        limHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(limHdr);
+        m_limitEnable = new QCheckBox(QStringLiteral("Enable limit test"), panel);
+        g->addWidget(m_limitEnable);
+        auto *limForm = new QGridLayout();
+        limForm->setHorizontalSpacing(6);
+        limForm->setVerticalSpacing(4);
+        limForm->setColumnMinimumWidth(0, 84);
+        limForm->setColumnStretch(1, 1);
+        limForm->addWidget(new QLabel(QStringLiteral("Test trace"), panel), 0, 0);
+        m_limitTraceCombo = new QComboBox(panel);
+        limForm->addWidget(m_limitTraceCombo, 0, 1);
+        g->addLayout(limForm);
+
+        auto makeLimitEditor = [&](const QString &title, QWidget **host, QVBoxLayout **layout, bool upper) {
+            auto *head = new QHBoxLayout();
+            auto *lab = new QLabel(title, panel);
+            lab->setObjectName(QStringLiteral("labelStrong"));
+            auto *add = new QToolButton(panel);
+            add->setObjectName(QStringLiteral("panelTool"));
+            add->setText(QStringLiteral("+ Add point"));
+            head->addWidget(lab, 1);
+            head->addWidget(add);
+            g->addLayout(head);
+            *host = new QWidget(panel);
+            *layout = new QVBoxLayout(*host);
+            (*layout)->setContentsMargins(0, 0, 0, 0);
+            (*layout)->setSpacing(2);
+            g->addWidget(*host);
+            connect(add, &QToolButton::clicked, this, [this, upper] {
+                QVector<LimitPoint> &pts = upper ? m_limitUpper : m_limitLower;
+                const double f = (m_startSpin->value() + m_stopSpin->value()) * 0.5e6;
+                pts << LimitPoint{f, pts.isEmpty() ? 0.0 : pts.last().value};
+                rebuildLimitEditors();
+                updateLimitTest();
+            });
+        };
+        makeLimitEditor(QStringLiteral("Upper limit"), &m_limitUpperHost, &m_limitUpperLayout, true);
+        makeLimitEditor(QStringLiteral("Lower limit"), &m_limitLowerHost, &m_limitLowerLayout, false);
+        auto *limHint = new QLabel(QStringLiteral("Upper: the trace must stay at or below the line. Lower: at or above. "
+                                                  "One point is a flat line; two or more give a sloped line. "
+                                                  "Samples outside the configured range are not tested."),
+                                   panel);
+        limHint->setWordWrap(true);
+        limHint->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(limHint);
+
+        connect(m_limitEnable, &QCheckBox::toggled, this, [this](bool on) {
+            m_limitEnabled = on;
+            updateLimitTest();
+        });
+        connect(m_limitTraceCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_limitTrace = m_limitTraceCombo->currentData().toInt();
+            updateLimitTest();
+        });
+        g->addStretch(1);   // controls stay at the top; the section scrolls
+}
+
+    // --- Calibration ---
+    {
+        auto *g = addSection(QStringLiteral("Calibrate"));
+
+        // Standards stacked per port exactly like the reference implementation: a "Port 1" heading with OPEN/SHORT/LOAD,
+        // then (two-port only) a "Port 2" heading with the same three, then ISOLATION and THRU on
+        // one two-column row.
+        auto *port1Head = new QLabel(QStringLiteral("Port 1"), panel);
+        port1Head->setObjectName(QStringLiteral("groupHead"));
+        g->addWidget(port1Head);
+        auto *stdRow1 = new QHBoxLayout();
+        stdRow1->setSpacing(3);
+        m_calOpenBtn = new QPushButton(QStringLiteral("Open"), panel);
+        m_calShortBtn = new QPushButton(QStringLiteral("Short"), panel);
+        m_calLoadBtn = new QPushButton(QStringLiteral("Load"), panel);
+        m_calIsoBtn = new QPushButton(QStringLiteral("Isolation (optional)"), panel);
+        m_calThruBtn = new QPushButton(QStringLiteral("Thru"), panel);
+        for (QPushButton *b : {m_calOpenBtn, m_calShortBtn, m_calLoadBtn, m_calIsoBtn, m_calThruBtn})
+            b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        // Isolation is optional: it only improves S21 when the two ports leak into each other.
+        m_calIsoBtn->setToolTip(QStringLiteral("Optional. Measure with both ports left open (no through "
+                                              "connected); it only improves S21 on leaky setups."));
+        m_calOpenBtn->setToolTip(QStringLiteral("Open standard on port 1"));
+        m_calShortBtn->setToolTip(QStringLiteral("Short standard on port 1"));
+        m_calLoadBtn->setToolTip(QStringLiteral("50 ohm load on port 1"));
+        m_calThruBtn->setToolTip(QStringLiteral("Cable/adapter from port 1 to port 2"));
+        stdRow1->addWidget(m_calOpenBtn, 1);
+        stdRow1->addWidget(m_calShortBtn, 1);
+        stdRow1->addWidget(m_calLoadBtn, 1);
+        g->addLayout(stdRow1);
+
+        m_calPort2Wrap = new QWidget(panel);
+        auto *port2Box = new QVBoxLayout(m_calPort2Wrap);
+        port2Box->setContentsMargins(0, 6, 0, 0);
+        port2Box->setSpacing(3);
+        auto *port2Head = new QLabel(QStringLiteral("Port 2"), m_calPort2Wrap);
+        port2Head->setObjectName(QStringLiteral("groupHead"));
+        port2Box->addWidget(port2Head);
+        auto *port2Row = new QHBoxLayout();
+        port2Row->setSpacing(3);
+        const QStringList port2Labels{QStringLiteral("Open"), QStringLiteral("Short"), QStringLiteral("Load")};
+        m_port2CalButtons.clear();
+        for (int i = 0; i < port2Labels.size(); ++i) {
+            auto *button = new QPushButton(port2Labels[i], m_calPort2Wrap);
+            button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            port2Row->addWidget(button, 1);
+            m_port2CalButtons.append(button);
+            connect(button, &QPushButton::clicked, this, [this, i] { measureStandard(5 + i); });
+        }
+        port2Box->addLayout(port2Row);
+        g->addWidget(m_calPort2Wrap);
+
+        auto *stdRow2 = new QHBoxLayout();
+        stdRow2->setSpacing(3);
+        stdRow2->addWidget(m_calIsoBtn, 1);
+        stdRow2->addWidget(m_calThruBtn, 1);
+        g->addLayout(stdRow2);
+
+        auto *calRow = new QHBoxLayout();
+        m_calLabel = new QLabel(QStringLiteral("CAL: none"), panel);
+        m_calClearBtn = new QPushButton(QStringLiteral("Reset"), panel);
+        m_calClearBtn->setToolTip(QStringLiteral("Drop the staged measurements and the active calibration"));
+        calRow->addWidget(m_calLabel, 1);
+        calRow->addWidget(m_calClearBtn);
+        g->addLayout(calRow);
+
+        // Staged calibration: measuring a standard only stages it; "Done (apply)" computes the
+        // error terms (WebVNA CalibrationPanel "Done (apply)" / "Discard").
+        auto *calApplyRow = new QHBoxLayout();
+        auto *doneBtn = new QPushButton(QStringLiteral("Done (apply)"), panel);
+        auto *discardBtn = new QPushButton(QStringLiteral("Discard"), panel);
+        discardBtn->setToolTip(QStringLiteral("Throw away the standards measured since the last apply"));
+        calApplyRow->addWidget(doneBtn);
+        calApplyRow->addWidget(discardBtn);
+        g->addLayout(calApplyRow);
+        m_calDoneBtn = doneBtn;
+        m_calDiscardBtn = discardBtn;
+        connect(doneBtn, &QPushButton::clicked, this, &MainWindow::applyCalStaged);
+        connect(discardBtn, &QPushButton::clicked, this, &MainWindow::discardCalStaged);
+
+        // Active-calibration switches (WebVNA CalibrationPanel "Active calibration").
+        m_calApplyCheck = new QCheckBox(QStringLiteral("Apply calibration"), panel);
+        m_calApplyCheck->setChecked(true);
+        m_calApplyCheck->setToolTip(QStringLiteral("Show calibrated traces; turn off to see the raw measurement"));
+        g->addWidget(m_calApplyCheck);
+        m_deviceCalCheck = new QCheckBox(QStringLiteral("Use device's own calibration"), panel);
+        m_deviceCalCheck->setToolTip(QStringLiteral("Read the data calibrated by the device's own firmware "
+                                                   "(LiteVNA DATA_MODE 3, nanoVNA masked scan)"));
+        g->addWidget(m_deviceCalCheck);
+        auto *calRangeBtn = new QPushButton(QStringLiteral("Cal range → sweep"), panel);
+        calRangeBtn->setToolTip(QStringLiteral("Set the sweep to the range the calibration covers"));
+        g->addWidget(calRangeBtn);
+
+        m_enhancedCheck = new QCheckBox(QStringLiteral("Enhanced response (S21)"), panel);
+        g->addWidget(m_enhancedCheck);
+        m_ecalBtn = new QPushButton(QStringLiteral("Electronic calibration..."), panel);
+        g->addWidget(m_ecalBtn);
+
+        connect(m_calApplyCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_calApply = on;
+            updatePaneData();
+        });
+        connect(m_deviceCalCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (on && !(m_dev && m_dev->isOpen() && m_dev->supportsDeviceCal())) {
+                // Only a device whose firmware can return calibrated data may be switched on.
+                m_deviceCal = false;
+                QSignalBlocker b(m_deviceCalCheck);
+                m_deviceCalCheck->setChecked(false);
+                m_deviceLabel->setText(trx(QStringLiteral("This device cannot report its own calibration")));
+                return;
+            }
+            m_deviceCal = on;
+            if (m_dev && m_dev->isOpen())
+                m_dev->setDeviceCal(on);
+            syncCalApplyAvailability();
+            updatePaneData();
+        });
+        connect(calRangeBtn, &QPushButton::clicked, this, [this] {
+            if (m_cal.freqs.size() < 2) {
+                m_deviceLabel->setText(QStringLiteral("No calibration range yet"));
+                return;
+            }
+            setStimulusRange(m_cal.freqs.first() / 1e6, m_cal.freqs.last() / 1e6);
+            if (m_dev && m_dev->isOpen() && !m_continuous)
+                runSweep();
+        });
+
+        // Calibration coefficients (kit).
+        auto *kitHdr = new QLabel(QStringLiteral("Calibration coefficients"), panel);
+        kitHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(kitHdr);
+        auto *kitRow = new QHBoxLayout();
+        auto *idealBtn = new QPushButton(QStringLiteral("Ideal"), panel);
+        auto *importBtn = new QPushButton(QStringLiteral("Import"), panel);
+        auto *exportBtn = new QPushButton(QStringLiteral("Export"), panel);
+        kitRow->addWidget(idealBtn);
+        kitRow->addWidget(importBtn);
+        kitRow->addWidget(exportBtn);
+        g->addLayout(kitRow);
+
+        auto *kitGrid = new QGridLayout();
+        kitGrid->setHorizontalSpacing(6);
+        kitGrid->setVerticalSpacing(2);
+        kitGrid->setColumnMinimumWidth(0, 96);
+        kitGrid->setColumnMinimumWidth(2, 96);
+        const char *kitLabels[19] = {
+            // Every coefficient carries its unit, matching the WebVNA reference: the higher-order
+            // open/short terms are stored in 1e-27 F/Hz, 1e-36 F/Hz² ... (see calibration.cpp).
+            "Open C0 (fF)", "Open C1 (1e-27 F/Hz)", "Open C2 (1e-36 F/Hz²)", "Open C3 (1e-45 F/Hz³)",
+            "Open delay (ps)", "Open loss (GΩ/s)",
+            "Short L0 (pH)", "Short L1 (1e-24 H/Hz)", "Short L2 (1e-33 H/Hz²)", "Short L3 (1e-42 H/Hz³)",
+            "Short delay (ps)", "Short loss (GΩ/s)",
+            "Load R (Ω)", "Load L (pH)", "Load C− (pF)", "Load delay (ps)", "Load loss (GΩ/s)",
+            "Thru delay (ps)", "Thru loss (GΩ/s)"};
+        for (int i = 0; i < 19; ++i) {
+            auto *lab = new QLabel(panel);
+            // Every coefficient shows its unit on a second line in a smaller font: the name stays at
+            // the normal size and the unit is uniform across all nineteen fields. Inside the unit the
+            // spaces and the "/" are made non-breaking, so a narrow dock can never split "1e-36 F/" /
+            // "Hz²" in the middle of the unit.
+            const QString text = QString::fromUtf8(kitLabels[i]);
+            const int paren = text.indexOf(QLatin1Char('('));
+            if (paren > 0) {
+                QString unit = text.mid(paren);
+                unit.replace(QLatin1Char(' '), QChar(0x00A0));              // no-break space
+                unit.replace(QLatin1Char('/'), QStringLiteral("/\u2060"));  // word joiner after the slash
+                lab->setTextFormat(Qt::RichText);
+                lab->setText(text.left(paren).trimmed() + QStringLiteral("<br><span style='font-size:9px'>")
+                             + unit + QStringLiteral("</span>"));
+            } else {
+                lab->setText(text);
+            }
+            auto *sp = new QDoubleSpinBox(panel);
+            sp->setRange((i == 12) ? 0.1 : -1e9, 1e9);
+            sp->setDecimals(4);
+            sp->setMinimumWidth(76);
+            kitGrid->addWidget(lab, i / 2, (i % 2) * 2);
+            kitGrid->addWidget(sp, i / 2, (i % 2) * 2 + 1);
+            m_kitSpins << sp;
+            connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { onKitChanged(); });
+        }
+        g->addLayout(kitGrid);
+        m_kitCFirst = new QCheckBox(QStringLiteral("Load C first (C− before L)"), panel);
+        g->addWidget(m_kitCFirst);
+        connect(m_kitCFirst, &QCheckBox::toggled, this, [this](bool) { onKitChanged(); });
+        m_kitNameLabel = new QLabel(QStringLiteral("Coefficients: Ideal"), panel);
+        g->addWidget(m_kitNameLabel);
+
+        // Port extension, grouped per port like the reference implementation: Port 1 (S11) then Port 2 (S22) on a
+        // two-port instrument, and the shared velocity factor / S21 terms below both.
+        auto *peHdr = new QLabel(QStringLiteral("Port extension / electrical delay"), panel);
+        peHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(peHdr);
+        auto addPeGroup = [&](const QString &title) {
+            auto *head = new QLabel(title, panel);
+            head->setObjectName(QStringLiteral("groupHead"));
+            g->addWidget(head);
+            auto *grid = new QGridLayout();
+            grid->setHorizontalSpacing(6);
+            grid->setVerticalSpacing(2);
+            g->addLayout(grid);
+            return grid;
+        };
+        auto addPe = [&](QGridLayout *grid, const QString &label, int row, double minV, double maxV,
+                         int decimals = 6) -> QDoubleSpinBox * {
+            auto *lab = new QLabel(label, panel);
+            auto *sp = new QDoubleSpinBox(panel);
+            sp->setRange(minV, maxV);
+            sp->setDecimals(decimals);
+            sp->setMinimumWidth(decimals >= 12 ? 150 : 84);
+            if (decimals >= 12) {
+                sp->setSingleStep(1e-12);   // 1 ps per arrow click
+                sp->setDecimals(12);
+            }
+            grid->addWidget(lab, row, 0);
+            grid->addWidget(sp, row, 1);
+            return sp;
+        };
+
+        auto *pe1 = addPeGroup(QStringLiteral("Port 1"));
+        m_peS11Delay = addPe(pe1, QStringLiteral("S11 delay (s)"), 0, -1e-3, 1e-3, 12);
+        m_peS11Len = addPe(pe1, QStringLiteral("S11 port extension (m)"), 1, -1e3, 1e3);
+        m_peS11DcLoss = addPe(pe1, QStringLiteral("S11 DC loss (dB)"), 2, -100, 100);
+        m_peS11Loss = addPe(pe1, QStringLiteral("S11 loss (dB)"), 3, -100, 100);
+        m_peS11LossFreq = addPe(pe1, QStringLiteral("S11 loss freq (Hz)"), 4, 0, 1e12);
+        auto *pe1Row = new QHBoxLayout();
+        auto *peOpenBtn = new QPushButton(QStringLiteral("Open"), panel);
+        auto *peShortBtn = new QPushButton(QStringLiteral("Short"), panel);
+        peOpenBtn->setToolTip(QStringLiteral("Measure an open at the far end of port 1's extension"));
+        peShortBtn->setToolTip(QStringLiteral("Measure a short at the far end of port 1's extension"));
+        pe1Row->addWidget(peOpenBtn);
+        pe1Row->addWidget(peShortBtn);
+        g->addLayout(pe1Row);
+
+        // Port 2 group: only a two-port VNA measures a real S22.
+        m_pePort2Wrap = new QWidget(panel);
+        auto *pe2WrapLayout = new QVBoxLayout(m_pePort2Wrap);
+        pe2WrapLayout->setContentsMargins(0, 6, 0, 0);
+        pe2WrapLayout->setSpacing(2);
+        auto *pe2Head = new QLabel(QStringLiteral("Port 2"), m_pePort2Wrap);
+        pe2Head->setObjectName(QStringLiteral("groupHead"));
+        pe2WrapLayout->addWidget(pe2Head);
+        auto *pe2 = new QGridLayout();
+        pe2->setHorizontalSpacing(6);
+        pe2->setVerticalSpacing(2);
+        pe2WrapLayout->addLayout(pe2);
+        auto addPe2 = [&](const QString &label, int row, double minV, double maxV,
+                          int decimals = 6) -> QDoubleSpinBox * {
+            auto *lab = new QLabel(label, m_pePort2Wrap);
+            auto *sp = new QDoubleSpinBox(m_pePort2Wrap);
+            sp->setRange(minV, maxV);
+            sp->setDecimals(decimals);
+            sp->setMinimumWidth(decimals >= 12 ? 150 : 84);
+            if (decimals >= 12)
+                sp->setSingleStep(1e-12);
+            pe2->addWidget(lab, row, 0);
+            pe2->addWidget(sp, row, 1);
+            return sp;
+        };
+        m_peS22Delay = addPe2(QStringLiteral("S22 delay (s)"), 0, -1e-3, 1e-3, 12);
+        m_peS22Len = addPe2(QStringLiteral("S22 port extension (m)"), 1, -1e3, 1e3);
+        m_peS22DcLoss = addPe2(QStringLiteral("S22 DC loss (dB)"), 2, -100, 100);
+        m_peS22Loss = addPe2(QStringLiteral("S22 loss (dB)"), 3, -100, 100);
+        m_peS22LossFreq = addPe2(QStringLiteral("S22 loss freq (Hz)"), 4, 0, 1e12);
+        auto *pe2Row = new QHBoxLayout();
+        auto *pe2OpenBtn = new QPushButton(QStringLiteral("Open"), m_pePort2Wrap);
+        auto *pe2ShortBtn = new QPushButton(QStringLiteral("Short"), m_pePort2Wrap);
+        pe2OpenBtn->setToolTip(QStringLiteral("Measure an open at the far end of port 2's extension"));
+        pe2ShortBtn->setToolTip(QStringLiteral("Measure a short at the far end of port 2's extension"));
+        pe2Row->addWidget(pe2OpenBtn);
+        pe2Row->addWidget(pe2ShortBtn);
+        pe2WrapLayout->addLayout(pe2Row);
+        g->addWidget(m_pePort2Wrap);
+
+        // Shared terms: the velocity factor converts metres to delay for both ports, and the S21
+        // terms apply to the transmitted path.
+        auto *peShared = addPeGroup(QStringLiteral("Both ports"));
+        m_peVf = addPe(peShared, QStringLiteral("Velocity factor"), 0, 0.1, 1.0);
+        m_peS21Delay = addPe(peShared, QStringLiteral("S21 delay (s)"), 1, -1e-3, 1e-3, 12);
+        m_peS21Offset = addPe(peShared, QStringLiteral("S21 offset (dB)"), 2, -100, 100);
+        m_peVf->setValue(0.66);
+        auto *peRow = new QHBoxLayout();
+        auto *peResetBtn = new QPushButton(QStringLiteral("Reset extension"), panel);
+        peRow->addWidget(peResetBtn, 1);
+        g->addLayout(peRow);
+        auto *peHint = new QLabel(QStringLiteral("Assumes an ideal open/short."), panel);
+        peHint->setWordWrap(true);
+        g->addWidget(peHint);
+
+        connect(m_calOpenBtn, &QPushButton::clicked, this, &MainWindow::measureOpen);
+        connect(m_calShortBtn, &QPushButton::clicked, this, &MainWindow::measureShort);
+        connect(m_calLoadBtn, &QPushButton::clicked, this, &MainWindow::measureLoad);
+        connect(m_calIsoBtn, &QPushButton::clicked, this, &MainWindow::measureIsolation);
+        connect(m_calThruBtn, &QPushButton::clicked, this, &MainWindow::measureThru);
+        connect(m_calClearBtn, &QPushButton::clicked, this, &MainWindow::clearCal);
+        connect(m_enhancedCheck, &QCheckBox::toggled, this, &MainWindow::toggleEnhanced);
+        connect(m_ecalBtn, &QPushButton::clicked, this, &MainWindow::openEcal);
+        connect(idealBtn, &QPushButton::clicked, this, &MainWindow::resetIdealKit);
+        connect(importBtn, &QPushButton::clicked, this, &MainWindow::importKit);
+        connect(exportBtn, &QPushButton::clicked, this, &MainWindow::exportKit);
+
+        // Save / recall, like the reference implementation: a name field with Save, then one row per stored slot with
+        // Recall and ×, and the file export/import below.
+        auto *slotHdr = new QLabel(QStringLiteral("Save / recall"), panel);
+        slotHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(slotHdr);
+        auto *slotRow = new QHBoxLayout();
+        m_calSlotName = new QLineEdit(panel);
+        m_calSlotName->setPlaceholderText(trx(QStringLiteral("Name")));
+        auto *slotSaveBtn = new QPushButton(QStringLiteral("Save"), panel);
+        slotRow->addWidget(m_calSlotName, 1);
+        slotRow->addWidget(slotSaveBtn);
+        g->addLayout(slotRow);
+        m_calSlotList = new QWidget(panel);
+        m_calSlotListLayout = new QVBoxLayout(m_calSlotList);
+        m_calSlotListLayout->setContentsMargins(0, 0, 0, 0);
+        m_calSlotListLayout->setSpacing(2);
+        g->addWidget(m_calSlotList);
+        auto *slotFileRow = new QHBoxLayout();
+        auto *saveSlotBtn = new QPushButton(QStringLiteral("Export file"), panel);
+        auto *loadSlotBtn = new QPushButton(QStringLiteral("Import file"), panel);
+        slotFileRow->addWidget(saveSlotBtn, 1);
+        slotFileRow->addWidget(loadSlotBtn, 1);
+        g->addLayout(slotFileRow);
+        connect(slotSaveBtn, &QPushButton::clicked, this, [this] {
+            saveNamedCalSlot(m_calSlotName->text().trimmed());
+        });
+        connect(m_calSlotName, &QLineEdit::returnPressed, this, [this] {
+            saveNamedCalSlot(m_calSlotName->text().trimmed());
+        });
+        connect(saveSlotBtn, &QPushButton::clicked, this, [this] {
+            const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Save calibration slot")),
+                                                              QStringLiteral("cal-slot.json"),
+                                                              QStringLiteral("JSON (*.json)"));
+            if (path.isEmpty())
+                return;
+            QSaveFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) {
+                QMessageBox::warning(this, trx(QStringLiteral("Export calibration slot")), f.errorString());
+                return;
+            }
+            const CalData &active = m_calDirty && m_calSnapshotValid ? m_calSnapshot : m_cal;
+            const QByteArray payload = QJsonDocument(calDataToJson(active, m_correction, m_fullCal)).toJson();
+            if (f.write(payload) != payload.size() || !f.commit()) {
+                QMessageBox::warning(this, trx(QStringLiteral("Export calibration slot")), f.errorString());
+                return;
+            }
+            notifySaved(path);
+        });
+        connect(loadSlotBtn, &QPushButton::clicked, this, [this] {
+            const QString path = QFileDialog::getOpenFileName(this, trx(QStringLiteral("Load calibration slot")), QString(),
+                                                              QStringLiteral("JSON (*.json)"));
+            if (path.isEmpty())
+                return;
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly)) {
+                QMessageBox::warning(this, trx(QStringLiteral("Load calibration slot")), f.errorString());
+                return;
+            }
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            CalData cal;
+            Correction corr;
+            QString err;
+            std::optional<calibration12::TwelveTerm> full;
+            if (!calDataFromJson(o, &cal, &corr, &err, &full)) {
+                QMessageBox::warning(this, trx(QStringLiteral("Load calibration slot")), err);
+                return;
+            }
+            if (full && m_activeDeviceProfile != 2) {
+                QMessageBox::warning(this, trx(QStringLiteral("Load calibration slot")),
+                                     trx(QStringLiteral("This two-port calibration requires the LibreVNA profile.")));
+                return;
+            }
+            cancelPendingCapture();
+            m_fullCal = std::move(full);
+            m_fullStandards.clear();
+            m_calDirty = false;
+            m_calSnapshotValid = false;
+            m_cal = cal;
+            m_kit = cal.kit;
+            m_correction = corr;
+            m_terms = computeErrorTerms(m_cal);
+            m_calActive = m_fullCal.has_value() || m_terms.valid;
+            saveActiveCalibration(deviceProfileKey());
+            writeKitToWidgets();
+            updateCalLabel();
+            updatePaneData();
+        });
+        rebuildCalSlotList();
+        connect(peOpenBtn, &QPushButton::clicked, this, [this] { measurePortExtension(1, 0); });
+        connect(peShortBtn, &QPushButton::clicked, this, [this] { measurePortExtension(1, 1); });
+        connect(pe2OpenBtn, &QPushButton::clicked, this, [this] { measurePortExtension(2, 0); });
+        connect(pe2ShortBtn, &QPushButton::clicked, this, [this] { measurePortExtension(2, 1); });
+        connect(peResetBtn, &QPushButton::clicked, this, &MainWindow::resetPortExtension);
+        connect(m_peS11Delay, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingPe) return;
+            m_updatingPe = true;
+            m_peS11Len->setValue(v / 2.0 * SPEED_OF_LIGHT * std::max(0.1, m_peVf->value()));
+            m_updatingPe = false;
+            applyPortExtensionFromWidgets();
+        });
+        connect(m_peS11Len, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingPe) return;
+            m_updatingPe = true;
+            m_peS11Delay->setValue(2.0 * v / (SPEED_OF_LIGHT * std::max(0.1, m_peVf->value())));
+            m_updatingPe = false;
+            applyPortExtensionFromWidgets();
+        });
+        connect(m_peS22Delay, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingPe) return;
+            m_updatingPe = true;
+            m_peS22Len->setValue(v / 2.0 * SPEED_OF_LIGHT * std::max(0.1, m_peVf->value()));
+            m_updatingPe = false;
+            applyPortExtensionFromWidgets();
+        });
+        connect(m_peS22Len, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            if (m_updatingPe) return;
+            m_updatingPe = true;
+            m_peS22Delay->setValue(2.0 * v / (SPEED_OF_LIGHT * std::max(0.1, m_peVf->value())));
+            m_updatingPe = false;
+            applyPortExtensionFromWidgets();
+        });
+        connect(m_peVf, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+            if (m_updatingPe) return;
+            m_updatingPe = true;
+            const double vf = std::max(0.1, m_peVf->value());
+            m_peS11Len->setValue(m_peS11Delay->value() / 2.0 * SPEED_OF_LIGHT * vf);
+            m_peS22Len->setValue(m_peS22Delay->value() / 2.0 * SPEED_OF_LIGHT * vf);
+            m_updatingPe = false;
+            applyPortExtensionFromWidgets();
+        });
+        for (QDoubleSpinBox *sp : {m_peS11DcLoss, m_peS11Loss, m_peS11LossFreq, m_peS22DcLoss,
+                                   m_peS22Loss, m_peS22LossFreq, m_peS21Delay, m_peS21Offset})
+            connect(sp, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { applyPortExtensionFromWidgets(); });
+
+        writeKitToWidgets();
+        g->addStretch(1);   // controls stay at the top; the section scrolls
+}
+
+    // --- Export / firmware ---
+    {
+        auto *g = addSection(QStringLiteral("Files"));
+
+        auto *tsRow = new QHBoxLayout();
+        tsRow->addWidget(new QLabel(QStringLiteral("Touchstone format"), panel));
+        m_tsFormat = new QComboBox(panel);
+        m_tsFormat->addItem(QStringLiteral("Real/Imag"), int(TouchstoneFormat::RI));
+        m_tsFormat->addItem(QStringLiteral("Mag/Angle"), int(TouchstoneFormat::MA));
+        m_tsFormat->addItem(QStringLiteral("dB/Angle"), int(TouchstoneFormat::DB));
+        tsRow->addWidget(m_tsFormat, 1);
+        g->addLayout(tsRow);
+
+        // Language (WebVNA Files → Settings → Language; the status bar has the same selector).
+        auto *langRow = new QHBoxLayout();
+        langRow->addWidget(new QLabel(QStringLiteral("Language"), panel));
+        m_langCombo = new QComboBox(panel);
+        populateLanguageCombo(m_langCombo);
+        langRow->addWidget(m_langCombo, 1);
+        g->addLayout(langRow);
+        connect(m_langCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            if (m_langCombo)
+                setUiLanguage(m_langCombo->itemData(idx).toString());
+        });
+
+        auto *prefixRow = new QHBoxLayout();
+        prefixRow->addWidget(new QLabel(QStringLiteral("File name prefix"), panel));
+        m_filePrefix = new QLineEdit(QStringLiteral("ZeenkoVNA"), panel);
+        prefixRow->addWidget(m_filePrefix, 1);
+        g->addLayout(prefixRow);
+
+        // Auto-save: write every sweep into a folder (WebVNA Files →Auto-save).
+        m_autoSaveCheck = new QCheckBox(QStringLiteral("Save every sweep as Touchstone"), panel);
+        g->addWidget(m_autoSaveCheck);
+        auto *autoRow = new QHBoxLayout();
+        auto *dirBtn = new QPushButton(QStringLiteral("Folder..."), panel);
+        m_autoSaveLabel = new QLabel(QStringLiteral("not set"), panel);
+        m_autoSaveLabel->setObjectName(QStringLiteral("dimLabel"));
+        m_autoSaveLabel->setToolTip(QStringLiteral("Auto-save folder"));
+        autoRow->addWidget(dirBtn);
+        autoRow->addWidget(m_autoSaveLabel, 1);
+        g->addLayout(autoRow);
+        auto chooseDir = [this]() -> bool {
+            const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Auto-save folder"), m_autoSaveDir);
+            if (dir.isEmpty())
+                return false;
+            m_autoSaveDir = dir;
+            if (m_autoSaveLabel) {
+                m_autoSaveLabel->setText(QDir(dir).dirName());
+                m_autoSaveLabel->setToolTip(dir);
+            }
+            logLine(LogLevel::Info, QStringLiteral("Auto-save folder: %1").arg(dir));
+            return true;
+        };
+        connect(dirBtn, &QPushButton::clicked, this, [this, chooseDir] { chooseDir(); });
+        connect(m_autoSaveCheck, &QCheckBox::toggled, this, [this, chooseDir](bool on) {
+            if (on && (m_autoSaveDir.isEmpty() || !QDir(m_autoSaveDir).exists()) && !chooseDir()) {
+                const QSignalBlocker b(m_autoSaveCheck);
+                m_autoSaveCheck->setChecked(false);
+                return;
+            }
+            m_autoSave = on;
+            logLine(LogLevel::Info, on ? QStringLiteral("Auto-save on: every sweep is written as Touchstone")
+                                       : QStringLiteral("Auto-save off"));
+        });
+
+        m_saveS1P = new QPushButton(QStringLiteral("Save S1P"), panel);
+        m_saveS2P = new QPushButton(QStringLiteral("Save S2P"), panel);
+        m_saveCsv = new QPushButton(QStringLiteral("Save CSV"), panel);
+        auto *impRefBtn = new QPushButton(QStringLiteral("Import .s1p/.s2p as reference..."), panel);
+        // No firmware button here any more: it lives in the Device panel, where it can also switch
+        // a connected nanoVNA into DFU mode.
+        auto *expSetBtn = new QPushButton(QStringLiteral("Export settings..."), panel);
+        auto *impSetBtn = new QPushButton(QStringLiteral("Import settings..."), panel);
+        auto *resetBtn = new QPushButton(QStringLiteral("Reset all settings"), panel);
+        g->addWidget(m_saveS1P);
+        g->addWidget(m_saveS2P);
+        g->addWidget(m_saveCsv);
+        g->addWidget(impRefBtn);
+        g->addWidget(expSetBtn);
+        g->addWidget(impSetBtn);
+        g->addWidget(resetBtn);
+
+        auto *hint = new QLabel(QStringLiteral("Exports use the calibrated data when a calibration is applied. "
+                                               "An instrument that measures one direction writes .s2p with "
+                                               "S12 = S21 and S22 = 0."),
+                                panel);
+        hint->setWordWrap(true);
+        hint->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(hint);
+        connect(impRefBtn, &QPushButton::clicked, this, &MainWindow::importReference);
+        // A reference file only draws an overlay. To get its data as a *trace* the simulator has to
+        // replay it, and that needs the hardware link closed first.
+        auto *touchHint = new QLabel(QStringLiteral("To show a Touchstone file as a trace, disconnect the device "
+                                                  "first, then connect the Simulator and import the file in the "
+                                                  "Device panel - the sweep range then follows the file."), panel);
+        touchHint->setObjectName(QStringLiteral("hint"));
+        touchHint->setWordWrap(true);
+        g->addWidget(touchHint);
+        connect(resetBtn, &QPushButton::clicked, this, &MainWindow::resetAllSettings);
+        connect(expSetBtn, &QPushButton::clicked, this, [this] {
+            const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Export settings")),
+                                                              QStringLiteral("ZeenkoVNA-settings.json"),
+                                                              QStringLiteral("JSON (*.json)"));
+            if (path.isEmpty())
+                return;
+            QSaveFile f(path);
+            if (!f.open(QIODevice::WriteOnly)) {
+                QMessageBox::warning(this, trx(QStringLiteral("Export settings")), f.errorString());
+                return;
+            }
+            const QByteArray json = QJsonDocument(settingsToJson(captureSettings())).toJson();
+            if (f.write(json) != json.size() || !f.commit())
+                QMessageBox::warning(this, trx(QStringLiteral("Export settings")), f.errorString());
+            else
+                notifySaved(path);
+        });
+        connect(impSetBtn, &QPushButton::clicked, this, [this] {
+            const QString path = QFileDialog::getOpenFileName(this, trx(QStringLiteral("Import settings")), QString(),
+                                                              QStringLiteral("JSON (*.json)"));
+            if (path.isEmpty())
+                return;
+            QFile f(path);
+            if (!f.open(QIODevice::ReadOnly))
+                return;
+            const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            AppSettings s;
+            QString err;
+            if (!settingsFromJson(o, &s, &err)) {
+                QMessageBox::warning(this, trx(QStringLiteral("Import settings")), err);
+                return;
+            }
+            applySettings(s);
+        });
+    }
+
+    // WebVNA tab order: Stimulus, Calibrate, Display, Markers, Measure, Device, Files.
+    {
+        static const char *kOrder[] = {"Stimulus", "Calibrate", "Display", "Markers", "Measure", "Device", "Files"};
+        QVector<QWidget *> btns;
+        for (int i = 0; i < v->count(); ++i)
+            if (QWidget *w = v->itemAt(i)->widget())
+                if (w->objectName() == QLatin1String("bigButton"))
+                    btns << w;
+        for (QWidget *w : btns)
+            v->removeWidget(w);
+        for (const char *name : kOrder) {
+            for (QWidget *w : btns) {
+                auto *btn = qobject_cast<QPushButton *>(w);
+                if (btn && btn->text() == QString::fromLatin1(name)) {
+                    v->addWidget(w);
+                    break;
+                }
+            }
+        }
+    }
+    v->addStretch(1);
+    return panel;
+}
+
+void MainWindow::rebuildCharts()
+{
+    if (m_rebuilding)
+        return;
+    if (m_fullscreenPane)
+        exitFullscreenChart();  // the pane it shows is about to be deleted
+    m_rebuilding = true;
+    const bool wasRunning = (m_continuous && m_timer && m_timer->isActive());
+    if (m_timer)
+        m_timer->stop();
+    for (ChartPane *p : m_panes) {
+        m_chartGrid->removeWidget(p);
+        p->deleteLater();
+    }
+    m_panes.clear();
+
+    // Reset stale stretches so shrinking the chart count re-flows correctly.
+    for (int r = 0; r < 4; ++r)
+        m_chartGrid->setRowStretch(r, 0);
+    for (int c = 0; c < 4; ++c)
+        m_chartGrid->setColumnStretch(c, 0);
+
+    QVector<int> enabledSlots;
+    for (int i = 0; i < 4; ++i)
+        if (i < ((m_displayLayout == 0) ? 1 : (m_displayLayout == 7 ? 4
+                : ((m_displayLayout >= 3) ? 3 : 2))) && m_slotKind[i] != 0)
+            enabledSlots << i;
+    if (enabledSlots.isEmpty()) {
+        m_slotKind[0] = 1;
+        enabledSlots << 0;
+    }
+
+    for (int idx = 0; idx < enabledSlots.size(); ++idx) {
+        const int slot = enabledSlots[idx];
+        const int kind = m_slotKind[slot];
+        const QString base = (kind == 2) ? QStringLiteral("S11 SMITH") : QStringLiteral("S11 / S21");
+        auto *pane = new ChartPane(kind == 2 ? ChartPane::Kind::Smith : ChartPane::Kind::Cartesian,
+                                   QStringLiteral("%1 · C%2").arg(base).arg(slot + 1),
+                                   m_chartGrid->parentWidget());
+        QVector<TraceSpec> list;
+        for (int ti = 0; ti < m_traces.size(); ++ti) {
+            if (m_traces[ti].chart != slot)
+                continue;
+            TraceSpec t = m_traces[ti];
+            t.trNumber = ti + 1;
+            list << t;
+        }
+        pane->setTraces(list);
+        if (kind != 2) {
+            pane->setMemories(m_memories);
+            pane->setShowS21(true);
+            connect(pane, &ChartPane::scaleChanged, this, &MainWindow::onTraceScaleChanged);
+        }
+        // Markers are placed, dragged and right-clicked on every pane, the Smith chart included -
+        // only the scale tools are a rectangular-chart feature.
+        connect(pane, &ChartPane::markerRequested, this, &MainWindow::placeMarker);
+        connect(pane, &ChartPane::markerDragged, this, &MainWindow::onMarkerDragged);
+        connect(pane, &ChartPane::markerContextRequested, this, &MainWindow::onMarkerContextMenu);
+        connect(pane, &ChartPane::maximizeToggled, this, [this, slot] { toggleMaximizeChart(slot); });
+        connect(pane, &ChartPane::fullscreenToggled, this, [this, pane] {
+            if (m_fullscreenPane)
+                exitFullscreenChart();
+            else
+                enterFullscreenChart(pane);
+        });
+        connect(pane, &ChartPane::activeTraceSelected, this, [this](int trNumber) {
+            if (trNumber <= 0 || trNumber > m_traces.size())
+                return;
+            m_activeTrace = trNumber - 1;
+            syncScaleWidgets();
+            for (ChartPane *q : m_panes)
+                q->setActiveTrace(trNumber);
+        });
+        // A click on a marker symbol (after the curve under it became the active trace) makes that
+        // marker the active one, the same as clicking its row in the table.
+        // Double-clicking an axis tick strip opens the Display panel (the scales live there).
+        connect(pane, &ChartPane::displayPanelRequested, this, [this] {
+            for (const auto &pp : m_panelPanels)
+                if (pp.first && pp.first->property("enText").toString() == QStringLiteral("Display")
+                    && !pp.second->isVisible())
+                    pp.first->click();
+        });
+        connect(pane, &ChartPane::markerPointSelected, this, [this](int number) {
+            if (number > 0 && number <= m_markers.size())
+                selectMarker(number - 1);
+        });
+        m_panes << pane;
+        pane->setSlot(slot);
+        if (kind == 3)
+            pane->setSmithOverlay(true);
+        // Smith options belong to the whole app (WebVNA keeps one smithReadout/smithAdmittance).
+        pane->setSmithReadout(m_smithReadout);
+        pane->setSmithAdmittance(m_smithAdmittance);
+        connect(pane, &ChartPane::smithReadoutChanged, this, &MainWindow::onSmithReadoutChanged);
+        connect(pane, &ChartPane::smithAdmittanceChanged, this, &MainWindow::onSmithAdmittanceChanged);
+        pane->setChartNumber(slot + 1);
+        pane->setActiveTrace(m_activeTrace + 1);
+    }
+
+    if (m_maximizedSlot >= 0 && (m_maximizedSlot >= 4 || m_slotKind[m_maximizedSlot] == 0))
+        m_maximizedSlot = -1;
+    relayoutCharts();
+
+    applyFormat();
+    applyActiveScale();
+    applyTdr();
+    applyLogX(m_logCheck->isChecked());
+    updatePaneData();
+    pushRefs();
+    m_rebuilding = false;
+    if (wasRunning && m_continuous)
+        m_timer->start(50);
+}
+
+ChartPane *MainWindow::paneForSlot(int slot) const
+{
+    for (ChartPane *p : m_panes)
+        if (p->slot() == slot)
+            return p;
+    return nullptr;
+}
+
+// Arrange the existing panes in the grid, honouring the maximized chart.
+void MainWindow::relayoutCharts()
+{
+    if (!m_chartGrid)
+        return;
+    for (int r = 0; r < 4; ++r)
+        m_chartGrid->setRowStretch(r, 0);
+    for (int c = 0; c < 4; ++c)
+        m_chartGrid->setColumnStretch(c, 0);
+    for (ChartPane *p : m_panes)
+        m_chartGrid->removeWidget(p);
+
+    const int layoutCount = kLayoutShapes[m_displayLayout].count;
+    if (m_maximizedSlot >= layoutCount || !paneForSlot(m_maximizedSlot))
+        m_maximizedSlot = -1;
+    const bool maxed = m_maximizedSlot >= 0;
+    QVector<ChartPane *> shown;
+    for (ChartPane *p : m_panes) {
+        const bool layoutOn = p->slot() < layoutCount;
+        const bool on = !maxed ? layoutOn : (layoutOn && p->slot() == m_maximizedSlot);
+        p->setMaximized(maxed && on);
+        if (on)
+            shown << p;
+        else
+            p->hide();
+    }
+    const int n = shown.size();
+    const int activeLayout = m_displayLayout;
+    const int cols = (n >= 2) ? 2 : 1;
+    if (maxed && !shown.isEmpty()) {
+        shown.first()->show();
+        m_chartGrid->addWidget(shown.first(), 0, 0, 1, 1);
+    } else if (n == 2 && activeLayout == 2) {  // top / bottom
+        for (int i = 0; i < n; ++i) {
+            shown[i]->show();
+            m_chartGrid->addWidget(shown[i], i, 0, 1, 2);
+        }
+    } else if (n == 3) {
+        // The reference (WebVNA) ordering: 3 top2, 4 top1, 5 left2, 6 left1.
+        struct Place { int row, col, rowSpan, colSpan; };
+        static const Place top2[3] = {{0, 0, 1, 1}, {0, 1, 1, 1}, {1, 0, 1, 2}};
+        static const Place top1[3] = {{0, 0, 1, 2}, {1, 0, 1, 1}, {1, 1, 1, 1}};
+        static const Place left2[3] = {{0, 0, 1, 1}, {1, 0, 1, 1}, {0, 1, 2, 1}};
+        static const Place left1[3] = {{0, 0, 2, 1}, {0, 1, 1, 1}, {1, 1, 1, 1}};
+        const Place *pl = activeLayout == 4 ? top1 : activeLayout == 5 ? left2
+                             : activeLayout == 6 ? left1 : top2;
+        for (int i = 0; i < n; ++i) {
+            shown[i]->show();
+            m_chartGrid->addWidget(shown[i], pl[i].row, pl[i].col, pl[i].rowSpan, pl[i].colSpan);
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            ChartPane *p = shown[i];
+            p->show();
+            m_chartGrid->addWidget(p, i / cols, i % cols);
+        }
+    }
+    int rows = 1;
+    if (!maxed) {
+        if (n >= 3)
+            rows = 2;
+        else if (n == 2 && activeLayout == 2)
+            rows = 2;
+    }
+    for (int c = 0; c < cols; ++c)
+        m_chartGrid->setColumnStretch(c, 1);
+    for (int r = 0; r < rows; ++r)
+        m_chartGrid->setRowStretch(r, 1);
+    updateLayoutPicker();
+}
+
+void MainWindow::setDisplayLayout(int kind)
+{
+    m_displayLayout = std::clamp(kind, 0, 7);
+    const int chartCount = kLayoutShapes[m_displayLayout].count;
+    for (int slot = 0; slot < chartCount; ++slot) {
+        if (m_slotKind[slot] != 0)
+            continue;
+        m_slotKind[slot] = 1;
+    }
+    syncSlotKinds();
+    if (m_layoutCombo) {
+        const QSignalBlocker b(m_layoutCombo);
+        m_layoutCombo->setCurrentIndex(m_displayLayout);
+    }
+    rebuildCharts();
+    applyFastPaint();   // panes may have been recreated by the rebuild
+    scheduleSessionSave();
+}
+
+void MainWindow::updateLayoutPicker()
+{
+    if (m_layoutCombo && m_layoutCombo->currentIndex() != m_displayLayout) {
+        const QSignalBlocker b(m_layoutCombo);
+        m_layoutCombo->setCurrentIndex(m_displayLayout);
+    }
+}
+
+void MainWindow::toggleMaximizeChart(int slot)
+{
+    if (m_fullscreenPane)
+        return;
+    m_maximizedSlot = (m_maximizedSlot == slot) ? -1 : slot;
+    relayoutCharts();
+}
+
+void MainWindow::enterFullscreenChart(ChartPane *pane)
+{
+    if (!pane || m_fullscreenPane)
+        return;
+    m_chartGrid->removeWidget(pane);
+    m_fullscreenPane = pane;
+    pane->setParent(nullptr);
+    pane->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+    pane->setWindowTitle(QStringLiteral("ZeenkoVNA chart"));
+    pane->setFullscreen(true);
+    pane->showFullScreen();
+    pane->setFocus();
+    if (m_fsShortcut)
+        m_fsShortcut->setEnabled(true);
+}
+
+void MainWindow::exitFullscreenChart()
+{
+    if (!m_fullscreenPane)
+        return;
+    ChartPane *pane = m_fullscreenPane;
+    m_fullscreenPane = nullptr;
+    pane->hide();
+    pane->setWindowFlags(Qt::Widget);
+    pane->setParent(m_chartGrid->parentWidget());
+    pane->setFullscreen(false);
+    if (m_fsShortcut)
+        m_fsShortcut->setEnabled(false);
+    relayoutCharts();
+    pane->setFocus();
+}
+
+void MainWindow::onTraceScaleChanged(int traceNumber, bool autoOn, double perDiv, double ref)
+{
+    const int ti = traceNumber - 1;
+    if (ti < 0 || ti >= m_traces.size())
+        return;
+    m_activeTrace = ti;
+    TraceSpec &t = m_traces[ti];
+    t.autoScale = autoOn;
+    t.perDiv = perDiv;
+    t.ref = ref;
+    syncScaleWidgets();
+    refreshTraceAssignments();  // pushes the new scale + legend text to every pane
+}
+
+void MainWindow::updatePaneData()
+{
+    // The badge says how the current sweep relates to the calibration (point for point,
+    // interpolated, out of range), so it has to follow the data, not just the cal actions.
+    updateCalLabel();
+    const bool zeroSpan = m_modeCombo && m_modeCombo->currentData().toInt() == 2;
+    const double lo = m_startSpin ? m_startSpin->value() : 0.0;
+    const double hi = m_stopSpin ? m_stopSpin->value() : 0.0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    // Continuous mode paints once per finished sweep instead of on a timer: a maximized window
+    // spends tens of milliseconds in one repaint, so every extra frame is felt as stutter and
+    // shows up as CPU load. The 200 ms floor keeps a burst of updates from painting twice for the
+    // same data.
+    const bool newSweep = m_dataSerial != m_paintedSerial;
+    const bool paintCharts = !m_continuous || (newSweep && now - m_lastChartUpdateMs >= 200);
+    const bool updateReadouts = !m_continuous || (newSweep && now - m_lastPanelUpdateMs >= 400);
+    if (!paintCharts && !updateReadouts)
+        return;
+    const QVector<SweepPoint> data = displayData();
+    if (paintCharts) {
+        m_lastChartUpdateMs = now;
+        m_paintedSerial = m_dataSerial;
+        const bool logTiming = timingEnabled();
+        QElapsedTimer paintTimer;
+        if (logTiming)
+            paintTimer.start();
+        for (ChartPane *p : m_panes) {
+            // Hidden panes (single-chart layouts) cost a data copy + replot build for nothing.
+            if (!p->isVisible())
+                continue;
+            // The x axis follows the configured span, not the sample min/max, so it stays put.
+            p->setZeroSpan(zeroSpan);
+            p->setXSpan(lo, hi);
+            p->setData(data);
+        }
+        if (logTiming) {
+            int visible = 0;
+            for (ChartPane *p : m_panes)
+                visible += p->isVisible() ? 1 : 0;
+            std::fprintf(stderr, "TIMING sweep: %d pts, %d panes rebuilt in %lld ms\n", int(data.size()),
+                         visible, static_cast<long long>(paintTimer.elapsed()));
+        }
+    }
+    // The marker table, the measure text and the limit badge are widget updates; rebuilding them
+    // on every continuous frame made the UI stutter, so they refresh at ~5 Hz.
+    if (updateReadouts) {
+        m_lastPanelUpdateMs = now;
+        updateMarkers(data);
+        updateMeasurePanel(data);
+        updateLimitTest(data);
+    }
+}
+
+// Measure tab: the selected analysis, recomputed after every sweep (WebVNA MeasurePanel).
+void MainWindow::updateMeasurePanel()
+{
+    updateMeasurePanel(displayData());
+}
+
+void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
+{
+    if (!m_measureView || !m_measureMode)
+        return;
+    const int mode = m_measureMode->currentData().toInt();
+    if (m_measureVf)
+        m_measureVf->setEnabled(mode == 6);
+    const auto fTxt = [](double hz) { return fmtHzShort(hz) + QStringLiteral("Hz"); };
+    if (d.isEmpty()) {
+        setMeasureText(trx(QStringLiteral("No sweep data yet.")));
+        return;
+    }
+    // No analysis selected: show the same summary the reference implementation keeps in its analysis box, so the
+    // window is useful without switching the measurement mode on (best match + the SWR < 2 band).
+    if (mode == 0) {
+        const SwrBand r = swrBand(d, 2.0);
+        const SweepPoint &p = d[r.best];
+        const double rl = formatValue(Format::ReturnLoss, p.s11, p.freqHz, true);
+        QString text = trArgs(QStringLiteral("Best match: {0} · VSWR {1} · {2} · RL {3} dB"),
+                              {fTxt(p.freqHz),
+                               QString::number(r.bestSwr, 'f', 3),
+                               si(std::abs(impedance(p.s11, true)), QStringLiteral("Ω"), 3),
+                               QString::number(rl, 'f', rl < 10.0 ? 1 : 0)});
+        if (r.ok)
+            text += QLatin1Char('\n')
+                    + trArgs(QStringLiteral("VSWR < 2: {0} – {1} ({2}, {3} %)"),
+                             {fTxt(r.low),
+                              fTxt(r.high),
+                              fTxt(r.bw),
+                              QString::number(r.pct, 'f', 1)});
+        else
+            text += QLatin1Char('\n') + trx(QStringLiteral("VSWR ≤ 2 across the sweep."));
+        setMeasureText(text);
+        return;
+    }
+    QString text;
+    switch (mode) {
+    case 1: {  // SWR band + best match
+        const SwrBand r = swrBand(d, 2.0);
+        const SweepPoint &p = d[r.best];
+        const double rl = formatValue(Format::ReturnLoss, p.s11, p.freqHz, true);
+        text = QStringLiteral("Best match @ %1\nSWR %2  ·  RL %3 dB  ·  |Z| %4")
+                   .arg(fTxt(p.freqHz))
+                   .arg(r.bestSwr, 0, 'f', 2)
+                   .arg(rl, 0, 'f', rl < 10.0 ? 1 : 0)
+                   .arg(si(std::abs(impedance(p.s11, true)), QStringLiteral("Ω"), 3));
+        if (r.ok)
+            text += QStringLiteral("\nSWR < 2: %1 – %2\nBW %3  (%4 %)")
+                        .arg(fTxt(r.low))
+                        .arg(fTxt(r.high))
+                        .arg(fTxt(r.bw))
+                        .arg(r.pct, 0, 'f', 1);
+        else
+            text += QStringLiteral("\nSWR ≤ 2 across the sweep.");
+        break;
+    }
+    case 2: {  // S11 reactance zero crossings
+        const QVector<Resonance> res = resonances(d, 16);
+        if (res.isEmpty()) {
+            text = QStringLiteral("No S11 reactance zero crossings.");
+            break;
+        }
+        text = QStringLiteral("Resonances (S11 X = 0):");
+        for (const Resonance &r : res)
+            text += QStringLiteral("\n%1  %2  R %3")
+                        .arg(fTxt(r.f), r.series ? QStringLiteral("series") : QStringLiteral("parallel"))
+                        .arg(si(r.r, QStringLiteral("Ω"), 3));
+        break;
+    }
+    case 3: {  // L-network matches at the marker (or the best match point)
+        double f = (m_activeMarker >= 0 && m_activeMarker < m_markers.size() && m_markers[m_activeMarker].enabled)
+                       ? m_markers[m_activeMarker].freqHz
+                       : d[swrBand(d, 2.0).best].freqHz;
+        const int idx = nearestIndex(d, f);
+        const Complex z = impedance(d[idx].s11, true);
+        text = QStringLiteral("Z = %1 %2 j%3 @ %4")
+                   .arg(si(z.real(), QStringLiteral("Ω"), 3), z.imag() >= 0 ? QStringLiteral("+") : QStringLiteral("−"))
+                   .arg(si(std::abs(z.imag()), QStringLiteral("Ω"), 3), fTxt(f));
+        const QVector<LcSolution> sol = lcMatchSolutions(z, f);
+        if (sol.isEmpty()) {
+            text += QStringLiteral("\nNo L-network solution (R ≤ 0).");
+            break;
+        }
+        for (const LcSolution &s : sol)
+            text += QStringLiteral("\n%1\n  shunt %2 · series %3").arg(s.topology, s.load, s.series);
+        break;
+    }
+    case 4: {  // filter on S21
+        const FilterResult r = filterAnalysis(d);
+        if (!r.ok) {
+            text = QStringLiteral("Not enough points.");
+            break;
+        }
+        const char *types[] = {"bandpass", "bandstop", "lowpass", "highpass"};
+        text = QStringLiteral("%1  ·  IL %2 dB  ·  peak @ %3")
+                   .arg(QString::fromLatin1(types[int(r.type)]))
+                   .arg(r.insertionLoss, 0, 'f', 2)
+                   .arg(fTxt(r.peakHz));
+        if (r.centerHz > 0)
+            text += QStringLiteral("\ncentre %1  ·  bw3 %2  ·  bw6 %3")
+                        .arg(fTxt(r.centerHz))
+                        .arg(fTxt(r.bw3))
+                        .arg(fTxt(r.bw6));
+        if (r.q > 0)
+            text += QStringLiteral("\nQ %1").arg(r.q, 0, 'f', 1);
+        if (r.shapeFactor > 0)
+            text += QStringLiteral("  ·  60/6 dB shape %1").arg(r.shapeFactor, 0, 'f', 2);
+        if (r.bw60 > 0)
+            text += QStringLiteral("\nbw60 %1").arg(fTxt(r.bw60));
+        break;
+    }
+    case 5: {  // crystal on S21
+        const CrystalResult r = crystalAnalysis(d);
+        if (!r.ok) {
+            text = QStringLiteral("No crystal response (the -3 dB points must be inside the sweep).");
+            break;
+        }
+        text = QStringLiteral("fs %1  ·  fp %2")
+                   .arg(fTxt(r.fs), std::isfinite(r.fp) ? fTxt(r.fp) : QStringLiteral("…"));
+        text += QStringLiteral("\nRm %1  ·  Lm %2  ·  Cm %3")
+                    .arg(si(r.rm, QStringLiteral("Ω"), 3), si(r.lm, QStringLiteral("H"), 3), si(r.cm, QStringLiteral("F"), 3));
+        if (std::isfinite(r.cp))
+            text += QStringLiteral("\nCp %1  ·  Q %2").arg(si(r.cp, QStringLiteral("F"), 3)).arg(r.q, 0, 'f', 0);
+        break;
+    }
+    case 6: {  // cable on S11
+        const CableResult r = cableAnalysis(d, m_measureVf ? m_measureVf->value() : 0.66);
+        if (!r.ok) {
+            text = QStringLiteral("Not enough points.");
+            break;
+        }
+        text = QStringLiteral("Delay %1  ·  length %2\nloss %3 dB  ·  %4 dB/100m")
+                   .arg(si(r.delay, QStringLiteral("s"), 3), si(r.physicalLength, QStringLiteral("m"), 3))
+                   .arg(r.lossDb, 0, 'f', 2)
+                   .arg(r.lossPer100m, 0, 'f', 2);
+        break;
+    }
+    case 7:
+    case 8: {  // series / shunt LC resonator on S21
+        const LcResonatorResult r = lcResonator(d, mode == 8);
+        if (!r.ok) {
+            text = QStringLiteral("No LC resonance found (the -3 dB points must be inside the sweep).");
+            break;
+        }
+        text = QStringLiteral("%1  ·  BW %2\nR %3  ·  L %4  ·  C %5  ·  Q %6")
+                   .arg(fTxt(r.f0), fTxt(r.bw), si(r.r, QStringLiteral("Ω"), 3), si(r.l, QStringLiteral("H"), 3),
+                        si(r.c, QStringLiteral("F"), 3))
+                   .arg(r.q, 0, 'f', 1);
+        break;
+    }
+    default:
+        break;
+    }
+    setMeasureText(text);
+}
+
+// Replace the analysis text without losing the reader's place: `setPlainText` resets the scroll
+// position, so a box scrolled down snapped back to the top on every sweep.
+void MainWindow::setMeasureText(const QString &text)
+{
+    if (!m_measureView)
+        return;
+    if (m_measureView->toPlainText() == text)
+        return;
+    QScrollBar *bar = m_measureView->verticalScrollBar();
+    const int scroll = bar ? bar->value() : 0;
+    m_measureView->setPlainText(text);
+    if (bar)
+        bar->setValue(scroll);
+}
+
+// the reference implementation readout focus: one of the two boxes under the charts takes the whole readout area
+// (its ↗ button), the other is hidden until the ↙ button restores the side-by-side split.
+void MainWindow::setReadoutFocus(ReadoutFocus want)
+{
+    if (want == ReadoutFocus::Markers && m_readoutFocus == ReadoutFocus::Markers)
+        want = ReadoutFocus::None;
+    else if (want == ReadoutFocus::Analysis && m_readoutFocus == ReadoutFocus::Analysis)
+        want = ReadoutFocus::None;
+    m_readoutFocus = want;
+    const bool markersOnly = want == ReadoutFocus::Markers;
+    const bool analysisOnly = want == ReadoutFocus::Analysis;
+    if (m_markerPanel) {
+        m_markerPanel->setVisible(!analysisOnly || m_markerPanel->isFloating());
+        m_markerPanel->setExpanded(markersOnly);
+    }
+    if (m_measurePanel) {
+        m_measurePanel->setVisible(!markersOnly || m_measurePanel->isFloating());
+        m_measurePanel->setExpanded(analysisOnly);
+    }
+    if (m_readoutSplit && !markersOnly && !analysisOnly)
+        m_readoutSplit->setSizes({3 * m_readoutSplit->width() / 5, 2 * m_readoutSplit->width() / 5});
+    scheduleSessionSave();
+}
+
+// Rebuild the (frequency, value) rows of both limit editors from m_limit*.
+void MainWindow::rebuildLimitEditors()
+{
+    if (!m_limitUpperLayout || !m_limitLowerLayout)
+        return;
+    auto clear = [](QVBoxLayout *l) {
+        while (QLayoutItem *item = l->takeAt(0)) {
+            if (QWidget *w = item->widget()) {
+                w->hide();
+                w->deleteLater();
+            }
+            delete item;
+        }
+    };
+    clear(m_limitUpperLayout);
+    clear(m_limitLowerLayout);
+    auto fill = [this](QVBoxLayout *l, QVector<LimitPoint> *pts) {
+        QWidget *parent = l->parentWidget();
+        for (int i = 0; i < pts->size(); ++i) {
+            auto *row = new QWidget(parent);
+            auto *h = new QHBoxLayout(row);
+            h->setContentsMargins(0, 0, 0, 0);
+            h->setSpacing(3);
+            auto *freq = new QDoubleSpinBox(row);
+            freq->setRange(0.00001, 7000.0);
+            freq->setDecimals(5);
+            freq->setValue((*pts)[i].f / 1e6);
+            freq->setSuffix(QStringLiteral(" MHz"));
+            freq->setMinimumWidth(92);
+            freq->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            auto *val = new QDoubleSpinBox(row);
+            val->setRange(-1e9, 1e9);
+            val->setDecimals(4);
+            val->setValue((*pts)[i].value);
+            val->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            auto *del = new QToolButton(row);
+            del->setObjectName(QStringLiteral("panelTool"));
+            del->setText(QStringLiteral("✕"));
+            del->setToolTip(QStringLiteral("Remove this point"));
+            h->addWidget(freq, 1);
+            h->addWidget(val, 1);
+            h->addWidget(del);
+            l->addWidget(row);
+            connect(freq, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, pts, i](double v) {
+                if (i < pts->size()) {
+                    (*pts)[i].f = v * 1e6;
+                    updateLimitTest();
+                }
+            });
+            connect(val, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, pts, i](double v) {
+                if (i < pts->size()) {
+                    (*pts)[i].value = v;
+                    updateLimitTest();
+                }
+            });
+            connect(del, &QToolButton::clicked, this, [this, pts, i] {
+                if (i < pts->size()) {
+                    pts->removeAt(i);
+                    rebuildLimitEditors();
+                    updateLimitTest();
+                }
+            });
+        }
+        if (pts->isEmpty()) {
+            auto *empty = new QLabel(QStringLiteral("No points: this limit is ignored."), parent);
+            empty->setObjectName(QStringLiteral("dimLabel"));
+            l->addWidget(empty);
+        }
+    };
+    fill(m_limitUpperLayout, &m_limitUpper);
+    fill(m_limitLowerLayout, &m_limitLower);
+}
+
+// Evaluate the limit test for the configured trace and push it to the chart panes.
+void MainWindow::updateLimitTest()
+{
+    updateLimitTest(m_limitEnabled ? displayData() : QVector<SweepPoint>{});
+}
+
+void MainWindow::updateLimitTest(const QVector<SweepPoint> &data)
+{
+    // Picker list: rectangular traces that are shown on a chart.
+    if (m_limitTraceCombo) {
+        QStringList want;
+        QVector<int> ids;
+        for (int i = 0; i < m_traces.size(); ++i) {
+            if (m_traces[i].chart < 0 || formatDef(m_traces[i].fmt).circular)
+                continue;
+            ids << i;
+            want << QStringLiteral("TR%1 %2").arg(i + 1).arg(formatDef(m_traces[i].fmt).label);
+        }
+        bool same = (m_limitTraceCombo->count() == want.size());
+        for (int i = 0; same && i < want.size(); ++i)
+            same = (m_limitTraceCombo->itemText(i) == want[i]) && (m_limitTraceCombo->itemData(i).toInt() == ids[i]);
+        if (!same) {
+            const QSignalBlocker b(m_limitTraceCombo);
+            m_limitTraceCombo->clear();
+            for (int i = 0; i < want.size(); ++i)
+                m_limitTraceCombo->addItem(want[i], ids[i]);
+        }
+        if (m_limitTrace < 0 || m_limitTrace >= m_traces.size() || m_traces[m_limitTrace].chart < 0) {
+            if (!ids.isEmpty())
+                m_limitTrace = ids.first();
+        }
+        const int ci = m_limitTraceCombo->findData(m_limitTrace);
+        if (ci >= 0 && ci != m_limitTraceCombo->currentIndex()) {
+            const QSignalBlocker b(m_limitTraceCombo);
+            m_limitTraceCombo->setCurrentIndex(ci);
+        }
+    }
+
+    LimitOutcome outcome;
+    const bool haveLimits = !m_limitUpper.isEmpty() || !m_limitLower.isEmpty();
+    if (m_limitEnabled && haveLimits && !data.isEmpty() && m_limitTrace >= 0 && m_limitTrace < m_traces.size()) {
+        const TraceSpec &t = m_traces[m_limitTrace];
+        Format fmt = t.fmt;
+        if (formatDef(fmt).circular)
+            fmt = Format::LogMag;
+        const QVector<double> v = traceValues(data, t.channel, fmt);
+        QVector<double> freqs;
+        freqs.reserve(data.size());
+        for (const SweepPoint &p : data)
+            freqs << p.freqHz;
+        outcome = evalLimit(v, freqs, m_limitUpper, m_limitLower);
+    }
+    for (ChartPane *p : m_panes)
+        p->setLimitTest(m_limitEnabled && haveLimits, m_limitTrace + 1, m_limitUpper, m_limitLower, outcome.pass, outcome.failed);
+}
+
+void MainWindow::syncScaleWidgets()
+{
+    if (!m_scaleAuto || m_activeTrace < 0 || m_activeTrace >= m_traces.size())
+        return;
+    const TraceSpec &t = m_traces[m_activeTrace];
+    const FormatDef &fd = formatDef(t.fmt);
+    const QSignalBlocker b1(m_scaleAuto), b2(m_scalePerDiv), b3(m_scaleRef), b4(m_scaleRefPos);
+    m_scaleAuto->setChecked(t.autoScale);
+    m_scalePerDiv->setValue(t.perDiv);
+    m_scaleRef->setValue(t.ref);
+    m_scaleRefPos->setValue(t.refPos);
+    // WebVNA: the scale section is titled "Scale — TRn", carries the format's unit and is hidden
+    // for Smith / polar formats (they have no per-division scale).
+    if (m_scaleTitle)
+        m_scaleTitle->setText(trArgs(QStringLiteral("Scale \u2014 TR{0}"), {QString::number(m_activeTrace + 1)}));
+    if (m_scaleBox)
+        m_scaleBox->setVisible(!fd.circular);
+    const QString unit = fd.unit.isEmpty() ? QString() : QStringLiteral(" %1").arg(fd.unit);
+    if (m_scalePerDivLabel)
+        m_scalePerDivLabel->setText(trArgs(QStringLiteral("Scale/div{0}"), {unit}));
+    if (m_scaleRefLabel)
+        m_scaleRefLabel->setText(trArgs(QStringLiteral("Ref value{0}"), {unit}));
+    for (int i = 0; i < m_traceButtons.size(); ++i)
+        m_traceButtons[i]->setChecked(i == m_activeTrace);
+    syncMemoryCombo();
+    for (ChartPane *p : m_panes)
+        p->setActiveTrace(m_activeTrace + 1);
+}
+
+// "TRn shows" combo: the stored memories plus the active trace's overlay/math selection.
+void MainWindow::syncMemoryCombo()
+{
+    if (!m_memShowCombo)
+        return;
+    const QSignalBlocker b(m_memShowCombo);
+    m_memShowCombo->clear();
+    m_memShowCombo->addItem(QStringLiteral("No memory"), -1);
+    for (int s = 0; s < m_memories.size(); ++s)
+        if (!m_memories[s].isEmpty())
+            m_memShowCombo->addItem(trArgs(QStringLiteral("Memory {0}"), {QString(QChar('A' + s))}), s);
+    const bool valid = m_activeTrace >= 0 && m_activeTrace < m_traces.size();
+    const int cur = valid ? m_traces[m_activeTrace].memory : -1;
+    const int ci = m_memShowCombo->findData(cur);
+    m_memShowCombo->setCurrentIndex(ci >= 0 ? ci : 0);
+    if (m_memShowLabel)
+        m_memShowLabel->setText(QStringLiteral("TR%1 shows").arg(m_activeTrace + 1));
+    if (m_memMathCombo) {
+        const QSignalBlocker b2(m_memMathCombo);
+        const int math = valid ? m_traces[m_activeTrace].math : 0;
+        m_memMathCombo->setCurrentIndex(std::max(0, m_memMathCombo->findData(math)));
+    }
+}
+
+void MainWindow::applyActiveScale()
+{
+    // Per-trace scales live in TraceSpec; pushing the trace list to the panes is what
+    // rebuilds their per-trace value axes (WebVNA keeps the scale with the trace, not the chart).
+    refreshTraceAssignments();
+}
+
+// Append one line to the log dock, colour-coded by level.
+void MainWindow::appendLog(int level, const QString &text)
+{
+    if (!m_logView)
+        return;
+    const char *tag = "INF";
+    QString color = QStringLiteral("#c8c8ce");
+    switch (LogLevel(level)) {
+    case LogLevel::Warn: tag = "WRN"; color = QStringLiteral("#ffcc66"); break;
+    case LogLevel::Error: tag = "ERR"; color = QStringLiteral("#ff7070"); break;
+    case LogLevel::Tx: tag = "TX"; color = QStringLiteral("#8ab4ff"); break;
+    case LogLevel::Rx: tag = "RX"; color = QStringLiteral("#7fd4a8"); break;
+    default: break;
+    }
+    const QString when = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
+    m_logView->appendHtml(QStringLiteral("<span style=\"color:#707078\">%1</span> <span style=\"color:%2\">%3 %4</span>")
+                              .arg(when, color, QString::fromLatin1(tag), text.toHtmlEscaped()));
+}
+
+void MainWindow::applyDeviceProfileControls()
+{
+    if (!m_dev || !m_dev->isOpen() || m_dev->isBootloader())
+        return;
+    if (m_dev->isLibreVna()) {
+        const DeviceInfo info = m_dev->info();
+        const QSignalBlocker blocker(m_librePowerSpin);
+        m_librePowerSpin->setRange(info.minPowerDbm, info.maxPowerDbm);
+        m_dev->setLibrePowerDbm(m_librePowerSpin->value());
+        m_dev->setIfBandwidth(m_libreIfBwCombo->currentData().toInt());
+    } else if (m_dev->isLiteVna()) {
+        m_dev->setPower(m_powerLfCombo->currentData().toInt(), m_powerHfCombo->currentData().toInt());
+        m_dev->setChannels(m_channelsCombo->currentData().toInt());
+        m_dev->setAverage(m_ifAvgCombo->currentData().toInt());
+        m_dev->setDeviceCal(m_deviceCal);
+    } else if (m_dev->kind() == VnaKind::NanoVNA) {
+        m_dev->setPowerLevel(m_nanoPowerCombo->currentData().toInt());
+        const int hz = m_ifBwCombo->currentData().toInt();
+        if (hz > 0 && m_dev->ifBandwidthChoices().contains(hz))
+            m_dev->setIfBandwidth(hz);
+    }
+    if (!m_dev->isLibreVna())
+        m_dev->setDeviceCal(m_deviceCal);   // LiteVNA DATA_MODE 3 / nanoVNA masked scan
+}
+
+void MainWindow::updateDeviceInfo()
+{
+    if (!m_infoLabel)
+        return;
+    if (!m_dev || !m_dev->isOpen()) {
+        m_infoLabel->setText(QString());
+        // Keep the header honest: no device means "Not connected" and no counters.
+        if (m_headerState)
+            setKeyText(m_headerState, QStringLiteral("Not connected"));
+        if (m_headerInfo)
+            m_headerInfo->clear();
+        syncDeviceControls();
+        return;
+    }
+    const DeviceInfo i = m_dev->info();
+    const DeviceStats st = m_dev->stats();
+    if (m_dev->isLibreVna()) {
+        m_infoLabel->setText(trArgs(QStringLiteral("LibreVNA · fw {0}.{1}\nhw {2} · proto {3} · max {4} pts\n{5} – {6}\nserial {7} · USB\npower {8} dBm · IFBW {9} Hz · {10} °C"),
+                                    {QString::number(i.fwMajor), QString::number(i.fwMinor), QString::number(i.hardware),
+                                     QString::number(i.protocol), QString::number(i.maxPoints), fmtHz(i.minHz), fmtHz(i.maxHz),
+                                     m_serial.isEmpty() ? QStringLiteral("…") : m_serial,
+                                     QString::number(m_dev->outputPowerDbm(), 'f', 2), QString::number(m_dev->ifBandwidth()),
+                                     QString::number(m_dev->temperatureC(), 'f', 1)}));
+    } else {
+        m_infoLabel->setText(trArgs(QStringLiteral("{0} · fw {1}.{2}\nhw {3} · proto {4} · max {5} pts\n{6} – {7}\nserial {8} · {9}"),
+                                    {i.model, QString::number(i.fwMajor), QString::number(i.fwMinor),
+                                     QString::number(i.hardware), QString::number(i.protocol), QString::number(i.maxPoints),
+                                     fmtHz(i.minHz), fmtHz(i.maxHz), m_serial.isEmpty() ? QStringLiteral("…") : m_serial,
+                                     m_dev->isSimulator() ? trx(QStringLiteral("simulator"))
+                                                          : (i.binary ? trx(QStringLiteral("USB (binary protocol)"))
+                                                                      : trx(QStringLiteral("serial (text protocol)")))}));
+    }
+    if (m_statsLabel) {
+        if (st.records > 0) {
+            QString text = trArgs(QStringLiteral("records {0}"), {QString::number(st.records)});
+            if (st.badChecksum > 0)
+                text += trArgs(QStringLiteral("  ·  {0} bad checksum"), {QString::number(st.badChecksum)});
+            if (st.lastSweepMs > 0)
+                text += st.lastSweepMs < 1000.0
+                    ? trArgs(QStringLiteral("\nlast sweep {0} ms"), {QString::number(st.lastSweepMs, 'f', 1)})
+                    : trArgs(QStringLiteral("\nlast sweep {0} s"), {QString::number(st.lastSweepMs / 1000.0, 'f', 2)});
+            m_statsLabel->setText(text);
+        } else {
+            m_statsLabel->setText(QString());
+        }
+    }
+    if (m_headerState) {
+        if (m_dev && m_dev->isOpen()) {
+            if (m_dev->isSimulator()) {
+                setKeyText(m_headerState, QStringLiteral("Simulator"));
+            } else {
+                // Device model names are proper nouns, no dictionary entry.
+                m_headerState->setProperty("enText", QVariant());
+                m_headerState->setProperty("appliedText", QVariant());
+                m_headerState->setText(trArgs(QStringLiteral("{0} · fw {1}.{2}"),
+                                              {trx(i.model), QString::number(i.fwMajor), QString::number(i.fwMinor)}));
+            }
+        } else {
+            setKeyText(m_headerState, QStringLiteral("Not connected"));
+        }
+    }
+    if (m_headerInfo)
+        m_headerInfo->setText(m_dev && m_dev->isOpen()
+                                  ? QStringLiteral("%1 %2 · %3 %4")
+                                        .arg(m_data.size()).arg(trx(QStringLiteral("pts")))
+                                        .arg(st.records).arg(trx(QStringLiteral("records")))
+                                  : QString());
+    if (m_headerConnect && m_headerSim) {
+        const bool linked = m_dev && m_dev->isOpen();
+        setKeyText(m_headerConnect, linked ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+        setKeyTip(m_headerConnect, linked ? QStringLiteral("Close the connection")
+                                          : QStringLiteral("Open the selected port"));
+        m_headerConnect->setToolTip(linked ? QStringLiteral("Close the connection")
+                                           : QStringLiteral("Open the selected port"));
+        m_headerSim->setVisible(!linked);
+    }
+    syncDeviceControls();
+}
+
+// Enable / populate the controls that depend on the connected device (WebVNA DevicePanel).
+void MainWindow::syncDeviceControls()
+{
+    const bool open = m_dev && m_dev->isOpen();
+    if (m_profileSwitchInProgress)
+        return;
+    if (open) {
+        const int family = deviceProfileKey();
+        if (family != m_activeDeviceProfile)
+            switchDeviceProfile(family);
+    }
+    refreshStimulusLimits();  // frequency/points limits follow the connected device
+    if (m_headerConnect && m_headerSim) {
+        setKeyText(m_headerConnect, open ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
+        m_headerSim->setVisible(!open);
+        if (m_headerSimAction)
+            m_headerSimAction->setVisible(!open);  // a toolbar widget is shown/hidden via its action
+    }
+    // Sweep / Run only exist while a link is up (WebVNA moves them next to Disconnect), and not at
+    // all for a bootloader, which has no sweep engine - the firmware update window takes over.
+    // The firmware button only appears when nothing is connected, or when a nanoVNA is connected
+    // (clicking it switches that nanoVNA into DFU mode). A LiteVNA handles DFU at connect time, so
+    // the button would be redundant while one is connected.
+    if (m_dfuButton) {
+        const bool nano = open && m_dev->kind() == VnaKind::NanoVNA;
+        m_dfuButton->setVisible(!open || nano);
+        if (m_dfuMenuAction)
+            m_dfuMenuAction->setVisible(!open || nano);   // same rule for the menu entry
+    }
+
+    const bool canSweep = open && !(m_dev && (m_dev->isBootloader() || m_dev->isFlashing()));
+    if (m_headerSweep) {
+        m_headerSweep->setVisible(canSweep);
+        if (m_headerSweepAction)
+            m_headerSweepAction->setVisible(canSweep);
+    }
+    if (m_headerRun) {
+        m_headerRun->setVisible(canSweep);
+        if (m_headerRunAction)
+            m_headerRunAction->setVisible(canSweep);
+    }
+    if (m_tbContinuous)
+        m_tbContinuous->setVisible(canSweep);
+    // Device-specific rows: a nanoVNA gets one IF bandwidth + one power level; a LiteVNA keeps IF
+    // averaging, the two-band power and the channel mode. Disconnected keeps the previous layout
+    // (the LiteVNA set, disabled), so the panel does not jump around while nothing is connected.
+    const bool lite = open && m_dev->isLiteVna();
+    const bool nano = open && m_dev->kind() == VnaKind::NanoVNA;
+    const bool libre = open && m_dev->isLibreVna();
+    const bool sim = open && m_dev->isSimulator();
+    const bool twoPort = libre || (open && m_dev->isTwoPortDemo());
+    repopulateChannelCombos();   // S12/S22 only where the device measures them
+    for (QPushButton *button : m_port2CalButtons)
+        button->setVisible(twoPort);
+    // The Port 2 page only exists for an instrument that has two ports.
+    if (m_calPort2Wrap)
+        m_calPort2Wrap->setVisible(twoPort);
+    if (m_pePort2Wrap)
+        m_pePort2Wrap->setVisible(twoPort);
+    if (m_libreFlashButton)
+        m_libreFlashButton->setVisible(libre);
+    // A bootloader (or a device in the middle of a flash) has no screen, no battery gauge and no
+    // clock - those rows belong to running firmware. A LibreVNA has none of them at all.
+    const DevicePanelCaps caps = devicePanelCaps(open, sim, libre, canSweep);
+    if (m_batteryBtn)
+        m_batteryBtn->setVisible(caps.battery);
+    if (m_batteryLabel)
+        m_batteryLabel->setVisible(caps.battery);
+    // A LibreVNA has neither a screen to capture nor a clock to set.
+    if (m_screenshotBtn)
+        m_screenshotBtn->setVisible(caps.screenshot);
+    if (m_clockBtn)
+        m_clockBtn->setVisible(caps.clock);
+    // IF averaging is a LiteVNA register; the simulator models it too (it really lowers the noise).
+    if (m_ifAvgRow)
+        m_ifAvgRow->setVisible(!open || lite || sim);
+    if (m_ifAvgCombo) {
+        m_ifAvgCombo->setEnabled(lite || sim);
+        m_ifAvgCombo->setToolTip(lite ? QStringLiteral("LiteVNA IF averaging (register 0x30)")
+                                      : QStringLiteral("A LiteVNA register; a nanoVNA uses IF bandwidth instead."));
+    }
+    if (m_nanoPowerRow)
+        m_nanoPowerRow->setVisible(nano);
+    if (m_nanoPowerCombo)
+        m_nanoPowerCombo->setEnabled(nano);
+    if (m_librePowerRow) m_librePowerRow->setVisible(libre && canSweep);
+    if (m_libreIfBwRow) m_libreIfBwRow->setVisible(libre && canSweep);
+    if (m_librePowerSpin) {
+        const QSignalBlocker b(m_librePowerSpin);
+        m_librePowerSpin->setEnabled(libre);
+        if (libre) m_librePowerSpin->setValue(m_dev->outputPowerDbm());
+    }
+    if (m_libreIfBwCombo && libre && canSweep) {
+        const QVector<int> choices = m_dev->ifBandwidthChoices();
+        const QSignalBlocker b(m_libreIfBwCombo);
+        m_libreIfBwCombo->clear();
+        for (int hz : choices) m_libreIfBwCombo->addItem(fmtHz(hz), hz);
+        const int idx = m_libreIfBwCombo->findData(libre ? m_dev->ifBandwidth() : 0);
+        if (idx >= 0) m_libreIfBwCombo->setCurrentIndex(idx);
+        m_libreIfBwCombo->setEnabled(!choices.isEmpty());   // an empty menu must not be clickable
+    }
+    // The two-band power and the channel mode are LiteVNA registers: shown while disconnected so the
+    // panel does not jump around, but never editable without a LiteVNA.
+    if (m_powerLfRow)
+        m_powerLfRow->setVisible(!open || lite);
+    if (m_powerHfRow)
+        m_powerHfRow->setVisible(!open || lite);
+    if (m_channelsRow)
+        m_channelsRow->setVisible(!open || lite);
+    for (QComboBox *combo : {m_powerLfCombo, m_powerHfCombo, m_channelsCombo}) {
+        if (combo)
+            combo->setEnabled(lite);
+    }
+    // The simulator DUT only means something while the simulator is the connected device.
+    if (m_dutCombo)
+        m_dutCombo->setEnabled(sim);
+    // While a real instrument is connected the panel shows only what that instrument can do: the
+    // simulator button, its DUT, the two-port demo and the Touchstone replay are not features of a
+    // nanoVNA/LiteVNA/LibreVNA, so they disappear (and come back when the link drops).
+    if (m_simRow)
+        m_simRow->setVisible(caps.simulator);
+    if (m_twoPortDemoBtn)
+        m_twoPortDemoBtn->setVisible(caps.simulator);
+    if (m_simFileBtn)
+        m_simFileBtn->setVisible(caps.simFile);
+    if (m_simFileLabel)
+        m_simFileLabel->setVisible(caps.simFile && !m_simFileLabel->text().isEmpty());
+    // "Use device's own calibration": a LiteVNA (DATA_MODE 3) and a nanoVNA with the masked scan
+    // command can return data their own firmware calibrated.
+    if (m_deviceCalCheck) {
+        const bool supported = open && m_dev->supportsDeviceCal();
+        m_deviceCalCheck->setVisible(supported);
+        if (!supported && m_deviceCalCheck->isChecked()) {
+            const QSignalBlocker b(m_deviceCalCheck);
+            m_deviceCalCheck->setChecked(false);
+            m_deviceCal = false;
+        }
+        syncCalApplyAvailability();
+    }
+    // The 12-term model corrects both transmissions, so the single-port enhanced response has no
+    // effect on a full two-port instrument.
+    if (m_enhancedCheck)
+        m_enhancedCheck->setVisible(!twoPort);
+    // Electronic calibration drives a LibreCAL module: the entry stays visible (that is how the
+    // feature is discovered) but is only clickable with a VNA that can sweep and a module plugged in.
+    if (m_ecalBtn) {
+        const bool haveModule = !LibreCal::availablePorts().isEmpty();
+        const EcalCaps ecal = ecalCaps(canSweep, haveModule);
+        m_ecalBtn->setVisible(ecal.visible);
+        m_ecalBtn->setEnabled(ecal.enabled);
+        m_ecalBtn->setToolTip(ecal.enabled
+                                  ? QString()
+                                  : trx(QStringLiteral("Plug in a LibreCAL module to use electronic calibration.")));
+    }
+    if (m_ifBwCombo) {
+        // The simulator offers the same IF bandwidth menu as a nanoVNA-H.
+        const bool hasIfbw = nano || sim;
+        const QVector<int> choices = hasIfbw ? m_dev->ifBandwidthChoices() : QVector<int>();
+        if (hasIfbw) {
+            const QSignalBlocker b(m_ifBwCombo);
+            m_ifBwCombo->clear();
+            for (int hz : choices)
+                m_ifBwCombo->addItem(fmtHz(hz), hz);
+            const int cur = open ? m_dev->ifBandwidth() : 0;
+            int idx = m_ifBwCombo->findData(cur);
+            if (idx < 0 && m_ifBwCombo->count() > 0)
+                idx = 0;
+            m_ifBwCombo->setCurrentIndex(idx);
+        }
+        const bool show = !choices.isEmpty();
+        if (m_ifBwRow)
+            m_ifBwRow->setVisible(show);
+        else
+            m_ifBwCombo->setVisible(show);
+    }
+    scheduleHeaderFit();   // the sweep/run buttons appear and disappear with the link
+}
+
+AppSettings MainWindow::captureSettings()
+{
+    AppSettings s;
+    s.startMHz = m_startSpin->value();
+    s.stopMHz = m_stopSpin->value();
+    s.points = m_pointsSpin->value();
+    s.mode = m_modeCombo->currentData().toInt();
+    s.avg = m_averageCombo->currentData().toInt();
+    s.cwMHz = m_cwSpin->value();
+    s.nanoPower = m_nanoPowerCombo->currentData().toInt();
+    s.nanoIfBandwidthHz = m_ifBwCombo->currentData().toInt();
+    s.litePowerLf = m_powerLfCombo->currentData().toInt();
+    s.litePowerHf = m_powerHfCombo->currentData().toInt();
+    s.liteChannels = m_channelsCombo->currentData().toInt();
+    s.liteIfAverage = m_ifAvgCombo->currentData().toInt();
+    s.librePowerDbm = m_librePowerSpin ? m_librePowerSpin->value() : -10.0;
+    s.libreIfBandwidthHz = m_libreIfBwCombo ? m_libreIfBwCombo->currentData().toInt() : 1000;
+    for (int i = 0; i < 4; ++i)
+        s.slotKind[i] = m_slotKind[i];
+    s.displayLayout = m_displayLayout;
+    s.langCode = m_langChoice;
+    for (int i = 0; i < 8 && i < m_traces.size(); ++i) {
+        s.traces[i].channel = m_traces[i].channel;
+        s.traces[i].fmt = int(m_traces[i].fmt);
+        s.traces[i].chart = m_traces[i].chart;
+        s.traces[i].color = m_traces[i].color.name();
+        s.traces[i].perDiv = m_traces[i].perDiv;
+        s.traces[i].ref = m_traces[i].ref;
+        s.traces[i].refPos = m_traces[i].refPos;
+        s.traces[i].autoScale = m_traces[i].autoScale;
+    }
+    s.logX = m_logCheck->isChecked();
+    s.smithReadout = int(m_smithReadout);
+    s.smithAdmittance = m_smithAdmittance;
+    for (int i = 0; i < 8 && i < m_markers.size(); ++i) {
+        s.markerHz[i] = m_markers[i].freqHz;
+        s.markerOn[i] = m_markers[i].enabled;
+        s.markerTrace[i] = m_markers[i].trace;
+        s.markerTracking[i] = m_markers[i].tracking;
+    }
+    s.deltaRef = m_deltaRef;
+    s.measureMode = m_measureMode ? m_measureMode->currentData().toInt() : 0;
+    s.measureVf = m_measureVf ? m_measureVf->value() : 0.66;
+    s.tsFormat = m_tsFormat ? m_tsFormat->currentData().toInt() : 0;
+    s.filePrefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty()) ? m_filePrefix->text().trimmed()
+                                                                              : QStringLiteral("ZeenkoVNA");
+    s.limitEnabled = m_limitEnabled;
+    s.limitTrace = m_limitTrace;
+    s.limitUpper = m_limitUpper;
+    s.limitLower = m_limitLower;
+    s.autoSave = m_autoSave;
+    s.autoSaveDir = m_autoSaveDir;
+    s.calApply = m_calApply;
+    s.enhancedResponse = m_enhanced;
+    s.deviceCal = m_deviceCal;
+    // Keep "auto" so an exported profile follows the system again after importing it.
+    s.langCode = m_langChoice.isEmpty() ? QStringLiteral("auto") : m_langChoice;
+    return s;
+}
+
+void MainWindow::applySettings(const AppSettings &s)
+{
+    setStimulusRange(s.startMHz, s.stopMHz);
+    m_pointsSpin->setValue(s.points);
+    m_calApply = s.calApply;
+    m_enhanced = s.enhancedResponse;
+    m_deviceCal = s.deviceCal;
+    if (m_calApplyCheck) { const QSignalBlocker b(m_calApplyCheck); m_calApplyCheck->setChecked(m_calApply); }
+    if (m_enhancedCheck) { const QSignalBlocker b(m_enhancedCheck); m_enhancedCheck->setChecked(m_enhanced); }
+    if (m_deviceCalCheck) { const QSignalBlocker b(m_deviceCalCheck); m_deviceCalCheck->setChecked(m_deviceCal); }
+    syncCalApplyAvailability();
+    const int mi = m_modeCombo->findData(s.mode);
+    if (mi >= 0)
+        m_modeCombo->setCurrentIndex(mi);
+    const int ai = m_averageCombo->findData(s.avg);
+    if (ai >= 0)
+        m_averageCombo->setCurrentIndex(ai);
+    m_cwSpin->setValue(s.cwMHz);
+    const auto select = [](QComboBox *combo, int value) {
+        const QSignalBlocker blocker(combo);
+        const int index = combo->findData(value);
+        if (index >= 0)
+            combo->setCurrentIndex(index);
+    };
+    select(m_nanoPowerCombo, s.nanoPower);
+    if (s.nanoIfBandwidthHz > 0 && m_ifBwCombo->findData(s.nanoIfBandwidthHz) < 0) {
+        const QSignalBlocker blocker(m_ifBwCombo);
+        m_ifBwCombo->addItem(fmtHz(s.nanoIfBandwidthHz), s.nanoIfBandwidthHz);
+    }
+    select(m_ifBwCombo, s.nanoIfBandwidthHz);
+    select(m_powerLfCombo, s.litePowerLf);
+    select(m_powerHfCombo, s.litePowerHf);
+    select(m_channelsCombo, s.liteChannels);
+    select(m_ifAvgCombo, s.liteIfAverage);
+    if (m_librePowerSpin) {
+        const QSignalBlocker blocker(m_librePowerSpin);
+        m_librePowerSpin->setRange(-327.68, 327.67);
+        m_librePowerSpin->setValue(s.librePowerDbm);
+    }
+    if (m_libreIfBwCombo) {
+        const QSignalBlocker blocker(m_libreIfBwCombo);
+        const int bw = m_libreIfBwCombo->findData(s.libreIfBandwidthHz);
+        if (bw >= 0) {
+            m_libreIfBwCombo->setCurrentIndex(bw);
+        } else {
+            m_libreIfBwCombo->addItem(fmtHz(s.libreIfBandwidthHz), s.libreIfBandwidthHz);
+            m_libreIfBwCombo->setCurrentIndex(m_libreIfBwCombo->count() - 1);
+        }
+    }
+    if (!m_profileSwitchInProgress)
+        applyDeviceProfileControls();
+    m_displayLayout = std::clamp(s.displayLayout, 0, 7);
+    for (int i = 0; i < 4; ++i)
+        m_slotKind[i] = s.slotKind[i];
+    // Trace colours: a stored colour wins, but a profile saved by a build that wrote no colour at
+    // all (or the all-#000000 set it produced once the invalid QColor had been serialised) falls
+    // back to the palette - otherwise every trace of that profile stays black for good.
+    bool sameColour = true;
+    for (int i = 1; i < 8; ++i) {
+        if (s.traces[i].color != s.traces[0].color) {
+            sameColour = false;
+            break;
+        }
+    }
+    const QStringList palette = traceColorNames();
+    for (int i = 0; i < 8 && i < m_traces.size(); ++i) {
+        m_traces[i].channel = s.traces[i].channel;
+        m_traces[i].fmt = Format(s.traces[i].fmt);
+        m_traces[i].chart = s.traces[i].chart;
+        const QColor stored(s.traces[i].color);
+        m_traces[i].color = (!stored.isValid() || sameColour) ? QColor(palette.value(i)) : stored;
+        m_traces[i].perDiv = s.traces[i].perDiv;
+        m_traces[i].ref = s.traces[i].ref;
+        m_traces[i].refPos = s.traces[i].refPos;
+        m_traces[i].autoScale = s.traces[i].autoScale;
+        repopulateTraceCombos(i);
+        // Keep the Display panel in step: settings import and "Reset all settings" come through here
+        // too, and the channel combos / colour swatches used to keep their old values.
+        repopulateChannelCombos();
+        if (i < m_traceColorButtons.size())
+            m_traceColorButtons[i]->setStyleSheet(QStringLiteral("background:%1;").arg(m_traces[i].color.name()));
+        // A profile carries no memory overlay (the memory slots are not part of AppSettings), so a
+        // loaded/reset state starts with none - exactly like a fresh window.
+        m_traces[i].memory = -1;
+        m_traces[i].math = 0;
+    }
+    m_logCheck->setChecked(s.logX);
+    m_smithReadout = SmithReadout(s.smithReadout);
+    m_smithAdmittance = s.smithAdmittance;
+    for (int i = 0; i < 8 && i < m_markers.size(); ++i) {
+        m_markers[i].freqHz = s.markerHz[i];
+        m_markers[i].enabled = s.markerOn[i];
+        m_markers[i].trace = s.markerTrace[i];
+        m_markers[i].tracking = s.markerTracking[i];
+    }
+    m_deltaRef = (s.deltaRef >= 0 && s.deltaRef < m_markers.size() && m_markers[s.deltaRef].enabled) ? s.deltaRef : -1;
+    {
+        const QSignalBlocker b(m_deltaButton);
+        m_deltaButton->setChecked(m_deltaRef == m_activeMarker);
+    }
+    if (m_measureMode) {
+        const int mi = m_measureMode->findData(s.measureMode);
+        if (mi >= 0)
+            m_measureMode->setCurrentIndex(mi);
+    }
+    if (m_measureVf)
+        m_measureVf->setValue(s.measureVf);
+    if (m_tsFormat) {
+        const int fi = m_tsFormat->findData(s.tsFormat);
+        if (fi >= 0)
+            m_tsFormat->setCurrentIndex(fi);
+    }
+    if (m_filePrefix)
+        m_filePrefix->setText(s.filePrefix);
+    m_autoSaveDir = s.autoSaveDir;
+    if (m_autoSaveLabel) {
+        m_autoSaveLabel->setText(s.autoSaveDir.isEmpty() ? QStringLiteral("not set") : QDir(s.autoSaveDir).dirName());
+        m_autoSaveLabel->setToolTip(s.autoSaveDir);
+    }
+    m_autoSave = s.autoSave && !s.autoSaveDir.isEmpty();
+    if (m_autoSaveCheck) {
+        const QSignalBlocker b(m_autoSaveCheck);
+        m_autoSaveCheck->setChecked(m_autoSave);
+    }
+    {
+        // "auto" means "follow the system", it is not a language code itself.
+        const bool autoLang = (s.langCode.isEmpty() || s.langCode == QLatin1String("auto"));
+        setLanguage(autoLang ? systemLanguage() : languageFromCode(s.langCode));
+        m_langChoice = autoLang ? QStringLiteral("auto") : languageCode(language());
+        syncUiCombos();
+        retranslateWidgets(this);
+    }
+    m_limitEnabled = s.limitEnabled;
+    m_limitTrace = s.limitTrace;
+    m_limitUpper = s.limitUpper;
+    m_limitLower = s.limitLower;
+    if (m_limitEnable) {
+        const QSignalBlocker b(m_limitEnable);
+        m_limitEnable->setChecked(m_limitEnabled);
+    }
+    rebuildLimitEditors();
+    updateLimitTest();
+    syncSlotKinds(false);  // the loaded traces decide the chart kinds
+    rebuildCharts();
+    updateMarkers();
+    // The scale section (auto-scale checkbox, /div, ref) belongs to the active trace and is not
+    // rebuilt with the charts, so it has to be refreshed explicitly - otherwise the chart would
+    // auto-scale while the Display panel still showed the old, unchecked state.
+    syncScaleWidgets();
+    syncMemoryCombo();
+}
+
+// Files →"Reset all settings": back to the state a fresh window starts in (WebVNA resetSettings).
+void MainWindow::resetAllSettings()
+{
+    if (QMessageBox::question(this, QStringLiteral("Reset all settings"),
+                              QStringLiteral("Reset settings for this VNA profile?")) != QMessageBox::Yes)
+        return;
+    QSettings st;
+    st.remove(profileKey(deviceProfileKey()) + QStringLiteral("/settings"));
+    st.remove(QStringLiteral("profiles/activeCalibration/%1").arg(deviceProfileKey()));
+    // Existing panel children (tabs, language, theme, dock geometry) are user-wide settings.
+    // Data tied to a VNA family is stored separately and reset through the active profile only.
+    const AppSettings current = captureSettings();
+    DeviceSettingsProfiles defaults;
+    AppSettings d = defaults.forProfile(deviceProfileKey(), current);
+    m_kit = idealKit();
+    writeKitToWidgets();
+    // The per-family defaults now carry the palette colours themselves (traceColorNames()).
+
+    m_fullCal.reset();
+    m_fullStandards.clear();
+    m_calDirty = false;
+    m_calSnapshotValid = false;
+    cancelPendingCapture();
+    m_cal = CalData();
+    m_correction = Correction();
+    m_terms = ErrorTerms();
+    m_calActive = false;
+    saveActiveCalibration(deviceProfileKey());
+    m_calApply = true;
+    m_enhanced = false;
+    m_deviceCal = false;
+    m_activeTrace = 0;
+    m_deltaRef = -1;
+    m_memories.clear();
+    m_memories.resize(4);
+    syncMemoryCombo();
+    m_refFiles.clear();
+    m_refColors.clear();
+    m_refNames.clear();
+    m_refVisible.clear();
+    m_refMode.clear();
+    rebuildRefList();
+    m_maximizedSlot = -1;
+    m_layout2 = 0;
+    m_layout3 = 0;
+    m_displayLayout = 1;
+    if (m_layoutCombo) {
+        const QSignalBlocker b(m_layoutCombo);
+        m_layoutCombo->setCurrentIndex(m_displayLayout);
+    }
+    m_limitEnabled = false;
+    m_limitTrace = 0;
+    m_limitUpper.clear();
+    m_limitLower.clear();
+    applySettings(d);
+    syncUiCombos();
+    saveCurrentProfile();
+    if (m_enhancedCheck)
+        m_enhancedCheck->setChecked(false);
+    if (m_calApplyCheck)
+        m_calApplyCheck->setChecked(true);
+    if (m_deviceCalCheck)
+        m_deviceCalCheck->setChecked(false);
+    // Time-domain options and the continuous sweep are modes a fresh window does not have; the TDR
+    // widgets keep their state outside AppSettings, so restore their construction defaults here.
+    if (m_tdrEnable) {
+        const QSignalBlocker b(m_tdrEnable);
+        m_tdrEnable->setChecked(false);
+    }
+    if (m_tdrMode)
+        m_tdrMode->setCurrentIndex(m_tdrMode->findData(0));
+    if (m_tdrWindow)
+        m_tdrWindow->setCurrentIndex(m_tdrWindow->findData(1));
+    if (m_tdrVf)
+        m_tdrVf->setValue(0.66);
+    if (m_tdrXAxis)
+        m_tdrXAxis->setCurrentIndex(m_tdrXAxis->findData(1));
+    if (m_tdrYAxis)
+        m_tdrYAxis->setCurrentIndex(m_tdrYAxis->findData(0));
+    if (m_tdrMaxDist)
+        m_tdrMaxDist->setValue(0);
+    applyTdr();
+    // Panels: a fresh window has both docked, the log hidden and the first marker active. The
+    // floating state is session data, but "reset everything" should not leave torn-out windows.
+    m_activeMarker = 0;
+    for (PanelHost *p : {m_markerPanel, m_measurePanel, m_logPanel})
+        if (p && p->isFloating())
+            p->setFloating(false);
+    if (m_logPanel)
+        m_logPanel->setVisible(false);
+    if (m_showLogCheck) {
+        const QSignalBlocker b(m_showLogCheck);
+        m_showLogCheck->setChecked(false);
+    }
+    if (m_actShowLog) {
+        const QSignalBlocker b(m_actShowLog);
+        m_actShowLog->setChecked(false);
+    }
+    updateMarkers();
+    if (m_continuous)
+        toggleContinuous(false);
+    updateCal();
+}
+
+// Replay a Touchstone file as the simulated DUT: the sweep is fitted to the file so every point
+// lands on a stored sample, and the file is played back verbatim (see SimulatorVna::sweep).
+bool MainWindow::importSimulatorFile(const QString &path)
+{
+    if (!m_dev || !m_dev->isSimulator()) {
+        QMessageBox::information(this, trx(QStringLiteral("Import DUT file")),
+                                 trx(QStringLiteral("Connect the simulator first (Device panel), then "
+                                                    "import the file here.")));
+        return false;
+    }
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        m_deviceLabel->setText(trArgs(QStringLiteral("Cannot open {0}"), {path}));
+        return false;
+    }
+    QVector<SweepPoint> data;
+    QString err;
+    bool reverseAvailable = false;
+    if (!parseTouchstone(QString::fromUtf8(f.readAll()), &data, &err, &reverseAvailable)) {
+        QMessageBox::warning(this, trx(QStringLiteral("Import DUT file")), err);
+        return false;
+    }
+    m_dev->setSimFileData(data, reverseAvailable);
+    const int idx = m_dutCombo->findData(QVariant::fromValue(int(Dut::File)));
+    if (idx >= 0)
+        m_dutCombo->setCurrentIndex(idx);
+    // Use the imported range and point count where the simulator supports them.
+    if (data.size() >= 2) {
+        const double loMHz = data.first().freqHz / 1e6;
+        const double hiMHz = data.last().freqHz / 1e6;
+        const double devLo = stimMinHz() / 1e6;
+        const double devHi = std::max(devLo + 1e-6, stimMaxHz() / 1e6);
+        const bool cw = hiMHz == loMHz;
+        if (cw ? (loMHz >= devLo && loMHz <= devHi) : (hiMHz > devLo && loMHz < devHi)) {
+            const int modeIndex = m_modeCombo->findData(cw ? 2 : 0);
+            if (modeIndex >= 0)
+                m_modeCombo->setCurrentIndex(modeIndex);
+            {
+                const QSignalBlocker b(m_pointsSpin);
+                m_pointsSpin->setValue(std::clamp(int(data.size()), 2, stimMaxPoints()));
+            }
+            setStimulusRange(std::max(loMHz, devLo), std::min(hiMHz, devHi));
+            syncPointsPreset();
+        }
+    }
+    const QString name = QFileInfo(path).fileName();
+    if (m_simFileLabel) {
+        m_simFileLabel->setText(trArgs(QStringLiteral("Imported file: {0}"), {name})
+                                + QStringLiteral("  \u00b7  ")
+                                + trArgs(QStringLiteral("{0} points"), {QString::number(data.size())}));
+        // Hidden until it has something to say; the simulator is connected here by definition.
+        m_simFileLabel->setVisible(true);
+    }
+    m_deviceLabel->setText(trArgs(QStringLiteral("Simulator replaying {0}"), {name}));
+    logLine(LogLevel::Info, trArgs(QStringLiteral("Simulator replays the imported file {0} ({1} points)"),
+                                  {name, QString::number(data.size())}));
+    return true;
+}
+
+void MainWindow::importReference()
+{    const QString path = QFileDialog::getOpenFileName(this, trx(QStringLiteral("Import reference")), QString(),
+                                                      QStringLiteral("Touchstone (*.s1p *.s2p)"));
+    if (path.isEmpty())
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        m_deviceLabel->setText(trArgs(QStringLiteral("Cannot open {0}"), {path}));
+        return;
+    }
+    QVector<SweepPoint> data;
+    QString err;
+    if (!parseTouchstone(QString::fromUtf8(f.readAll()), &data, &err)) {
+        QMessageBox::warning(this, trx(QStringLiteral("Import reference")), err);
+        return;
+    }
+    static const QColor palette[4] = {QColor(0x9a, 0x9a, 0x9a), QColor(0x6a, 0xc0, 0xff), QColor(0xff, 0x9a, 0x60), QColor(0xb0, 0xff, 0x90)};
+    if (m_refFiles.size() >= 4) {
+        m_refFiles.removeFirst();
+        m_refColors.removeFirst();
+    }
+    m_refFiles << data;
+    m_refColors << palette[(m_refFiles.size() - 1) % 4];
+    m_refNames << QFileInfo(path).fileName();
+    const bool isS1P = path.endsWith(QStringLiteral(".s1p"), Qt::CaseInsensitive);
+    m_refVisible << true;
+    m_refMode << (isS1P ? 1 : 0);
+    rebuildRefList();
+    pushRefs();
+}
+
+void MainWindow::rebuildRefList()
+{
+    if (!m_refListLayout)
+        return;
+    while (QLayoutItem *it = m_refListLayout->takeAt(0)) {
+        if (QWidget *w = it->widget())
+            w->deleteLater();
+        delete it;
+    }
+    for (int i = 0; i < m_refFiles.size(); ++i) {
+        auto *row = new QWidget(m_refListHost);
+        auto *h = new QHBoxLayout(row);
+        h->setContentsMargins(0, 0, 0, 0);
+        auto *modeBox = new QComboBox(row);
+        modeBox->addItem(QStringLiteral("Both"), 0);
+        modeBox->addItem(QStringLiteral("S11"), 1);
+        modeBox->addItem(QStringLiteral("S21"), 2);
+        modeBox->addItem(QStringLiteral("Off"), 3);
+        modeBox->setCurrentIndex(modeBox->findData(m_refMode.value(i, 0)));
+        auto *colBtn = new QPushButton(row);
+        colBtn->setFixedWidth(22);
+        colBtn->setStyleSheet(QStringLiteral("background:%1;").arg(m_refColors.value(i).name()));
+        auto *name = new QLineEdit(m_refNames.value(i, QStringLiteral("ref%1").arg(i + 1)), row);
+        name->setToolTip(m_refNames.value(i));
+        connect(name, &QLineEdit::textChanged, this, [this, i](const QString &t) {
+            if (i >= 0 && i < m_refNames.size())
+                m_refNames[i] = t;
+        });
+        auto *rm = new QPushButton(QStringLiteral("Remove"), row);
+        h->addWidget(modeBox);
+        h->addWidget(colBtn);
+        h->addWidget(name, 1);
+        h->addWidget(rm);
+        connect(modeBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, i, modeBox](int) {
+            if (i >= 0 && i < m_refMode.size())
+                m_refMode[i] = modeBox->currentData().toInt();
+            pushRefs();
+        });
+        connect(colBtn, &QPushButton::clicked, this, [this, i, colBtn] {
+            if (i < 0 || i >= m_refColors.size())
+                return;
+            const QColor c = QColorDialog::getColor(m_refColors[i], this);
+            if (c.isValid()) {
+                m_refColors[i] = c;
+                colBtn->setStyleSheet(QStringLiteral("background:%1;").arg(c.name()));
+                pushRefs();
+            }
+        });
+        connect(rm, &QPushButton::clicked, this, [this, i] {
+            if (i < 0 || i >= m_refFiles.size())
+                return;
+            m_refFiles.removeAt(i);
+            m_refColors.removeAt(i);
+            m_refNames.removeAt(i);
+            m_refVisible.removeAt(i);
+            m_refMode.removeAt(i);
+            rebuildRefList();
+            pushRefs();
+        });
+        m_refListLayout->addWidget(row);
+    }
+}
+
+// S12 / S22 only exist on an instrument that measures the reverse direction; on anything else they
+// would be flat zero lines. The channel lists follow the connected device, and a trace left on a
+// channel the device cannot measure falls back to the forward parameter.
+void MainWindow::repopulateChannelCombos()
+{
+    const bool reverse = !m_dev || !m_dev->isOpen() || m_dev->supportsReverseParameters();
+    if (reverse == m_channelsShowReverse && !m_traceChannelCombos.isEmpty()) {
+        for (int i = 0; i < m_traceChannelCombos.size() && i < m_traces.size(); ++i) {
+            const QSignalBlocker b(m_traceChannelCombos[i]);
+            m_traceChannelCombos[i]->setCurrentIndex(m_traceChannelCombos[i]->findData(m_traces[i].channel));
+        }
+        return;
+    }
+    m_channelsShowReverse = reverse;
+    for (int i = 0; i < m_traceChannelCombos.size() && i < m_traces.size(); ++i) {
+        QComboBox *ch = m_traceChannelCombos[i];
+        if (!ch)
+            continue;
+        const QSignalBlocker b(ch);
+        const int wanted = m_traces[i].channel;
+        ch->clear();
+        ch->addItem(QStringLiteral("S11"), 0);
+        ch->addItem(QStringLiteral("S21"), 1);
+        if (reverse) {
+            ch->addItem(QStringLiteral("S12"), 2);
+            ch->addItem(QStringLiteral("S22"), 3);
+        }
+        int index = ch->findData(wanted);
+        if (index < 0) {
+            m_traces[i].channel = wanted >= 2 ? 1 : wanted;
+            index = ch->findData(m_traces[i].channel);
+        }
+        ch->setCurrentIndex(index);
+        repopulateTraceCombos(i);
+    }
+}
+
+void MainWindow::repopulateTraceCombos(int i){
+    if (i < 0 || i >= m_traces.size())
+        return;
+    QComboBox *fm = (i < m_traceFmtCombos.size()) ? m_traceFmtCombos[i] : nullptr;
+    QComboBox *cs = (i < m_traceChartCombos.size()) ? m_traceChartCombos[i] : nullptr;
+    if (!fm || !cs)
+        return;
+    const int ch = m_traces[i].channel;
+    const bool reflection = ch == 0 || ch == 3;
+    {
+        const QSignalBlocker b(fm);
+        fm->clear();
+        for (const FormatDef &f : formats()) {
+            if (reflection && f.id == Format::S21Gain)
+                continue;
+            if (!reflection && (f.id == Format::Swr || f.id == Format::ReturnLoss || f.id == Format::MismatchLoss))
+                continue;
+            fm->addItem(f.label, QVariant::fromValue(int(f.id)));
+        }
+        int fi = fm->findData(QVariant::fromValue(int(m_traces[i].fmt)));
+        if (fi < 0) {
+            m_traces[i].fmt = Format::LogMag;
+            fi = fm->findData(QVariant::fromValue(int(Format::LogMag)));
+        }
+        fm->setCurrentIndex(fi);
+    }
+    {
+        const QSignalBlocker b(cs);
+        cs->clear();
+        cs->addItem(QStringLiteral("Off"), -1);
+        // Every chart of the current layout is offered, whatever its kind: like the reference implementation the chart
+        // type follows the traces placed in it, so a Smith trace dropped on a rectangular chart
+        // turns it into an overlay instead of being refused.
+        const int chartCount = std::clamp(kLayoutShapes[m_displayLayout].count, 1, 4);
+        for (int s = 0; s < chartCount; ++s)
+            cs->addItem(QStringLiteral("C%1").arg(s + 1), s);
+        int ci = cs->findData(m_traces[i].chart);
+        if (ci < 0) {
+            m_traces[i].chart = -1;
+            ci = cs->findData(-1);
+        }
+        cs->setCurrentIndex(ci);
+    }
+}
+
+void MainWindow::applyFastPaint()
+{
+    for (ChartPane *p : m_panes)
+        p->setFastPaint(m_continuous && !m_fullscreenPane);
+}
+
+void MainWindow::syncSlotKinds(bool rebuild)
+{
+    const int slotCount = std::clamp(kLayoutShapes[m_displayLayout].count, 1, 4);
+    QVector<Format> traceFormats;
+    QVector<int> traceCharts;
+    traceFormats.reserve(m_traces.size());
+    traceCharts.reserve(m_traces.size());
+    for (const TraceSpec &t : m_traces) {
+        traceFormats.append(t.fmt);
+        traceCharts.append(t.chart);
+    }
+    bool changed = false;
+    QStringList summary;
+    for (int slot = 0; slot < slotCount; ++slot) {
+        const int kind = chartKindForSlot(traceFormats, traceCharts, slot);
+        if (m_slotKind[slot] != kind) {
+            m_slotKind[slot] = kind;
+            changed = true;
+        }
+        const QString name = kind == 3 ? trx(QStringLiteral("rectangular + Smith"))
+                                        : (kind == 2 ? trx(QStringLiteral("Smith")) : trx(QStringLiteral("rectangular")));
+        summary << trArgs(QStringLiteral("Chart {0}: {1}"), {QString::number(slot + 1), name});
+    }
+    if (m_chartKindLabel)
+        m_chartKindLabel->setText(summary.join(QStringLiteral("  ·  ")));
+    if (changed && rebuild && !m_rebuilding)
+        rebuildCharts();
+}
+
+void MainWindow::refreshTraceAssignments()
+{
+    for (ChartPane *p : m_panes) {
+        QVector<TraceSpec> list;
+        for (int ti = 0; ti < m_traces.size(); ++ti) {
+            if (m_traces[ti].chart != p->slot())
+                continue;
+            TraceSpec t = m_traces[ti];
+            t.trNumber = ti + 1;
+            list << t;
+        }
+        p->setTraces(list);
+    }
+    updateMarkerTable();   // the readouts are coloured like their trace
+}
+
+void MainWindow::pushRefs()
+{
+    QVector<QVector<SweepPoint>> vis;
+    QVector<QColor> cols;
+    QVector<int> masks;
+    for (int i = 0; i < m_refFiles.size(); ++i) {
+        const int mode = m_refMode.value(i, 0);
+        if (mode == 3)
+            continue;
+        vis << m_refFiles[i];
+        cols << m_refColors.value(i);
+        masks << (mode == 0 ? 3 : (mode == 1 ? 1 : 2));
+    }
+    for (ChartPane *p : m_panes)
+        p->setRefFiles(vis, cols, masks);
+}
+
+void MainWindow::applyTdr()
+{
+    if (!m_tdrEnable)
+        return;
+    TdrOptions o;
+    o.enabled = m_tdrEnable->isChecked();
+    o.mode = m_tdrMode->currentData().toInt();
+    o.window = m_tdrWindow->currentData().toInt();
+    o.xAxis = m_tdrXAxis->currentData().toInt();
+    o.yAxis = m_tdrYAxis->currentData().toInt();
+    o.maxDist = m_tdrMaxDist->value();
+    o.vf = m_tdrVf->value();
+    for (ChartPane *p : m_panes)
+        if (p->kind() == ChartPane::Kind::Cartesian)
+            p->setTdr(o);
+}
+
+void MainWindow::storeMemory(int slot)
+{
+    if (slot < 0 || slot >= m_memories.size())
+        return;
+    m_memories[slot] = m_data;
+    syncMemoryCombo();
+    for (ChartPane *p : m_panes)
+        p->setMemories(m_memories);
+}
+
+void MainWindow::clearMemory(int slot)
+{
+    if (slot < 0 || slot >= m_memories.size())
+        return;
+    m_memories[slot].clear();
+    syncMemoryCombo();
+    for (ChartPane *p : m_panes)
+        p->setMemories(m_memories);
+}
+
+void MainWindow::applyFormat()
+{
+    // Each trace carries its own format (WebVNA); the panes get the whole trace list, so there is
+    // nothing global to push here beyond the active trace's format.
+    const Format fmt = currentFormat();
+    for (ChartPane *p : m_panes)
+        if (p->kind() == ChartPane::Kind::Cartesian)
+            p->setFormat(fmt);
+    updateMarkerTable();
+}
+
+void MainWindow::applyLogX(bool on)
+{
+    {
+        QSignalBlocker b(m_logCheck);
+        m_logCheck->setChecked(on);
+    }
+    if (m_actLogX) {
+        QSignalBlocker b(m_actLogX);
+        m_actLogX->setChecked(on);
+    }
+    for (ChartPane *p : m_panes)
+        p->setLogX(on);
+}
+
+// Smith marker readout format changed on one chart: apply it to every chart (WebVNA keeps a single
+// `smithReadout` in the store) and refresh the marker table, which uses the same format.
+void MainWindow::onSmithReadoutChanged(int mode)
+{
+    m_smithReadout = SmithReadout(mode);
+    for (ChartPane *p : m_panes)
+        p->setSmithReadout(m_smithReadout);
+    updateMarkerTable();
+}
+
+void MainWindow::onSmithAdmittanceChanged(bool on)
+{
+    m_smithAdmittance = on;
+    for (ChartPane *p : m_panes)
+        p->setSmithAdmittance(on);
+}
+
+// "Auto" plus the WebVNA language list; the item data is the language code (or "auto").
+void MainWindow::populateLanguageCombo(QComboBox *combo)
+{
+    if (!combo)
+        return;
+    const QSignalBlocker b(combo);
+    combo->clear();
+    combo->addItem(trx(QStringLiteral("Auto")), QStringLiteral("auto"));
+    for (const LangDef &d : languages())
+        combo->addItem(QString::fromUtf8(d.native), QString::fromLatin1(d.code));
+}
+
+void MainWindow::syncUiCombos()
+{
+    const QString code = (m_langChoice == QLatin1String("auto")) ? QStringLiteral("auto")
+                                                                 : languageCode(language());
+    for (QComboBox *c : {m_langCombo, m_statusLang}) {
+        if (!c)
+            continue;
+        const QSignalBlocker b(c);
+        const int i = c->findData(code);
+        if (i >= 0)
+            c->setCurrentIndex(i);
+    }
+    if (m_statusTheme) {
+        const QSignalBlocker b(m_statusTheme);
+        const int i = m_statusTheme->findData(themeSettingName(theme()));
+        if (i >= 0)
+            m_statusTheme->setCurrentIndex(i);
+    }
+}
+
+// Language switch, shared by the status-bar select and the Files panel (WebVNA LangSelect).
+int MainWindow::deviceProfileKey() const
+{
+    if (m_dev && m_dev->isOpen()) {
+        if (m_dev->isSimulator())
+            return m_dev->isTwoPortDemo() ? 2 : 1;
+        // By driver, not by model name: the binary-protocol NanoVNA V2 models ("NanoVNA V2.2",
+        // "V2 Plus4", ...) are driven by the LiteVNA driver and belong to the LiteVNA profile.
+        if (m_dev->isLibreVna())
+            return 2;
+        if (m_dev->isLiteVna())
+            return 1;
+        return 0;   // nanoVNA text protocol
+    }
+    return m_lastDeviceProfile;
+}
+
+QString MainWindow::profileKey(int family) const
+{
+    static const char *names[] = {"profiles/nanovna", "profiles/litevna", "profiles/librevna"};
+    return QString::fromLatin1(names[qBound(0, family, 2)]);
+}
+
+bool MainWindow::loadProfileSettings(int family, AppSettings *settings) const
+{
+    if (!settings)
+        return false;
+    QSettings st;
+    const QByteArray json = st.value(profileKey(family) + QStringLiteral("/settings")).toByteArray();
+    if (json.isEmpty())
+        return false;
+    if (!settingsFromJson(QJsonDocument::fromJson(json).object(), settings, nullptr))
+        return false;
+    if (migrateTraceDefaults(settings, family))
+        logLine(LogLevel::Info, QStringLiteral("Trace defaults moved to the current set for profile %1").arg(family));
+    return true;
+}
+
+void MainWindow::saveProfileSettings(int family, const AppSettings &settings) const
+{
+    QSettings st;
+    const QString rootKey = family == 0 ? QStringLiteral("profiles/nanovna")
+                           : family == 1 ? QStringLiteral("profiles/litevna")
+                                         : QStringLiteral("profiles/librevna");
+    st.setValue(rootKey + QStringLiteral("/settings"),
+                QJsonDocument(settingsToJson(settings)).toJson(QJsonDocument::Compact));
+    DeviceSettingsProfiles store = DeviceSettingsProfiles::load(
+        st.value(QStringLiteral("profiles/store")).toByteArray(), settings);
+    store.store(family, settings);
+    st.setValue(QStringLiteral("profiles/store"), store.toJson());
+}
+
+void MainWindow::migrateLegacyProfiles()
+{
+    QSettings st;
+    const QString activeKey = profileKey(1) + QStringLiteral("/settings");
+    if (st.contains(activeKey))
+        return;
+    const QByteArray legacy = st.value(QStringLiteral("session/settings")).toByteArray();
+    if (legacy.isEmpty())
+        return;
+    AppSettings migrated;
+    const QJsonObject oldSettings = QJsonDocument::fromJson(legacy).object();
+    if (settingsFromJson(oldSettings, &migrated, nullptr)) {
+        if (!oldSettings.value(QStringLiteral("display")).toObject().contains(QStringLiteral("layout"))) {
+            int charts = 0;
+            for (int kind : migrated.slotKind)
+                charts += kind != 0;
+            const int twoChartLayout = st.value(QStringLiteral("session/layout2"), 0).toInt();
+            const int threeChartLayout = st.value(QStringLiteral("session/layout3"), 0).toInt();
+            migrated.displayLayout = charts <= 1 ? 0 : charts == 2 ? (twoChartLayout == 1 ? 2 : 1)
+                                     : charts == 3 ? 3 + std::clamp(threeChartLayout, 0, 3) : 7;
+        }
+        saveProfileSettings(1, migrated);
+        st.remove(QStringLiteral("session/settings"));
+        logLine(LogLevel::Info, QStringLiteral("Migrated legacy settings into the LiteVNA profile"));
+    }
+}
+
+void MainWindow::saveActiveCalibration(int family) const
+{
+    QSettings st;
+    const QString key = QStringLiteral("profiles/activeCalibration/%1").arg(qBound(0, family, 2));
+    const CalData &active = m_calDirty && m_calSnapshotValid ? m_calSnapshot : m_cal;
+    if (!m_calActive || active.freqs.size() < 2) {
+        st.remove(key);
+    } else {
+        st.setValue(key, QJsonDocument(calDataToJson(active, m_correction, m_fullCal)).toJson(QJsonDocument::Compact));
+    }
+}
+
+bool MainWindow::loadActiveCalibration(int family)
+{
+    QSettings st;
+    const QString key = QStringLiteral("profiles/activeCalibration/%1").arg(qBound(0, family, 2));
+    const QByteArray data = st.value(key).toByteArray();
+    m_fullCal.reset();
+    m_fullStandards.clear();
+    m_calDirty = false;
+    m_calSnapshotValid = false;
+    m_kit = idealKit();
+    if (data.isEmpty()) {
+        m_cal = CalData();
+        m_correction = Correction();
+        m_terms = ErrorTerms();
+        m_calActive = false;
+        return false;
+    }
+    CalData cal;
+    Correction correction;
+    QString error;
+    if (!calDataFromJson(QJsonDocument::fromJson(data).object(), &cal, &correction, &error, &m_fullCal)) {
+        logLine(LogLevel::Warn, QStringLiteral("Saved calibration ignored: ") + error);
+        m_cal = CalData();
+        m_correction = Correction();
+        m_terms = ErrorTerms();
+        m_calActive = false;
+        return false;
+    }
+    m_cal = cal;
+    m_kit = cal.kit;
+    m_correction = correction;
+    m_terms = computeErrorTerms(m_cal);
+    m_calActive = m_fullCal.has_value() || m_terms.valid;
+    syncPortExtensionWidgets();
+    return m_calActive;
+}
+
+void MainWindow::saveCurrentProfile()
+{
+    if (m_profileSwitchInProgress)
+        return;
+    const int family = m_activeDeviceProfile;
+    const AppSettings settings = captureSettings();
+    saveProfileSettings(family, settings);
+    QSettings stored;
+    stored.setValue(QStringLiteral("profile/active"), family);
+    stored.setValue(QStringLiteral("files/prefix"), settings.filePrefix);
+    stored.setValue(QStringLiteral("files/autoSaveDir"), settings.autoSaveDir);
+    saveActiveCalibration(family);
+    m_lastDeviceProfile = family;
+}
+
+bool MainWindow::saveCalibrationSlots(QString *error) const
+{
+    if (!m_calSlotReadError.isEmpty()) {
+        *error = m_calSlotReadError;
+        return false;
+    }
+    QJsonObject profiles;
+    for (int profileIndex = 0; profileIndex < 3; ++profileIndex) {
+        QJsonObject namedSlots;
+        for (auto it = m_calSlotProfiles[profileIndex].cbegin(); it != m_calSlotProfiles[profileIndex].cend(); ++it)
+            namedSlots.insert(it.key(), it.value());
+        if (!namedSlots.isEmpty())
+            profiles.insert(QString::number(profileIndex), namedSlots);
+    }
+    QJsonObject root{{QStringLiteral("version"), 2}, {QStringLiteral("profiles"), profiles}};
+    const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (directory.isEmpty() || !QDir().mkpath(directory)) {
+        *error = QStringLiteral("Could not create the calibration slot directory: %1").arg(directory);
+        return false;
+    }
+    QSaveFile file(QDir(directory).filePath(QStringLiteral("cal-slots.json")));
+    const QByteArray json = QJsonDocument(root).toJson();
+    if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit()) {
+        *error = file.errorString();
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::loadCalibrationSlots()
+{
+    const QString slotPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                             + QStringLiteral("/cal-slots.json");
+    QFile slotFile(slotPath);
+    QJsonObject slotRoot;
+    if (slotFile.exists()) {
+        if (!slotFile.open(QIODevice::ReadOnly)) {
+            m_calSlotReadError = slotFile.errorString();
+        } else {
+            QJsonParseError parseError;
+            const QJsonDocument document = QJsonDocument::fromJson(slotFile.readAll(), &parseError);
+            if (slotFile.error() != QFileDevice::NoError)
+                m_calSlotReadError = slotFile.errorString();
+            else if (parseError.error != QJsonParseError::NoError)
+                m_calSlotReadError = parseError.errorString();
+            else if (!document.isObject())
+                m_calSlotReadError = QStringLiteral("Calibration slot file must contain a JSON object.");
+            else
+                slotRoot = document.object();
+        }
+        if (!m_calSlotReadError.isEmpty()) {
+            logLine(LogLevel::Warn, QStringLiteral("Could not load calibration slots: %1").arg(m_calSlotReadError));
+            return;
+        }
+    }
+    const QJsonValue profileValue = slotRoot.value(QStringLiteral("profiles"));
+    if (!profileValue.isUndefined() && (!profileValue.isObject() || slotRoot.value(QStringLiteral("version")).toInt() != 2)) {
+        m_calSlotReadError = QStringLiteral("Unsupported calibration slot file format.");
+        logLine(LogLevel::Warn, m_calSlotReadError);
+        return;
+    }
+    if (profileValue.isUndefined() && !slotRoot.isEmpty()) {
+        QJsonObject legacy;
+        for (auto it = slotRoot.begin(); it != slotRoot.end(); ++it) {
+            const QJsonObject value = it.value().toObject();
+            if (value.contains(QStringLiteral("freqs")))
+                legacy.insert(it.key(), QJsonObject{{QStringLiteral("cal"), value}});
+        }
+        if (legacy.isEmpty() || legacy.size() != slotRoot.size()) {
+            m_calSlotReadError = QStringLiteral("Unsupported legacy calibration slot file format.");
+            logLine(LogLevel::Warn, m_calSlotReadError);
+            return;
+        }
+        const QString backup = slotPath + QStringLiteral(".legacy.json");
+        if (!QFile::exists(backup) && !QFile::copy(slotPath, backup)) {
+            m_calSlotReadError = QStringLiteral("Could not back up the legacy calibration slots.");
+            logLine(LogLevel::Warn, m_calSlotReadError);
+        }
+        slotRoot = QJsonObject{{QStringLiteral("version"), 2},
+                               {QStringLiteral("profiles"), QJsonObject{{QStringLiteral("1"), legacy}}}};
+    }
+    const QJsonObject normalizedProfiles = slotRoot.value(QStringLiteral("profiles")).toObject();
+    for (auto it = normalizedProfiles.constBegin(); it != normalizedProfiles.constEnd(); ++it) {
+        if ((it.key() != QLatin1String("0") && it.key() != QLatin1String("1") && it.key() != QLatin1String("2"))
+            || !it.value().isObject()) {
+            m_calSlotReadError = QStringLiteral("Unsupported device profile in the calibration slot file.");
+            logLine(LogLevel::Warn, m_calSlotReadError);
+            return;
+        }
+    }
+    for (int profile = 0; profile < 3; ++profile) {
+        const QJsonObject familySlots = normalizedProfiles.value(QString::number(profile)).toObject();
+        m_calSlotProfiles[profile].clear();
+        for (auto it = familySlots.begin(); it != familySlots.end(); ++it)
+            m_calSlotProfiles[profile].insert(it.key(), it.value().toObject());
+    }
+    if (m_calSlotProfiles[1].isEmpty()) {
+        const QString oldPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                                + QStringLiteral("/cal-slot.json");
+        QFile oldFile(oldPath);
+        if (oldFile.open(QIODevice::ReadOnly)) {
+            const QJsonObject value = QJsonDocument::fromJson(oldFile.readAll()).object();
+            if (value.contains(QStringLiteral("freqs"))) {
+                const QString name = value.value(QStringLiteral("name")).toString(QStringLiteral("Imported"));
+                m_calSlotProfiles[1].insert(name, QJsonObject{{QStringLiteral("cal"), value}});
+            }
+        }
+    }
+    rebuildCalSlotList();
+}
+
+// Save / recall (the reference implementation's calibration panel): the name field stores the active calibration under
+// that name, every stored slot gets a row with Recall and ×.
+void MainWindow::saveNamedCalSlot(const QString &name)
+{
+    if (name.isEmpty())
+        return;
+    if (!m_calActive || m_cal.freqs.size() < 2 || m_calDirty) {
+        QMessageBox::warning(this, trx(QStringLiteral("Save calibration slot")),
+                             QStringLiteral("Apply the calibration before saving it."));
+        return;
+    }
+    const int family = m_activeDeviceProfile;
+    const QJsonObject previous = m_calSlotProfiles[family].value(name);
+    m_calSlotProfiles[family].insert(name, calDataToJson(m_cal, m_correction, m_fullCal));
+    QString error;
+    if (!saveCalibrationSlots(&error)) {
+        if (previous.isEmpty())
+            m_calSlotProfiles[family].remove(name);
+        else
+            m_calSlotProfiles[family].insert(name, previous);
+        QMessageBox::warning(this, trx(QStringLiteral("Save calibration slot")), error);
+        return;
+    }
+    if (m_calSlotName)
+        m_calSlotName->clear();
+    rebuildCalSlotList();
+    logLine(LogLevel::Info, QStringLiteral("Saved named calibration slot '%1' for profile %2")
+                                .arg(name).arg(family));
+}
+
+void MainWindow::loadNamedCalSlot(const QString &name)
+{
+    const int family = deviceProfileKey();
+    if (!m_calSlotProfiles[family].contains(name))
+        return;
+    CalData cal;
+    Correction correction;
+    QString error;
+    QJsonObject saved = m_calSlotProfiles[family].value(name);
+    if (saved.value(QStringLiteral("cal")).isObject())
+        saved = saved.value(QStringLiteral("cal")).toObject();
+    std::optional<calibration12::TwelveTerm> full;
+    if (!calDataFromJson(saved, &cal, &correction, &error, &full)) {
+        QMessageBox::warning(this, trx(QStringLiteral("Load calibration slot")), error);
+        return;
+    }
+    if (full && m_activeDeviceProfile != 2) {
+        QMessageBox::warning(this, trx(QStringLiteral("Load calibration slot")),
+                             trx(QStringLiteral("This two-port calibration requires the LibreVNA profile.")));
+        return;
+    }
+    cancelPendingCapture();
+    m_fullCal = std::move(full);
+    m_fullStandards.clear();
+    m_calDirty = false;
+    m_calSnapshotValid = false;
+    m_cal = cal;
+    m_kit = cal.kit;
+    m_correction = correction;
+    m_terms = computeErrorTerms(m_cal);
+    m_calActive = m_fullCal.has_value() || m_terms.valid;
+    saveActiveCalibration(family);
+    writeKitToWidgets();
+    syncPortExtensionWidgets();
+    updateCalLabel();
+    updatePaneData();
+    logLine(LogLevel::Info, QStringLiteral("Loaded named calibration slot '%1' for profile %2")
+                                .arg(name).arg(family));
+}
+
+void MainWindow::deleteCalSlot(const QString &name)
+{
+    const int family = deviceProfileKey();
+    if (!m_calSlotProfiles[family].contains(name))
+        return;
+    const QJsonObject previous = m_calSlotProfiles[family].value(name);
+    m_calSlotProfiles[family].remove(name);
+    QString error;
+    if (!saveCalibrationSlots(&error)) {
+        m_calSlotProfiles[family].insert(name, previous);   // keep the list in step with the file
+        QMessageBox::warning(this, trx(QStringLiteral("Delete calibration slot")), error);
+        return;
+    }
+    rebuildCalSlotList();
+    logLine(LogLevel::Info, QStringLiteral("Deleted calibration slot '%1' for profile %2")
+                                .arg(name).arg(family));
+}
+
+void MainWindow::rebuildCalSlotList()
+{
+    if (!m_calSlotList || !m_calSlotListLayout)
+        return;
+    while (QLayoutItem *item = m_calSlotListLayout->takeAt(0)) {
+        if (QWidget *w = item->widget())
+            w->deleteLater();
+        delete item;
+    }
+    const int family = deviceProfileKey();
+    for (auto it = m_calSlotProfiles[family].cbegin(); it != m_calSlotProfiles[family].cend(); ++it) {
+        const QString name = it.key();
+        auto *row = new QWidget(m_calSlotList);
+        auto *rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(3);
+        auto *label = new QLabel(name, row);
+        auto *recall = new QPushButton(trx(QStringLiteral("Recall")), row);
+        auto *remove = new QPushButton(QStringLiteral("×"), row);
+        remove->setFixedWidth(26);
+        remove->setToolTip(trx(QStringLiteral("Delete this calibration slot")));
+        rowLayout->addWidget(label, 1);
+        rowLayout->addWidget(recall);
+        rowLayout->addWidget(remove);
+        m_calSlotListLayout->addWidget(row);
+        connect(recall, &QPushButton::clicked, this, [this, name] { loadNamedCalSlot(name); });
+        connect(remove, &QPushButton::clicked, this, [this, name] { deleteCalSlot(name); });
+    }
+}
+
+void MainWindow::loadProfile(int family)
+{
+    const QSettings stored;
+    const DeviceSettingsProfiles profiles = DeviceSettingsProfiles::load(
+        stored.value(QStringLiteral("profiles/store")).toByteArray(), defaultAppSettings());
+    AppSettings settings = profiles.profiles.value(family, defaultAppSettingsForProfile(family));
+    loadProfileSettings(family, &settings);
+    migrateTraceDefaults(&settings, family);   // the store can hold an older default set as well
+    settings.langCode = stored.value(QStringLiteral("ui/lang"), m_langChoice).toString();
+    settings.filePrefix = stored.value(QStringLiteral("files/prefix"), settings.filePrefix).toString();
+    settings.autoSaveDir = stored.value(QStringLiteral("files/autoSaveDir"), settings.autoSaveDir).toString();
+    m_profileSwitchInProgress = true;
+    m_calApply = true;
+    m_enhanced = false;
+    m_deviceCal = false;
+    applySettings(settings);
+    loadActiveCalibration(family);
+    m_activeDeviceProfile = family;
+    m_lastDeviceProfile = family;
+    m_profileSwitchInProgress = false;
+    writeKitToWidgets();
+    updateCalLabel();
+    rebuildCalSlotList();   // the slot list belongs to the device family
+    updatePaneData();
+}
+
+void MainWindow::switchDeviceProfile(int family)
+{
+    family = qBound(0, family, 2);
+    if (family == m_activeDeviceProfile)
+        return;
+    saveCurrentProfile();
+    m_data.clear();
+    m_prevSweep.clear();
+    m_dataMetadata.clear();
+    m_dataHasReverse = false;
+    loadProfile(family);
+    QSettings().setValue(QStringLiteral("profile/active"), family);
+    logLine(LogLevel::Info, QStringLiteral("Settings profile: %1").arg(family == 0 ? "nanoVNA" : family == 1 ? "LiteVNA" : "LibreVNA"));
+}
+
+void MainWindow::notifySaved(const QString &path)
+{
+    const QString message = QStringLiteral("Saved to %1").arg(QDir::toNativeSeparators(path));
+    logLine(LogLevel::Info, message);
+    if (!m_savedToast) {
+        m_savedToast = new QLabel(this);
+        m_savedToast->setObjectName(QStringLiteral("savedToast"));
+        m_savedToast->setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_savedToast->setStyleSheet(QStringLiteral("QLabel#savedToast { background: rgba(20,20,24,210); color: white; border-radius: 5px; padding: 8px 12px; }"));
+        m_savedToast->hide();
+    }
+    m_savedToast->setText(message);
+    m_savedToast->adjustSize();
+    m_savedToast->move(width() - m_savedToast->width() - 20, height() - m_savedToast->height() - 28);
+    m_savedToast->show();
+    m_savedToast->raise();
+    if (m_savedToastTimer)
+        m_savedToastTimer->start(3500);
+}
+
+void MainWindow::setUiLanguage(const QString &code)
+{
+    if (code.isEmpty() || code == m_langChoice)
+        return;
+    m_langChoice = code;
+    setLanguage(code == QLatin1String("auto") ? systemLanguage() : languageFromCode(code));
+    QSettings().setValue(QStringLiteral("ui/lang"), m_langChoice);
+    saveProfileSettings(m_activeDeviceProfile, captureSettings());
+    QSettings().setValue(profileKey(m_activeDeviceProfile) + QStringLiteral("/lang"), m_langChoice);
+    retranslateWidgets(this);
+    for (PanelHost *p : {m_markerPanel, m_measurePanel, m_logPanel})
+        if (p)
+            retranslateWidgets(p);
+    // The language select itself has a translated "Auto" entry.
+    for (QComboBox *c : {m_langCombo, m_statusLang}) {
+        if (!c)
+            continue;
+        const QSignalBlocker b(c);
+        c->setItemText(0, trx(QStringLiteral("Auto")));
+    }
+    syncUiCombos();
+    updateMarkerTable();
+    updateCalLabel();
+    updatePaneData();   // re-plot: the chart axis labels and badges are set at draw time
+    scheduleHeaderFit();   // translated labels have a different width
+    logLine(LogLevel::Info, QStringLiteral("Language: %1").arg(languageCode(language())));
+}
+
+// Light / dark theme switch (WebVNA Toolbar theme select).
+void MainWindow::setUiThemeChoice(Theme choice)
+{
+    setTheme(choice);
+    QSettings().setValue(QStringLiteral("ui/theme"), themeSettingName(choice));
+    for (ChartPane *p : m_panes)
+        p->applyTheme();
+    applyMarkerHeaderStyle();
+    syncUiCombos();
+    updateMarkerTable();
+    // Torn-out panels keep their own style sheet, so they need the new colours explicitly.
+    for (PanelHost *p : {m_markerPanel, m_measurePanel, m_logPanel})
+        if (p)
+            p->refreshTheme();
+    if (m_measurePanel)   // the readout follows the chart surface colour
+        m_measurePanel->setTextSurface(themeColors().chartBg, themeColors().chartText);
+    if (m_windowFrame)
+        m_windowFrame->update();
+    update();
+}
+
+// The marker table's section headings are painted by TraceHeader, which needs the *default* text
+// colour from the style sheet, so only the background and the separator are set here.
+void MainWindow::applyMarkerHeaderStyle()
+{
+    if (!m_markerTable)
+        return;
+    m_markerTable->horizontalHeader()->setStyleSheet(
+        QStringLiteral("QHeaderView::section { background-color: %1; border: none;"
+                       " border-bottom: 1px solid %2; padding: 3px 6px; font-weight: bold; }")
+            .arg(themeColors().panelBg.name(), themeColors().border.name()));
+}
+
+// While disconnected, re-enumerate the serial ports every couple of seconds so a VNA plugged in
+// after start-up shows up on its own (the combo is only rebuilt when the list really changed).
+// One non-modal dialog for every entry point (menu, Device panel, Files panel, auto-detect): a
+// modal copy per click would leave the window blocked while a bootloader is attached.
+void MainWindow::openFirmwareDialog()
+{
+    if (!m_fwDialog) {
+        m_fwDialog = new FirmwareDialog(this);
+        m_fwDialog->setModal(false);
+        m_fwDialog->setAttribute(Qt::WA_DeleteOnClose, false);
+        retranslateWidgets(m_fwDialog);   // built after the start-up pass: translate now
+    }
+    m_fwDialog->refreshDevices();
+    m_fwDialog->show();
+    m_fwDialog->raise();
+    m_fwDialog->activateWindow();
+}
+
+// A LiteVNA that booted into its own serial bootloader still answers on its CDC port (identify
+// reports maxPoints 0), so connecting to it is what discovers the bootloader - exactly like WebVNA's
+// connectSerial()/attach() setting `bootloader: info.maxPoints === 0` and showing its updater.
+void MainWindow::openSerialFlashDialog()
+{
+    // The upload shares the instrument link with a sweep, and a LibreVNA update fails while the
+    // device is streaming: stop sweeping before the updater opens.
+    if (m_continuous)
+        toggleContinuous(false);
+    m_sweepPending = false;
+    m_activeSweepId = 0;
+    m_sweepWatchdog->stop();
+    if (!m_serialFlash) {
+        m_serialFlash = new SerialFlashDialog(m_dev, this);
+        m_serialFlash->setAttribute(Qt::WA_DeleteOnClose, false);
+        retranslateWidgets(m_serialFlash);
+    }
+    if (m_dev) {
+        m_serialFlash->setModal(m_dev->isLibreVna());
+        m_serialFlash->setDeviceText(m_dev->info().model);
+    }
+    m_serialFlash->show();
+    m_serialFlash->raise();
+    m_serialFlash->activateWindow();
+}
+
+void MainWindow::pollPorts()
+{
+    if (m_dev && m_dev->isOpen()) {
+        if (m_portTimer)
+            m_portTimer->stop();
+        return;
+    }
+    QStringList now;
+    for (const QSerialPortInfo &p : QSerialPortInfo::availablePorts())
+        if (p.vendorIdentifier() != LIBRECAL_VID || p.productIdentifier() != LIBRECAL_PID)
+            now << p.portName();
+    for (const QString &serial : LibreVnaDevice::availableDevices())
+        now << QStringLiteral("usb:") + serial;
+    // A device that vanished mid-sweep comes back on the same port (or USB family): reconnect on
+    // its own so a brief cable glitch looks like a hiccup instead of requiring manual Connect.
+    if (m_autoReconnect && !m_lastDevicePort.isEmpty()
+        && now.contains(m_lastDevicePort, Qt::CaseInsensitive)) {
+        tryAutoReconnect();
+        if (m_dev && m_dev->isOpen())
+            return;
+    }
+    QStringList shown;
+    for (int i = 0; i < m_portCombo->count(); ++i) {
+        const QString d = m_portCombo->itemData(i).toString();
+        if (!d.isEmpty())
+            shown << d;
+    }
+    now.sort();
+    shown.sort();
+    if (now != shown)
+        refreshPorts();
+}
+
+// Re-open the device that disappeared (called from pollPorts when its port shows up again).
+void MainWindow::tryAutoReconnect()
+{
+    if (!m_dev || m_dev->isOpen() || m_lastDevicePort.isEmpty() || m_connecting)
+        return;
+    m_connecting = true;
+    m_connectingAuto = true;
+    m_openDiscard = false;
+    m_dev->requestOpen({m_lastDevicePort});
+}
+
+void MainWindow::refreshPorts()
+{
+    const QString current = m_portCombo->currentData().toString();
+    m_portCombo->clear();
+    // List recognized VNA ports and LibreVNA USB devices ahead of unclassified serial ports.
+    QVector<QSerialPortInfo> vna, other;
+    for (const QSerialPortInfo &p : QSerialPortInfo::availablePorts()) {
+        // Never offer a LibreCAL port: probing it with binary VNA bytes would leave its SCPI
+        // parser stuck (that made the electronic-calibration dialog time out afterwards).
+        if (p.vendorIdentifier() == LIBRECAL_VID && p.productIdentifier() == LIBRECAL_PID)
+            continue;
+        if ((p.vendorIdentifier() == USB_VID_STM32 && p.productIdentifier() == USB_PID_NANOVNA)
+            || (p.vendorIdentifier() == USB_VID_CYPRESS && p.productIdentifier() == USB_PID_LITEVNA)
+            || p.description().contains(QLatin1String("NanoVNA"), Qt::CaseInsensitive)
+            || p.description().contains(QLatin1String("LiteVNA"), Qt::CaseInsensitive))
+            vna << p;
+        else
+            other << p;
+    }
+    for (const QSerialPortInfo &p : vna)
+        m_portCombo->addItem(QStringLiteral("%1  (VNA)").arg(p.portName()), p.portName());
+    for (const QString &serial : LibreVnaDevice::availableDevices()) {
+        const QString label = serial.isEmpty() ? QStringLiteral("LibreVNA (USB)")
+                                               : QStringLiteral("LibreVNA (USB) · %1").arg(serial);
+        m_portCombo->addItem(label, QStringLiteral("usb:") + serial);
+    }
+    for (const QSerialPortInfo &p : other)
+        m_portCombo->addItem(p.portName(), p.portName());
+    if (m_portCombo->count() == 0) {
+        m_portCombo->addItem(QStringLiteral("(no ports)"), QString());
+        retranslateWidgets(m_portCombo);
+        return;
+    }
+    int idx = m_portCombo->findData(current);
+    if (idx < 0)
+        idx = m_portCombo->findText(current);
+    m_portCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+    // A LibreCAL plugged in after start-up should re-enable electronic calibration right away, so a
+    // manual port refresh also refreshes the device-dependent controls (not before the panels exist,
+    // which is when the constructor does its first port scan).
+    if (m_ecalBtn)
+        syncDeviceControls();
+}
+
+void MainWindow::disconnectDevice()
+{
+    ++m_connectionRevision;
+    // Never wait for the worker here: a lost device can keep it busy for several seconds of serial
+    // timeouts, and blocking the UI thread made "Disconnect" look like a freeze. requestClose()
+    // flips the visible state immediately and tears the driver down as soon as the worker is free.
+    if (m_dev)
+        m_dev->requestClose();
+    m_linkUp = false;
+    m_openDiscard = true;   // a probe that is still running must not flip the UI back to "connected"
+    m_connecting = false;
+    m_connectingAuto = false;
+    m_manualConnectRequested = false;
+    m_sweepPending = false;
+    m_activeSweepId = 0;
+    m_sweepWatchdog->stop();
+    cancelPendingCapture();
+    m_serial.clear();
+    if (m_timer)
+        m_timer->stop();    // no more continuous sweeps on a closed link
+    m_continuous = false;
+    {
+        const QSignalBlocker b(m_continuousButton);
+        m_continuousButton->setChecked(false);
+    }
+    if (m_tbContinuous) {
+        const QSignalBlocker b(m_tbContinuous);
+        m_tbContinuous->setChecked(false);
+    }
+    if (m_headerRun) {
+        const QSignalBlocker b(m_headerRun);
+        m_headerRun->setChecked(false);
+        setKeyText(m_headerRun, QStringLiteral("Run"));
+    }
+    m_connectButton->setEnabled(true);
+    m_connectButton->setChecked(false);
+    setKeyText(m_connectButton, QStringLiteral("Connect"));
+    m_deviceLabel->setText(trx(QStringLiteral("Disconnected")));
+    logLine(LogLevel::Info, QStringLiteral("Disconnected"));
+    if (m_portTimer) {
+        refreshPorts();
+        m_portTimer->start();  // resume hot-plug detection
+    }
+    updateDeviceInfo();
+}
+
+void MainWindow::toggleConnect()
+{
+    // m_linkUp, not m_dev->isOpen(): the driver clears its own "open" flag as soon as a pull is
+    // detected, but the deviceLost() slot that updates the buttons runs later. A click in that
+    // window must still mean "Disconnect", otherwise it started a connect probe and left the
+    // button in the wrong state.
+    if (m_linkUp || m_connecting) {
+        disconnectDevice();
+        return;
+    }
+    if (m_connecting)
+        return;
+    m_autoReconnect = false;  // a manual connect cancels any pending automatic re-open
+    m_openDiscard = false;
+    m_resumeContinuousAfterReconnect = false;
+
+    // Preserve an explicit USB selection even if the device disappears during refresh.
+    const QString previous = m_portCombo->currentData().toString();
+    refreshPorts();
+    const QString selected = previous.startsWith(QLatin1String("usb:"))
+        ? previous : m_portCombo->currentData().toString();
+    QStringList candidates;
+    if (selected.startsWith(QLatin1String("usb:"))) {
+        candidates.append(selected);
+    } else {
+        if (!selected.isEmpty())
+            candidates.append(selected);
+        for (int i = 0; i < m_portCombo->count(); ++i) {
+            const QString port = m_portCombo->itemData(i).toString();
+            if (!port.isEmpty() && port != selected && !port.startsWith(QLatin1String("usb:")))
+                candidates.append(port);
+        }
+    }
+    if (candidates.isEmpty()) {
+        m_connectButton->setChecked(false);
+        // The STM32 ROM bootloader has no serial port at all: if one is attached, that is what the
+        // user plugged in, so route to the USB DFU updater instead of reporting "no port".
+        if (!findDfuDevices().isEmpty()) {
+            logLine(LogLevel::Warn, trx(QStringLiteral("This is a DFU (bootloader) device - use the firmware "
+                                                       "update window to flash it.")));
+            openFirmwareDialog();
+            return;
+        }
+        m_deviceLabel->setText(trx(QStringLiteral("No serial port found - plug the VNA in and try again")));
+        logLine(LogLevel::Warn, QStringLiteral("Connect: no serial port available"));
+        return;
+    }
+
+    // Probing a port that is not a VNA costs two serial timeouts per candidate, so the whole scan
+    // runs on the worker thread; the UI just shows "Connecting…" and waits for opened().
+    m_connecting = true;
+    m_connectButton->setChecked(true);
+    setKeyText(m_connectButton, QStringLiteral("Connecting…"));
+    m_connectButton->setEnabled(false);
+    m_deviceLabel->setText(trx(QStringLiteral("Connecting…")));
+    m_dev->requestOpen(candidates);
+}
+
+// ZEENKOVNA_AUTOCONNECT=<port|auto>: open a device right after start-up (measurement runs, scripted
+// checks). "auto" takes the first LibreVNA, else the first serial port.
+void MainWindow::autoConnect()
+{
+    const QString wanted = qEnvironmentVariable("ZEENKOVNA_AUTOCONNECT").trimmed();
+    if (wanted.isEmpty() || m_linkUp || m_connecting)
+        return;
+    refreshPorts();
+    QStringList candidates;
+    for (int i = 0; i < m_portCombo->count(); ++i) {
+        const QString port = m_portCombo->itemData(i).toString();
+        if (port.isEmpty())
+            continue;
+        if (wanted.compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0
+            ? (candidates.isEmpty() || port.startsWith(QLatin1String("usb:")))
+            : port == wanted) {
+            if (wanted.compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0 && port.startsWith(QLatin1String("usb:"))) {
+                candidates.clear();
+                candidates.append(port);
+                break;
+            }
+            candidates.append(port);
+        }
+    }
+    if (candidates.isEmpty()) {
+        logLine(LogLevel::Warn, QStringLiteral("ZEENKOVNA_AUTOCONNECT: no matching port"));
+        return;
+    }
+    m_autoReconnect = false;
+    m_openDiscard = false;
+    m_connecting = true;
+    m_connectButton->setChecked(true);
+    m_dev->requestOpen(candidates);
+}
+
+// The worker finished probing the candidate ports (or gave up): reflect the result in the header.
+void MainWindow::onDeviceOpened(bool ok, const QString &port, const QString &error)
+{
+    const bool wasAutoReconnect = m_connectingAuto;
+    if (m_openDiscard) {
+        // The user disconnected while the probe ran: drop its result. If it did open a port, close
+        // it again so the device is not left claimed behind a "Connect" button.
+        m_openDiscard = false;
+        m_connecting = false;
+        m_connectingAuto = false;
+        m_connectButton->setEnabled(true);
+        m_connectButton->setChecked(false);
+        setKeyText(m_connectButton, QStringLiteral("Connect"));
+        if (ok && m_dev)
+            m_dev->requestClose();
+        updateDeviceInfo();
+        return;
+    }
+    m_connecting = false;
+    m_connectingAuto = false;
+    m_linkUp = ok;
+    m_connectButton->setEnabled(true);
+    m_connectButton->setChecked(ok);
+    if (!ok) {
+        if (wasAutoReconnect) {
+            // Keep m_autoReconnect armed: pollPorts retries when the port shows up again.
+            m_autoReconnect = !m_lastDevicePort.isEmpty();
+            logLine(LogLevel::Warn, QStringLiteral("Auto-reconnect to %1 failed: %2").arg(m_lastDevicePort, error));
+            updateDeviceInfo();
+            if (m_manualConnectRequested) {
+                m_manualConnectRequested = false;
+                toggleConnect();  // the user pressed Connect while the probe was running
+            }
+            return;
+        }
+        setKeyText(m_connectButton, QStringLiteral("Connect"));
+        m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {error}));
+        logLine(LogLevel::Error, QStringLiteral("Connect failed: ") + error);
+        updateDeviceInfo();
+        return;
+    }
+
+    ++m_connectionRevision;
+    m_autoReconnect = false;
+    m_manualConnectRequested = false;
+    switchDeviceProfile(deviceProfileKey());
+    applyDeviceProfileControls();
+    m_serial = m_dev->serial();
+    const DeviceInfo info = m_dev->info();
+    setKeyText(m_connectButton, QStringLiteral("Disconnect"));
+    if (port.isEmpty() && m_dev->isSimulator()) {
+        m_deviceLabel->setText(trx(info.model) + QStringLiteral(" · ") + trx(QStringLiteral("Synthetic DUT")));
+        logLine(LogLevel::Info, QStringLiteral("%1 connected (%2)")
+                                .arg(info.model, m_dev->isTwoPortDemo() ? trx(QStringLiteral("Filter")) : m_dutCombo->currentText()));
+    } else {
+        m_deviceLabel->setText(QStringLiteral("%1  ·  fw %2.%3")
+                                   .arg(trx(info.model))
+                                   .arg(info.fwMajor)
+                                   .arg(info.fwMinor));
+        logLine(LogLevel::Info,
+                wasAutoReconnect
+                    ? QStringLiteral("Reconnected to %1 on %2").arg(info.model, port)
+                    : QStringLiteral("Connected to %1 on %2").arg(info.model, port));
+    }
+    if (m_portCombo && m_portCombo->findData(port) >= 0)
+        m_portCombo->setCurrentIndex(m_portCombo->findData(port));
+    if (m_portTimer)
+        m_portTimer->stop();  // a link is up: stop polling for new ports
+    updateDeviceInfo();
+    if (const auto mismatch = m_dev->protocolMismatch()) {
+        // The firmware protocol is a hard contract: nothing may be driven, but the firmware
+        // updater can still reach the device (its commands predate the revision).
+        QString status;
+        if (mismatch->first < mismatch->second)
+            status = trArgs(QStringLiteral("The LibreVNA firmware speaks protocol {0}, but this build needs {1}. "
+                                           "Update the LibreVNA firmware."),
+                            {QString::number(mismatch->first), QString::number(mismatch->second)});
+        else
+            status = trArgs(QStringLiteral("The LibreVNA firmware speaks protocol {0}, but this build only "
+                                           "understands {1}. Update ZeenkoVNA."),
+                            {QString::number(mismatch->first), QString::number(mismatch->second)});
+        m_deviceLabel->setText(status);
+        logLine(LogLevel::Warn, status);
+        if (mismatch->first < mismatch->second)
+            openSerialFlashDialog();
+        return;
+    }
+    if (m_dev->isBootloader()) {
+        const QString status = trx(QStringLiteral("This device is in bootloader mode - use the firmware update window."));
+        m_deviceLabel->setText(status);
+        logLine(LogLevel::Warn, status);
+        openSerialFlashDialog();
+        return;
+    }
+    if (wasAutoReconnect) {
+        if (m_resumeContinuousAfterReconnect) {
+            m_resumeContinuousAfterReconnect = false;
+            toggleContinuous(true);
+        } else {
+            runSweep();
+        }
+        return;
+    }
+    // --sim --run arms the continuous sweep before the link is up: start it now so the demo runs
+    // by itself (the click-time guard still refuses a manual "Run" without a device).
+    if (m_pendingContinuous) {
+        m_pendingContinuous = false;
+        toggleContinuous(true);
+        return;
+    }
+    runSweep();
+}
+
+void MainWindow::armContinuous()
+{
+    m_pendingContinuous = true;
+    if (m_linkUp && m_dev && m_dev->isOpen()) {
+        m_pendingContinuous = false;
+        toggleContinuous(true);
+    }
+}
+
+void MainWindow::connectSimulator()
+{
+    connectDemo(false);
+}
+
+void MainWindow::connectDemo(bool twoPort)
+{
+    if (m_connecting)
+        return;
+    m_connecting = true;
+    m_connectingAuto = false;
+    m_openDiscard = false;
+    m_autoReconnect = false;
+    m_connectButton->setChecked(true);
+    setKeyText(m_connectButton, QStringLiteral("Connecting…"));
+    m_connectButton->setEnabled(false);
+    m_dev->requestOpenSimulator(twoPort ? int(Dut::Filter) : m_dutCombo->currentData().toInt(), twoPort);
+}
+
+// Progressive redraw while a sweep is still running (WebVNA SweepOptions.onPartial): the driver
+// publishes the points it already has, so the trace grows left to right instead of appearing all at
+// once when the sweep finishes.
+void MainWindow::setSimDut(int idx)
+{
+    if (!m_dev || idx < 0)
+        return;
+    m_dev->setSimDut(m_dutCombo->itemData(idx).toInt());
+    if (m_dev->isOpen())
+        runSweep();
+}
+
+void MainWindow::setStimulusRange(double startMHz, double stopMHz)
+{
+    // WebVNA setRange(): clamp hand entry to [MIN_HZ, maxHz], keep the order, round to whole Hz.
+    const double loMHz = stimMinHz() / 1e6;
+    const double hiMHz = std::max(loMHz + 1e-6, stimMaxHz() / 1e6);
+    startMHz = std::round(std::clamp(startMHz, loMHz, hiMHz) * 1e6) / 1e6;
+    stopMHz = std::round(std::clamp(stopMHz, loMHz, hiMHz) * 1e6) / 1e6;
+    m_updatingStim = true;
+    if (stopMHz < startMHz) std::swap(startMHz, stopMHz);
+    if (stopMHz - startMHz > 1e-6)
+        m_lastSpanMHz = stopMHz - startMHz;   // remembered to leave zero span again
+    // Start/Stop fix the centre and span, and centre/span fix Start/Stop. A box is only rewritten
+    // when its value really differs, so the field being edited (already holding the typed number)
+    // is left alone, while a clamped/rounded value is still pushed back into it.
+    auto setSpin = [this](QDoubleSpinBox *sp, double v) {
+        if (!sp || std::abs(sp->value() - v) < 5e-7)
+            return;
+        QSignalBlocker b(sp);
+        sp->setValue(v);
+    };
+    setSpin(m_startSpin, startMHz);
+    setSpin(m_stopSpin, stopMHz);
+    setSpin(m_centerSpin, (startMHz + stopMHz) / 2.0);
+    setSpin(m_spanSpin, stopMHz - startMHz);
+    m_updatingStim = false;
+    updateStimulusHints();
+    // Show the new span right away (the next sweep only refreshes the trace data).
+    if (!m_rebuilding && !m_panes.isEmpty() && !m_data.isEmpty() && !m_continuous)
+        updatePaneData();
+}
+
+// ---- Stimulus limits, all coming from the connected device (WebVNA's `info`) ----
+// Without a device the limits follow the profile that was active last, so unplugging a nanoVNA or
+// a LibreVNA does not flip the panel to the LiteVNA's range and point presets.
+double MainWindow::stimMinHz() const
+{
+    const DeviceInfo i = m_dev ? m_dev->info() : DeviceInfo();
+    if (m_dev && m_dev->isOpen() && i.minHz > 0)
+        return i.minHz;
+    return 10e3;  // MIN_HZ
+}
+
+double MainWindow::stimMaxHz() const
+{
+    const DeviceInfo i = m_dev ? m_dev->info() : DeviceInfo();
+    if (m_dev && m_dev->isOpen() && i.maxHz > 0)
+        return i.maxHz;
+    switch (m_lastDeviceProfile) {
+    case 0: return 900e6;    // nanoVNA-H
+    case 2: return 6.0e9;    // LibreVNA
+    default: return 6.3e9;   // LiteVNA
+    }
+}
+
+double MainWindow::stimSweepMaxHz() const
+{
+    const DeviceInfo i = m_dev ? m_dev->info() : DeviceInfo();
+    if (m_dev && m_dev->isOpen() && i.sweepMaxHz > 0)
+        return i.sweepMaxHz;
+    return stimMaxHz();
+}
+
+int MainWindow::stimMaxPoints() const
+{
+    const DeviceInfo i = m_dev ? m_dev->info() : DeviceInfo();
+    if (m_dev && m_dev->isOpen() && i.maxPoints > 0)
+        return i.maxPoints;
+    switch (m_lastDeviceProfile) {
+    case 0: return 401;      // nanoVNA-H / H4
+    case 2: return 4501;     // LibreVNA
+    default: return 65535;   // LiteVNA
+    }
+}
+
+// Points combo: every WebVNA preset the device supports, plus "Custom…" for anything else.
+void MainWindow::syncPointsPreset()
+{
+    if (!m_pointsPreset || !m_pointsSpin)
+        return;
+    const QSignalBlocker b(m_pointsPreset);
+    m_pointsPreset->clear();
+    for (int p : {11, 51, 101, 201, 401, 801, 1001, 1601, 2001, 4001, 10001, 20001, 65535})
+        if (p <= stimMaxPoints())
+            m_pointsPreset->addItem(QString::number(p), p);
+    m_pointsPreset->addItem(trx(QStringLiteral("Custom\u2026")), -1);
+    const int idx = m_pointsPreset->findData(m_pointsSpin->value());
+    m_pointsPreset->setCurrentIndex(idx >= 0 ? idx : m_pointsPreset->count() - 1);
+}
+
+// Start == Stop is a zero span (CW): every sample sits on one frequency. Keep the mode combo in
+// step so the panel shows which mode is active, and the CW frequency field matches the frequency.
+void MainWindow::syncZeroSpanMode(double startMHz, double stopMHz)
+{
+    if (!m_modeCombo || m_updatingStim)
+        return;
+    const bool zero = std::abs(stopMHz - startMHz) < 1e-9;
+    const int want = zero ? 2 : 0;
+    if (m_modeCombo->currentData().toInt() == want)
+        return;
+    if (zero && m_cwSpin) {
+        const QSignalBlocker b(m_cwSpin);
+        m_cwSpin->setValue(startMHz);
+    }
+    {
+        const QSignalBlocker b(m_modeCombo);
+        const int i = m_modeCombo->findData(want);
+        if (i >= 0)
+            m_modeCombo->setCurrentIndex(i);
+    }
+    updateStimulusHints();
+}
+
+void MainWindow::updateStimulusHints()
+{
+    if (!m_stimHint || !m_startSpin || !m_stopSpin || !m_pointsSpin)
+        return;
+    const double start = m_startSpin->value() * 1e6;
+    const double stop = m_stopSpin->value() * 1e6;
+    const int pts = m_pointsSpin->value();
+    const double step = pts > 1 ? (stop - start) / (pts - 1) : 0.0;
+    if (std::abs(stop - start) < 1.0) {
+        m_stimHint->setText(trx(QStringLiteral("Zero span (CW): all points are measured at the same frequency.")));
+    } else {
+        m_stimHint->setText(trArgs(QStringLiteral("Type MHz values (e.g. 435). Step {0}. Range {1} – {2}."),
+                                    {fmtHz(step), fmtHz(stimMinHz()), fmtHz(stimMaxHz())}));
+    }
+    const bool cw = m_modeCombo && m_modeCombo->currentData().toInt() == 2;
+    if (m_cwLabel)
+        m_cwLabel->setVisible(cw);
+    if (m_cwSpin)
+        m_cwSpin->setVisible(cw);
+    if (m_logHint)
+        m_logHint->setVisible(m_modeCombo && m_modeCombo->currentData().toInt() == 1);
+}
+
+// Re-apply the device limits to the widgets (on connect / disconnect / device change).
+void MainWindow::refreshStimulusLimits()
+{
+    if (!m_startSpin || !m_pointsSpin)
+        return;
+    const double loMHz = stimMinHz() / 1e6;
+    const double hiMHz = std::max(loMHz + 1e-6, stimMaxHz() / 1e6);
+    for (QDoubleSpinBox *sp : {m_startSpin, m_stopSpin, m_centerSpin, m_cwSpin}) {
+        if (!sp)
+            continue;
+        sp->setRange(loMHz, hiMHz);
+    }
+    if (m_spanSpin)
+        m_spanSpin->setRange(0.0, std::max(1e-6, hiMHz - loMHz));  // 0 = zero span (CW)
+    m_pointsSpin->setRange(2, stimMaxPoints());
+    // Bands above the device's tuning range are hidden, exactly like WebVNA's BANDS.filter().
+    const double maxHz = stimMaxHz();
+    for (const StimBand &b : m_stimBands) {
+        if (!b.button)
+            continue;
+        b.button->setVisible(!b.exact ? b.lo < maxHz : true);
+        const double limit = b.exact ? stimSweepMaxHz() : maxHz;
+        b.button->setToolTip(QStringLiteral("%1 \u2013 %2").arg(fmtHz(b.lo), fmtHz(std::min(b.hi, limit))));
+    }
+    syncPointsPreset();
+    updateStimulusHints();
+    // Keep the current stimulus inside the new limits without moving the user's favourites.
+    setStimulusRange(m_startSpin->value(), m_stopSpin->value());
+}
+
+QVector<SweepPoint> MainWindow::sweepRaw(QString *error)
+{
+    if (!m_dev || !m_dev->isOpen()) {
+        if (error)
+            *error = QStringLiteral("Not connected");
+        return {};
+    }
+    // One-shot sweeps (measure/calibration/…) use the blocking path: they need the result right
+    // away, and the device service does the transfer in its worker thread anyway.
+    return m_dev->sweep(makeSweepRequest(), error);
+}
+
+QVector<SweepPoint> MainWindow::displayData() const
+{
+    return displayData(m_data);
+}
+
+QVector<SweepPoint> MainWindow::displayData(const QVector<SweepPoint> &raw, bool applyPortExtension) const
+{
+    const Correction &correction = applyPortExtension ? m_correction : noCorrection();
+    // "Use device's own calibration" means the device already corrected the data: applying the app's
+    // calibration on top would correct twice. The port extension stays, it is a separate user
+    // setting and not part of either calibration.
+    if (m_calActive && m_calApply && !m_deviceCal) {
+        if (m_fullCal && m_activeDeviceProfile == 2) {
+            const auto calibrated = m_fullCal->apply(raw);
+            return applyPortExtension ? applyCalibration(calibrated, ErrorTerms(), correction) : calibrated;
+        }
+        return applyCalibration(raw, m_terms, correction);
+    }
+    // Port extension without a calibration: still apply the electrical delay / loss to the measured
+    // data. It used to be applied only inside the calibrated branch, so with no calibration (or with
+    // "Apply calibration" off) the extension silently did nothing and the trace looked uncalibrated.
+    const bool hasCorrection = correction.s11Delay != 0 || correction.s11DcLossDb != 0
+        || correction.s11LossDb != 0 || correction.s21Delay != 0
+        || correction.s21OffsetDb != 0 || correction.s22Delay != 0
+        || correction.s22DcLossDb != 0 || correction.s22LossDb != 0;
+    if (hasCorrection)
+        return applyCalibration(raw, ErrorTerms(), correction);
+    return raw;
+}
+
+void MainWindow::sweepOnce()
+{
+    runSweep();
+}
+
+void MainWindow::toggleContinuous(bool on)
+{
+    // A firmware upload owns the instrument link: no sweep may run while it is in progress.
+    if (on && m_dev && m_dev->isFlashing())
+        return;
+    if (on && !m_linkUp) {
+        // Nothing is connected (or the UI has not caught up with a pull yet): refuse to arm the
+        // continuous sweep, otherwise the button says "Stop" with no device behind it and the next
+        // Disconnect click finds a half-armed state.
+        if (m_deviceLabel)
+            m_deviceLabel->setText(trx(QStringLiteral("Not connected")));
+        m_continuous = false;
+        {
+            const QSignalBlocker b(m_continuousButton);
+            m_continuousButton->setChecked(false);
+        }
+        if (m_tbContinuous) {
+            const QSignalBlocker b(m_tbContinuous);
+            m_tbContinuous->setChecked(false);
+        }
+        if (m_headerRun) {
+            const QSignalBlocker b(m_headerRun);
+            m_headerRun->setChecked(false);
+            setKeyText(m_headerRun, QStringLiteral("Run"));
+        }
+        if (m_timer)
+            m_timer->stop();
+        return;
+    }
+    m_continuous = on;
+    applyFastPaint();
+    {
+        QSignalBlocker b(m_continuousButton);
+        m_continuousButton->setChecked(on);
+    }
+    if (m_tbContinuous) {
+        QSignalBlocker b(m_tbContinuous);
+        m_tbContinuous->setChecked(on);
+    }
+    if (m_headerRun) {
+        const QSignalBlocker b(m_headerRun);
+        m_headerRun->setChecked(on);
+        setKeyText(m_headerRun, on ? QStringLiteral("Stop") : QStringLiteral("Run"));
+    }
+    if (!on) {
+        m_timer->stop();
+        m_sweepWatchdog->stop();
+        cancelPendingCapture();
+        // Stopping the continuous sweep gives the device back to its own firmware (WebVNA stop()).
+        if (m_dev && m_dev->isOpen())
+            m_dev->releaseDevice();
+    }
+    if (on)
+        m_timer->start(0);
+}
+
+void MainWindow::runSweep()
+{
+    if (m_rebuilding) {
+        if (m_continuous)
+            m_timer->start(50);
+        return;
+    }
+    if (!m_linkUp || !m_dev || !m_dev->isOpen() || m_dev->isBootloader() || m_dev->isFlashing()) {
+        if (m_continuous)
+            toggleContinuous(false);
+        // A firmware upload keeps the link up: do not claim it is gone.
+        if (m_deviceLabel && (!m_dev || !m_dev->isOpen() || m_dev->isBootloader()))
+            m_deviceLabel->setText(trx(QStringLiteral("Not connected")));
+        return;
+    }
+    if (m_sweepPending)
+        return;
+    startSweep();
+}
+
+// Queue one sweep on the worker. The caller has already checked that a sweep may start.
+void MainWindow::startSweep()
+{
+    const quint64 id = m_dev->reserveSweepId();
+    m_activeSweepId = id;
+    m_sweepPending = true;
+    const SweepRequest request = makeSweepRequest();
+    m_dev->requestSweep(request, id);
+    if (m_continuous) {
+        const double previousMs = std::max(0.0, m_dev->stats().lastSweepMs);
+        const double estimateMs = request.points * 50.0 * request.avg;
+        m_sweepWatchdog->start(int(std::clamp(10000.0 + 4.0 * std::max(previousMs, estimateMs), 10000.0, 3600000.0)));
+    }
+}
+
+// Build the request from the Stimulus widgets (mode/points/averaging/CW).
+SweepRequest MainWindow::makeSweepRequest() const
+{
+    SweepRequest r;
+    r.mode = m_modeCombo ? m_modeCombo->currentData().toInt() : 0;
+    r.startHz = m_startSpin->value() * 1e6;
+    r.stopHz = m_stopSpin->value() * 1e6;
+    r.points = m_pointsSpin->value();
+    r.avg = m_averageCombo ? std::max(1, m_averageCombo->currentData().toInt()) : 1;
+    r.cwHz = m_cwSpin ? m_cwSpin->value() * 1e6 : 0.0;
+    r.continuous = m_continuous;   // only the continuous loop may reuse a free-running sweep
+    if (r.mode == 2) {  // CW: zero span, still `points` samples at one frequency
+        r.startHz = r.stopHz = r.cwHz;
+    }
+    return r;
+}
+
+// The sweep finished in the worker thread: publish the data and re-arm the timer.
+void MainWindow::onSweepFinished(const QVector<SweepPoint> &points, const QString &error)
+{
+    if (timingEnabled())
+        std::fprintf(stderr, "TIMING finished: %d pts error=%s at=%lld\n", int(points.size()),
+                     error.toUtf8().constData(),
+                     static_cast<long long>(QDateTime::currentMSecsSinceEpoch()));
+    m_sweepPending = false;
+    if (!m_linkUp) {
+        // The sweep that was in flight when the link went away: publish neither stale trace nor
+        // a queued calibration standard, and do not overwrite the disconnect status.
+        cancelPendingCapture();
+        return;
+    }
+    // Keep the instrument busy while this frame is repainted. A maximized window with many points
+    // can spend a long time in the chart rebuild, and queueing the next pass only afterwards showed
+    // up as a pause between two sweeps. Only for a device that actually takes time to sweep: an
+    // instant one (the simulator) would otherwise spin the loop as fast as the UI can repaint.
+    const bool deviceTakesTime = m_dev && m_dev->stats().lastSweepMs >= 20.0;
+    const bool chained = m_continuous && error.isEmpty() && !points.isEmpty() && !m_pendingCapture
+                         && !m_rebuilding && deviceTakesTime && m_dev->isOpen()
+                         && !m_dev->isFlashing();
+    if (chained)
+        startSweep();
+    if (m_pendingCapture) {
+        const SweepRequest &request = m_pendingCapture->request;
+        double endToleranceHz = 1.0;
+        if (m_dev->isLiteVna() && request.startHz != request.stopHz) {
+            // The device rounds the start and the step to whole Hz. In a log sweep,
+            // rounding in the final linear segment determines the end-point error.
+            const int segments = request.mode == 1 && request.startHz > 0
+                ? std::clamp(request.points / 10, 1, 32) : 1;
+            endToleranceHz += 0.5 * ((request.points - 1) / segments);
+        }
+        if (m_pendingCaptureId != m_captureSweepId) {
+            cancelPendingCapture(trx(QStringLiteral("Capture sweep identity did not match.")));
+        } else if (!error.isEmpty()) {
+            cancelPendingCapture(trArgs(QStringLiteral("Standard capture failed: {0}"), {error}));
+        } else if (points.size() != request.points || points.isEmpty()
+                   || std::abs(points.first().freqHz - request.startHz) > 1.0
+                   || std::abs(points.last().freqHz - request.stopHz) > endToleranceHz) {
+            cancelPendingCapture(trx(QStringLiteral("Capture sweep returned an incomplete trace.")));
+        } else if (!(m_dev && m_dev->isTwoPortDemo()) && !m_captureBaseline.isEmpty()
+                   && !sweepsDiffer(m_captureBaseline, points, 1e-12)) {
+            cancelPendingCapture(trx(QStringLiteral("Capture sweep did not change after the standard was selected.")));
+        } else {
+            applyPendingCapture(points);
+        }
+    }
+    if (!error.isEmpty()) {
+        // When the link died the device-lost handler owns the status line; don't overwrite it with
+        // a generic "Error: timeout".
+        if (m_deviceLabel && m_dev && m_dev->isOpen())
+            m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {error}));
+        m_lastChartUpdateMs = 0;
+        updatePaneData();
+    } else {
+        m_data = points;
+        ++m_dataSerial;
+        m_dataHasReverse = m_dev && m_dev->supportsReverseParameters();
+        m_dataMetadata.clear();
+        if (m_dev && m_dev->isOpen()) {
+            const DeviceInfo info = m_dev->info();
+            m_dataMetadata << QStringLiteral("Hardware: %1").arg(info.model)
+                           << QStringLiteral("Firmware: %1.%2  Protocol: %3").arg(info.fwMajor).arg(info.fwMinor).arg(info.protocol);
+        }
+        updatePaneData();
+        m_prevSweep = m_data;  // background for the next sweep's progressive redraw
+    }
+    if (!m_continuous && m_dev && m_dev->isOpen())
+        updateDeviceInfo();
+    // In continuous mode just keep the header counters fresh (updateDeviceInfo() would rebuild the
+    // device controls on every frame).
+    if (m_continuous && m_dev && m_headerInfo)
+        m_headerInfo->setText(QStringLiteral("%1 %2 · %3 %4")
+                                         .arg(m_data.size()).arg(trx(QStringLiteral("pts")))
+                                         .arg(m_dev->stats().records).arg(trx(QStringLiteral("records"))));
+    if (error.isEmpty() && !points.isEmpty())
+        autoSaveSweep();
+    if (m_continuous) {
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (nowMs - m_lastStatLogMs >= 2000) {
+            m_lastStatLogMs = nowMs;
+            logLine(LogLevel::Info, QStringLiteral("Continuous: %1 points, sweep %2 ms")
+                                        .arg(m_data.size())
+                                        .arg(int(m_dev->stats().lastSweepMs)));
+        }
+        // The next pass was already queued above, so only the paths that could not chain (an error,
+        // a capture, a chart rebuild) fall back to the timer. Errors keep a small gap so a failing
+        // device cannot spin the event loop; the simulator keeps a frame floor because it returns
+        // instantly.
+        if (!chained) {
+            const bool instant = m_dev && m_dev->isSimulator();
+            m_timer->start(error.isEmpty() && !points.isEmpty() ? (instant ? 30 : 0) : 50);
+        }
+    } else if (error.isEmpty() && m_dev && m_dev->isOpen()) {
+        // A one-shot sweep is done: hand the device back so its own screen sweeps again (WebVNA's
+        // stop() -> exitUsbMode()). The next sweep re-enters USB mode automatically.
+        m_dev->releaseDevice();
+    }
+}
+
+// The worker thread noticed that the device stopped answering: fall back to "disconnected" so the
+// UI does not keep showing stale data behind a live-looking header.
+void MainWindow::onDeviceLost(const QString &reason, const QString &port, bool simulated)
+{
+    // Test hook for the interval between the driver noticing a loss and the UI processing it.
+    const int deferMs = qEnvironmentVariableIntValue("ZEENKOVNA_UI_LOST_DELAY_MS");
+    if (deferMs > 0) {
+        const quint64 connection = m_connectionRevision;
+        QTimer::singleShot(deferMs, this, [this, connection, reason, port, simulated] {
+            if (connection == m_connectionRevision)
+                handleDeviceLost(reason, port, simulated);
+        });
+    } else {
+        handleDeviceLost(reason, port, simulated);
+    }
+}
+
+void MainWindow::handleDeviceLost(const QString &reason, const QString &port, bool simulated)
+{
+    if (!m_linkUp || !m_dev || m_dev->isOpen())
+        return;
+    waitForDeviceReconnect(simulated ? QString() : port, m_continuous);
+    if (m_deviceLabel)
+        m_deviceLabel->setText(trArgs(QStringLiteral("Device disconnected ({0})"), {reason}));
+    logLine(LogLevel::Warn, QStringLiteral("Device disconnected unexpectedly: ") + reason);
+    if (m_autoReconnect)
+        logLine(LogLevel::Info, QStringLiteral("Waiting for %1 to come back…").arg(m_lastDevicePort));
+}
+
+void MainWindow::waitForDeviceReconnect(const QString &port, bool resumeContinuous)
+{
+    ++m_connectionRevision;
+    m_sweepPending = false;
+    m_activeSweepId = 0;
+    m_sweepWatchdog->stop();
+    cancelPendingCapture();
+    m_connecting = false;
+    m_connectingAuto = false;
+    m_manualConnectRequested = false;
+    m_linkUp = false;
+    m_openDiscard = true;   // a probe still running must not resurrect the link
+    m_lastDevicePort = port;
+    m_autoReconnect = !m_lastDevicePort.isEmpty();
+    m_resumeContinuousAfterReconnect = resumeContinuous;
+    if (m_continuous) {
+        m_continuous = false;
+        m_timer->stop();
+        if (m_continuousButton)
+            m_continuousButton->setChecked(false);
+        if (m_tbContinuous)
+            m_tbContinuous->setChecked(false);
+        if (m_headerRun) {
+            const QSignalBlocker b(m_headerRun);
+            m_headerRun->setChecked(false);
+            setKeyText(m_headerRun, QStringLiteral("Run"));
+        }
+    }
+    // Drop the link state first so the header, the Connect button and the sweep controls flip to
+    // "disconnected" on this repaint instead of after the worker has finished tearing down.
+    if (m_dev)
+        m_dev->requestClose();
+    m_serial.clear();
+    m_connectButton->setEnabled(true);
+    m_connectButton->setChecked(false);
+    setKeyText(m_connectButton, QStringLiteral("Connect"));
+    if (m_portTimer) {
+        refreshPorts();
+        m_portTimer->start();
+    }
+    updateDeviceInfo();
+    updatePaneData();
+}
+
+// Mid-sweep data from the worker thread: merge it onto the previous sweep and repaint.
+void MainWindow::publishPartial(const QVector<SweepPoint> &pts)
+{
+    if (!m_linkUp)
+        return;  // late chunk from a sweep that outlived the link
+
+    if (pts.isEmpty() || m_rebuilding || m_panes.isEmpty())
+        return;
+    // One repaint gate for both paths: a finished sweep and a mid-sweep partial used to have
+    // separate throttles, so they could repaint ~18 times a second together.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_lastChartUpdateMs < 200)
+        return;
+    // A mid-sweep repaint only exists to keep a slow sweep looking alive. When a pass takes well
+    // under a second the finished frame follows soon after, so painting both doubled the work for
+    // no visible gain (that was the CPU load at fast IF bandwidths).
+    if (m_continuous && m_dev && m_dev->isOpen() && m_dev->stats().lastSweepMs > 0.0
+        && m_dev->stats().lastSweepMs < 800.0)
+        return;
+    m_lastChartUpdateMs = now;
+    // Points that have not arrived yet keep the previous sweep's value, so the curve stays whole
+    // while it is being refreshed.
+    QVector<SweepPoint> preview = pts;
+    const int points = m_pointsSpin ? m_pointsSpin->value() : 0;
+    const double startHz = m_startSpin ? m_startSpin->value() * 1e6 : 0.0;
+    const double stopHz = m_stopSpin ? m_stopSpin->value() * 1e6 : 0.0;
+    const bool sameGrid = points > 1 && m_prevSweep.size() == points
+                          && std::abs(m_prevSweep.first().freqHz - startHz) < 1.0
+                          && std::abs(m_prevSweep.last().freqHz - stopHz) < 1.0;
+    if (sameGrid) {
+        preview = m_prevSweep;
+        for (const SweepPoint &point : pts) {
+            const int index = nearestIndex(m_prevSweep, point.freqHz);
+            if (std::abs(m_prevSweep[index].freqHz - point.freqHz) > 1.0) {
+                preview = pts;
+                break;
+            }
+            preview[index] = point;
+        }
+    }
+    // ZEENKOVNA_LOG_PARTIAL=1 traces every mid-sweep paint (points shown / head values).
+    if (qEnvironmentVariableIsSet("ZEENKOVNA_LOG_PARTIAL")) {
+        const SweepPoint &h = preview.first();
+        logLine(LogLevel::Info,
+                QStringLiteral("paint: %1 pts, new %2, head S11 %3 dB S21 %4 dB")
+                    .arg(preview.size())
+                    .arg(pts.size())
+                    .arg(20.0 * std::log10(std::abs(h.s11) + 1e-12), 0, 'f', 1)
+                    .arg(20.0 * std::log10(std::abs(h.s21) + 1e-12), 0, 'f', 1));
+    }
+    // ZEENKOVNA_LOG_TIMING=1 reports how long a mid-sweep repaint takes (diagnosing UI lag).
+    const bool logTiming = timingEnabled();
+    QElapsedTimer paintTimer;
+    if (logTiming)
+        paintTimer.start();
+    const double lo = m_startSpin ? m_startSpin->value() : 0.0;
+    const double hi = m_stopSpin ? m_stopSpin->value() : 0.0;
+    // Calibrated data, exactly like the finished sweep below: publishing the raw m_data here made
+    // the curve alternate between calibrated (finished frame) and raw (partial frames).
+    const QVector<SweepPoint> shown = displayData(preview);
+    for (ChartPane *p : m_panes) {
+        if (!p->isVisible())
+            continue;
+        p->setXSpan(lo, hi);
+        p->setData(shown);
+    }
+    if (logTiming)
+        std::fprintf(stderr, "TIMING partial: %d pts repaint %lld ms\n", int(preview.size()),
+                     static_cast<long long>(paintTimer.elapsed()));
+}
+
+
+void MainWindow::measureOpen()   { measureStandard(0); }
+void MainWindow::measureShort()  { measureStandard(1); }
+void MainWindow::measureLoad()   { measureStandard(2); }
+void MainWindow::measureThru()   { measureStandard(3); }
+void MainWindow::measureIsolation() { measureStandard(4); }
+
+void MainWindow::measureStandard(int which)
+{
+    if (!m_dev || !m_dev->isOpen() || m_dev->isBootloader() || m_dev->isFlashing() || which < 0
+        || which > ((m_dev->isLibreVna() || m_dev->isTwoPortDemo()) ? 7 : 4))
+        return;
+    // A sweep that is already running is superseded, not refused. Continuous mode chains the next
+    // pass immediately, so a sweep is almost always in flight and refusing made every calibration
+    // button look dead. Reserving a new id makes the worker drop the running sweep without
+    // reporting it, and the capture starts from a fresh stimulus.
+    if (m_pendingCapture)
+        cancelPendingCapture();
+    if (m_sweepWatchdog)
+        m_sweepWatchdog->stop();
+    // The pressed standard loses its mark right away: what is on the port now is a new measurement,
+    // and the old value must not look valid while the new one is being taken.
+    clearStandardState(which);
+    if (m_dev->isTwoPortDemo()) {
+        static const Dut standards[] = {Dut::Open, Dut::Short, Dut::Load, Dut::Thru, Dut::Isolation,
+                                        Dut::Open2, Dut::Short2, Dut::Load2};
+        m_dev->setSimDut(int(standards[which]));
+    }
+    m_captureSweepId = m_dev->reserveSweepId();
+    m_activeSweepId = m_captureSweepId;
+    m_captureBaseline = m_data;  // Only a trace from before the button press is valid as a comparison baseline.
+    SweepRequest request = makeSweepRequest();
+    // A standard was just connected: the capture must start from a fresh stimulus, never from a
+    // sample carried over from the pass that was running before the click.
+    request.continuous = false;
+    // The solver needs the device's uncalibrated data, whatever the display is set to.
+    request.rawData = true;
+    m_pendingCapture = PendingCapture{which, request};
+    m_sweepPending = true;
+    updateCalButtonsEnabled();   // nothing else may be pressed while the standard is measured
+    logLine(LogLevel::Info, QStringLiteral("Queued standard capture sweep %1").arg(m_captureSweepId));
+    m_dev->requestSweep(request, m_captureSweepId);
+}
+
+// Drop what is stored for one standard, so its button loses the ✓ until the new measurement lands.
+void MainWindow::clearStandardState(int which)
+{
+    const bool twoPort = m_dev && (m_dev->isLibreVna() || m_dev->isTwoPortDemo());
+    if (twoPort) {
+        if (m_fullStandards.remove(which) > 0) {
+            m_calDirty = true;
+            updateCalLabel();
+        }
+        return;
+    }
+    if (!m_calDirty) {
+        m_calSnapshot = m_cal;   // "Discard" can still bring the previous calibration back
+        m_calSnapshotValid = true;
+    }
+    switch (which) {
+    case 0: m_cal.open.clear(); break;
+    case 1: m_cal.shrt.clear(); break;
+    case 2: m_cal.load.clear(); break;
+    case 3: m_cal.thru.clear(); m_cal.thru11.clear(); break;
+    case 4: m_cal.isolation.clear(); break;
+    default: break;
+    }
+    m_calDirty = true;
+    updateCalLabel();
+}
+
+// While a standard is being measured every other calibration control is disabled: a second click
+// would supersede the capture that is already running.
+void MainWindow::updateCalButtonsEnabled()
+{
+    const bool busy = m_pendingCapture.has_value();
+    const QVector<QPushButton *> buttons{m_calOpenBtn, m_calShortBtn, m_calLoadBtn, m_calIsoBtn,
+                                         m_calThruBtn};
+    for (QPushButton *b : buttons) {
+        if (b)
+            b->setEnabled(!busy);
+    }
+    for (QPushButton *b : m_port2CalButtons)
+        b->setEnabled(!busy);
+    for (QPushButton *b : {m_calDoneBtn, m_calDiscardBtn, m_calClearBtn, m_ecalBtn}) {
+        if (b)
+            b->setEnabled(!busy);
+    }
+}
+
+void MainWindow::cancelPendingCapture(const QString &reason)
+{
+    if (!m_pendingCapture)
+        return;
+    m_pendingCapture.reset();
+    m_captureBaseline.clear();
+    updateCalButtonsEnabled();
+    if (!reason.isEmpty()) {
+        if (m_deviceLabel)
+            m_deviceLabel->setText(reason);
+        logLine(LogLevel::Warn, reason);
+    }
+}
+
+void MainWindow::applyPendingCapture(const QVector<SweepPoint> &points)
+{
+    if (!m_pendingCapture)
+        return;
+    const int which = m_pendingCapture->standard;
+    m_pendingCapture.reset();
+    m_captureBaseline.clear();
+    if (m_dev && (m_dev->isLibreVna() || m_dev->isTwoPortDemo())) {
+        m_fullStandards.insert(which, points);
+        m_calDirty = true;
+        updateCalLabel();
+        updateCalButtonsEnabled();
+        return;
+    }
+    if (!m_calDirty) {
+        m_calSnapshot = m_cal;
+        m_calSnapshotValid = true;
+    }
+    bool reset = m_cal.freqs.size() != points.size();
+    if (!reset) {
+        for (int i = 0; i < points.size(); ++i)
+            if (!std::isfinite(points[i].freqHz) || std::abs(m_cal.freqs[i] - points[i].freqHz) > 1.0) {
+                reset = true;
+                break;
+            }
+    }
+    if (reset) {
+        m_cal = CalData();
+        m_cal.freqs.reserve(points.size());
+        for (const SweepPoint &point : points)
+            m_cal.freqs << point.freqHz;
+    }
+    QVector<Complex> s11, s21;
+    s11.reserve(points.size());
+    s21.reserve(points.size());
+    for (const SweepPoint &point : points) {
+        s11 << point.s11;
+        s21 << point.s21;
+    }
+    switch (which) {
+    case 0: m_cal.open = s11; break;
+    case 1: m_cal.shrt = s11; break;
+    case 2: m_cal.load = s11; break;
+    case 3: m_cal.thru = s21; m_cal.thru11 = s11; break;
+    case 4: m_cal.isolation = s21; break;
+    }
+    m_cal.stdOpen.clear();
+    m_cal.stdShort.clear();
+    m_cal.stdLoad.clear();
+    m_cal.stdThru.clear();
+    m_calDirty = true;
+    static const char *names[] = {"OPEN", "SHORT", "LOAD", "THRU", "ISOLATION"};
+    logLine(LogLevel::Info, QStringLiteral("Staged %1 (%2 points) — press Done (apply)")
+                                .arg(QString::fromLatin1(names[which])).arg(points.size()));
+    updateCalLabel();
+    updateCalButtonsEnabled();
+}
+
+void MainWindow::applyCalStaged()
+{
+    if (m_pendingCapture) {
+        m_deviceLabel->setText(trx(QStringLiteral("Wait for the current sweep before capturing a standard.")));
+        return;
+    }
+    if (m_dev && (m_dev->isLibreVna() || m_dev->isTwoPortDemo())) {
+        if (m_fullStandards.isEmpty())
+            return;
+        calibration12::TwelveTermInput input;
+        input.openP1 = m_fullStandards.value(0);
+        input.shortP1 = m_fullStandards.value(1);
+        input.loadP1 = m_fullStandards.value(2);
+        input.thru = m_fullStandards.value(3);
+        if (m_fullStandards.contains(4))
+            input.isolation = m_fullStandards.value(4);
+        input.openP2 = m_fullStandards.value(5);
+        input.shortP2 = m_fullStandards.value(6);
+        input.loadP2 = m_fullStandards.value(7);
+
+        CalData cal;
+        cal.name = QStringLiteral("Two-port SOLT");
+        cal.kit = m_kit;
+        for (const SweepPoint &point : input.openP1) {
+            const double hz = point.freqHz;
+            cal.freqs.append(hz);
+            input.gammas.open.append(kitGamma(m_kit, Std::Open, hz));
+            input.gammas.shrt.append(kitGamma(m_kit, Std::Short, hz));
+            input.gammas.load.append(kitGamma(m_kit, Std::Load, hz));
+        }
+        input.thruTrue.emplace();
+        for (const SweepPoint &point : input.thru) {
+            constexpr double pi = 3.14159265358979323846;
+            const double delay = m_kit.thru.delayPs * 1e-12;
+            const double loss = m_kit.thru.loss * 1e9 * delay / (2.0 * Z0) * std::sqrt(point.freqHz / 1e9);
+            const Complex transmission = std::polar(std::exp(-loss), -(2.0 * pi * point.freqHz * delay + loss));
+            input.thruTrue->append(SweepPoint{point.freqHz, {}, transmission, transmission, {}});
+        }
+        calibration12::SolveError error;
+        const auto solved = calibration12::TwelveTerm::solve(input, &error);
+        if (!solved) {
+            const calibration12::SolveErrorText reason = calibration12::describe(error);
+            const QString message = trArgs(reason.text, reason.args);
+            m_deviceLabel->setText(message);
+            logLine(LogLevel::Warn, message);
+            return;
+        }
+        for (qsizetype i = 0; i < cal.freqs.size(); ++i) {
+            cal.open.append(input.openP1[i].s11);
+            cal.shrt.append(input.shortP1[i].s11);
+            cal.load.append(input.loadP1[i].s11);
+            cal.thru.append(input.thru[i].s21);
+            cal.thru11.append(input.thru[i].s11);
+        }
+        m_cal = std::move(cal);
+        m_fullCal = solved;
+        if (m_dev->isTwoPortDemo())
+            m_dev->setSimDut(int(Dut::Filter));
+        m_fullStandards.clear();
+        m_calDirty = false;
+        updateCal();
+        saveActiveCalibration(deviceProfileKey());
+        return;
+    }
+    if (!m_calDirty)
+        return;
+    CalData candidate = m_cal;
+    candidate.kit = m_kit;
+    candidate.enhancedResponse = m_enhanced;
+    ErrorTerms terms = computeErrorTerms(candidate);
+    if (!terms.valid) {
+        const QString message = trx(QStringLiteral("Calibration incomplete. Check the measured standards."));
+        m_deviceLabel->setText(message);
+        logLine(LogLevel::Warn, message);
+        return;
+    }
+    m_fullCal.reset();
+    m_cal = std::move(candidate);
+    m_terms = std::move(terms);
+    m_calActive = true;
+    m_calDirty = false;
+    m_calSnapshotValid = false;
+    saveActiveCalibration(m_activeDeviceProfile);
+    updatePaneData();
+    logLine(LogLevel::Info, QStringLiteral("Calibration applied (%1 points)").arg(m_cal.freqs.size()));
+}
+
+// "Discard": restore the calibration that was active before the staged measurements.
+void MainWindow::discardCalStaged()
+{
+    cancelPendingCapture();
+    m_fullStandards.clear();
+    if (m_calSnapshotValid) {
+        m_cal = m_calSnapshot;
+        m_calSnapshotValid = false;
+    }
+    m_calDirty = false;
+    logLine(LogLevel::Info, QStringLiteral("Discarded the staged standards"));
+    updateCalLabel();
+    updatePaneData();
+}
+
+void MainWindow::clearCal()
+{
+    cancelPendingCapture();
+    m_fullStandards.clear();
+    m_fullCal.reset();
+    m_cal = CalData();
+    m_terms = ErrorTerms();
+    m_calActive = false;
+    m_calDirty = false;
+    m_calSnapshotValid = false;
+    saveActiveCalibration(deviceProfileKey());
+    logLine(LogLevel::Info, QStringLiteral("Calibration reset"));
+    updateCalLabel();
+    updatePaneData();
+}
+
+void MainWindow::updateCal()
+{
+    if (!(m_calDirty && m_calSnapshotValid)) {
+        if (!m_fullCal) {
+            m_cal.kit = m_kit;
+            m_cal.enhancedResponse = m_enhanced;
+        }
+        m_terms = computeErrorTerms(m_cal);
+        m_calActive = m_fullCal.has_value() || m_terms.valid;
+    }
+    updateCalLabel();
+    updatePaneData();
+}
+
+// With the device's own calibration switched on the app's calibration is not applied, so the
+// "Apply calibration" box is disabled to say so instead of silently doing nothing.
+void MainWindow::syncCalApplyAvailability()
+{
+    if (!m_calApplyCheck)
+        return;
+    m_calApplyCheck->setEnabled(!m_deviceCal);
+    m_calApplyCheck->setToolTip(m_deviceCal
+        ? trx(QStringLiteral("The device's own calibration is in use, so the app's calibration is not applied."))
+        : trx(QStringLiteral("Show calibrated traces; turn off to see the raw measurement")));
+}
+
+void MainWindow::updateCalLabel()
+{
+    // The check mark is re-applied on every call (the badge is refreshed after each sweep), so
+    // the old one has to go together with the space before it - otherwise one more space was
+    // added every pass and the buttons grew wider and wider.
+    auto mark = [](QPushButton *b, bool done) {
+        QString text = b->text();
+        text.remove(QChar(0x2713));
+        text = text.trimmed();
+        if (done)
+            text += QStringLiteral(" ✓");
+        if (b->text() != text)
+            b->setText(text);
+    };
+    const bool o = !m_cal.open.isEmpty(), s = !m_cal.shrt.isEmpty(), l = !m_cal.load.isEmpty(),
+               t = !m_cal.thru.isEmpty(), iz = !m_cal.isolation.isEmpty();
+    const bool stagedFull = !m_fullStandards.isEmpty();
+    mark(m_calOpenBtn, stagedFull ? m_fullStandards.contains(0) : o);
+    mark(m_calShortBtn, stagedFull ? m_fullStandards.contains(1) : s);
+    mark(m_calLoadBtn, stagedFull ? m_fullStandards.contains(2) : l);
+    mark(m_calThruBtn, stagedFull ? m_fullStandards.contains(3) : t);
+    mark(m_calIsoBtn, stagedFull ? m_fullStandards.contains(4) : iz);
+    for (int i = 0; i < m_port2CalButtons.size(); ++i)
+        mark(m_port2CalButtons[i], stagedFull ? m_fullStandards.contains(5 + i) : m_fullCal.has_value());
+
+    QString text;
+    const QString staged = m_calDirty ? trx(QStringLiteral(" · staged")) : QString();
+    if (m_calActive) {
+        const QString active = m_fullCal ? trx(QStringLiteral("CAL: 12-term SOLT ✓"))
+                                        : t ? trx(QStringLiteral("CAL: SOLT ✓")) : trx(QStringLiteral("CAL: SOL ✓"));
+        text = active + staged;
+    } else if (o || s || l || t || iz) {
+        QStringList p;
+        if (o) p << QStringLiteral("O");
+        if (s) p << QStringLiteral("S");
+        if (l) p << QStringLiteral("L");
+        if (t) p << QStringLiteral("T");
+        if (iz) p << QStringLiteral("I");
+        text = trArgs(QStringLiteral("CAL: {0} (incomplete)"), {p.join(QLatin1Char('+'))}) + staged;
+    } else {
+        text = trx(QStringLiteral("CAL: none"));
+    }
+    m_calLabel->setText(text);
+    if (m_headerCal) {
+        // The badge says what the calibration means for the data on screen, not just on/off:
+        // green = point-for-point, yellow = interpolated / device cal / not applied yet,
+        // red = raw, switched off, or extrapolated outside the calibrated range.
+        QString badge, tip;
+        QColor colour;
+        if (m_deviceCal) {
+            badge = trx(QStringLiteral("Device cal"));
+            tip = trx(QStringLiteral("The device does its own calibration; it cannot report whether "
+                                     "its error terms interpolate."));
+            colour = themeColors().warn;
+        } else if (m_calActive && !m_calApply) {
+            badge = trx(QStringLiteral("Cal off"));
+            tip = trx(QStringLiteral("Calibration data exists but is switched off."));
+            colour = themeColors().fail;
+        } else if (m_calActive && !m_terms.freqs.isEmpty()) {
+            if (calOutOfRange(m_data, m_terms)) {
+                badge = trx(QStringLiteral("Out of cal range"));
+                tip = trx(QStringLiteral("Part of the sweep lies outside the calibrated range; the "
+                                         "error terms are extrapolated there."));
+                colour = themeColors().fail;
+            } else if (calInterpolates(m_data, m_terms)) {
+                badge = trx(QStringLiteral("Interpolated"));
+                tip = trx(QStringLiteral("The sweep points differ from the calibration grid, so the "
+                                         "error terms are interpolated."));
+                colour = themeColors().warn;
+            } else {
+                badge = trx(QStringLiteral("Calibrated"));
+                tip = trx(QStringLiteral("Calibration applied point for point."));
+                colour = themeColors().pass;
+            }
+        } else if (o || s || l || t || iz) {
+            badge = trx(QStringLiteral("Cal incomplete"));
+            tip = trx(QStringLiteral("Standards are measured but not applied yet."));
+            colour = themeColors().warn;
+        } else if (!m_cal.freqs.isEmpty()) {
+            badge = trx(QStringLiteral("Cal off"));
+            tip = trx(QStringLiteral("Calibration data exists but is switched off."));
+            colour = themeColors().fail;
+        } else {
+            badge = trx(QStringLiteral("Not calibrated"));
+            tip = trx(QStringLiteral("No calibration applied: the traces show raw measurements."));
+            colour = themeColors().fail;
+        }
+        m_headerCal->setText(badge);
+        m_headerCal->setToolTip(tip + QStringLiteral("  \u2014  ")
+                                + trx(QStringLiteral("Calibration state - click to open the Calibrate panel")));
+        m_headerCal->setStyleSheet(
+            QStringLiteral("QPushButton { background:transparent; border:none; color:%1; font-weight:700;"
+                           " padding:0px 6px; } QPushButton:hover { text-decoration:underline; }")
+                .arg(colour.name()));
+    }
+    if (m_calDoneBtn)
+        m_calDoneBtn->setEnabled(m_calDirty);
+    if (m_calDiscardBtn)
+        m_calDiscardBtn->setEnabled(m_calDirty);
+    if (m_calClearBtn)
+        m_calClearBtn->setEnabled(m_calActive || m_calDirty || o || s || l || t || iz);
+}
+
+void MainWindow::toggleEnhanced(bool on)
+{
+    m_enhanced = on;
+    updateCal();
+}
+
+CalKit MainWindow::kitFromWidgets() const
+{
+    CalKit k = m_kit;
+    k.name = m_kit.name.isEmpty() ? QStringLiteral("Custom") : m_kit.name;
+    if (m_kitSpins.size() < 19)
+        return k;
+    k.open.c0 = m_kitSpins[0]->value(); k.open.c1 = m_kitSpins[1]->value();
+    k.open.c2 = m_kitSpins[2]->value(); k.open.c3 = m_kitSpins[3]->value();
+    k.open.delayPs = m_kitSpins[4]->value(); k.open.loss = m_kitSpins[5]->value();
+    k.shrt.l0 = m_kitSpins[6]->value(); k.shrt.l1 = m_kitSpins[7]->value();
+    k.shrt.l2 = m_kitSpins[8]->value(); k.shrt.l3 = m_kitSpins[9]->value();
+    k.shrt.delayPs = m_kitSpins[10]->value(); k.shrt.loss = m_kitSpins[11]->value();
+    k.load.r = m_kitSpins[12]->value(); k.load.lPh = m_kitSpins[13]->value();
+    k.load.cParallel = m_kitSpins[14]->value(); k.load.delayPs = m_kitSpins[15]->value();
+    k.load.loss = m_kitSpins[16]->value();
+    k.load.cFirst = m_kitCFirst ? m_kitCFirst->isChecked() : true;
+    k.thru.delayPs = m_kitSpins[17]->value(); k.thru.loss = m_kitSpins[18]->value();
+    return k;
+}
+
+void MainWindow::writeKitToWidgets()
+{
+    if (m_kitSpins.size() < 19)
+        return;
+    m_updatingKit = true;
+    const CalKit &k = m_kit;
+    m_kitSpins[0]->setValue(k.open.c0); m_kitSpins[1]->setValue(k.open.c1);
+    m_kitSpins[2]->setValue(k.open.c2); m_kitSpins[3]->setValue(k.open.c3);
+    m_kitSpins[4]->setValue(k.open.delayPs); m_kitSpins[5]->setValue(k.open.loss);
+    m_kitSpins[6]->setValue(k.shrt.l0); m_kitSpins[7]->setValue(k.shrt.l1);
+    m_kitSpins[8]->setValue(k.shrt.l2); m_kitSpins[9]->setValue(k.shrt.l3);
+    m_kitSpins[10]->setValue(k.shrt.delayPs); m_kitSpins[11]->setValue(k.shrt.loss);
+    m_kitSpins[12]->setValue(k.load.r); m_kitSpins[13]->setValue(k.load.lPh);
+    m_kitSpins[14]->setValue(k.load.cParallel); m_kitSpins[15]->setValue(k.load.delayPs);
+    m_kitSpins[16]->setValue(k.load.loss);
+    m_kitCFirst->setChecked(k.load.cFirst);
+    m_kitSpins[17]->setValue(k.thru.delayPs); m_kitSpins[18]->setValue(k.thru.loss);
+    m_updatingKit = false;
+}
+
+void MainWindow::onKitChanged()
+{
+    if (m_updatingKit)
+        return;
+    m_kit = kitFromWidgets();
+    if (m_kit.name.isEmpty() || m_kit.name == QStringLiteral("Ideal") || m_kit.name == QStringLiteral("Generic SMA"))
+        m_kit.name = QStringLiteral("Custom");
+    if (m_kitNameLabel)
+        m_kitNameLabel->setText(QStringLiteral("Coefficients: %1").arg(m_kit.name));
+    updateCal();
+}
+
+void MainWindow::resetIdealKit()
+{
+    m_kit = idealKit();
+    writeKitToWidgets();
+    onKitChanged();
+}
+
+void MainWindow::importKit()
+{
+    const QString path = QFileDialog::getOpenFileName(this, trx(QStringLiteral("Import coefficients")), QString(),
+                                                      QStringLiteral("LibreVNA calkit (*.calkit *.json)"));
+    if (path.isEmpty())
+        return;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        m_deviceLabel->setText(trArgs(QStringLiteral("Cannot open {0}"), {path}));
+        return;
+    }
+    CalKit kit, male, female;
+    bool separate = false;
+    QString err;
+    if (!parseLibreVnaCalkit(QString::fromUtf8(f.readAll()), &kit, &male, &female, &separate, &err)) {
+        QMessageBox::warning(this, trx(QStringLiteral("Import coefficients")), err);
+        return;
+    }
+    if (separate) {
+        const auto b = QMessageBox::question(this, QStringLiteral("Import coefficients"),
+            QStringLiteral("This kit has separate male and female standards.\nUse the female standards?"),
+            QMessageBox::Yes | QMessageBox::No);
+        m_kit = (b == QMessageBox::Yes) ? female : male;
+    } else {
+        m_kit = kit;
+    }
+    if (m_kit.name.isEmpty())
+        m_kit.name = QStringLiteral("Imported kit");
+    writeKitToWidgets();
+    onKitChanged();
+}
+
+void MainWindow::exportKit()
+{
+    if (m_kitSpins.size() >= 19)
+        m_kit = kitFromWidgets();
+    const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Export coefficients")),
+                                                      QStringLiteral("ZeenkoVNA-coeffs.calkit"),
+                                                      QStringLiteral("LibreVNA calkit (*.calkit)"));
+    if (path.isEmpty())
+        return;
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, trx(QStringLiteral("Export coefficients")), f.errorString());
+        return;
+    }
+    const QByteArray payload = serializeLibreVnaCalkit(m_kit).toUtf8();
+    if (f.write(payload) != payload.size() || !f.commit()) {
+        QMessageBox::warning(this, trx(QStringLiteral("Export coefficients")), f.errorString());
+        return;
+    }
+    notifySaved(path);
+}
+
+void MainWindow::openEcal()
+{
+    if (!m_dev || !m_dev->isOpen() || m_dev->isBootloader() || m_dev->isFlashing()) {
+        m_deviceLabel->setText(trx(QStringLiteral("Connect a device ready to sweep")));
+        return;
+    }
+    // The panel disables the entry without a module, but the module can also be unplugged between
+    // two syncDeviceControls() passes - re-check instead of opening a dialog that cannot start.
+    if (LibreCal::availablePorts().isEmpty()) {
+        const QString message = trx(QStringLiteral("Plug in a LibreCAL module to use electronic calibration."));
+        m_deviceLabel->setText(message);
+        logLine(LogLevel::Warn, message);
+        return;
+    }
+    // The calibration measures through the VNA itself, so stop any running sweep first and
+    // resume it afterwards if it was continuous (WebVNA ECalPanel restore semantics).
+    const bool wasContinuous = m_continuous;
+    const QString deviceSerial = m_dev->serial();
+    const int family = deviceProfileKey();
+    if (wasContinuous)
+        toggleContinuous(false);
+    ECalDialog dlg(m_dev, m_startSpin->value() * 1e6, m_stopSpin->value() * 1e6,
+                   m_pointsSpin->value(), this);
+    retranslateWidgets(&dlg);   // built on demand, so it needs its own translation pass
+    // A finished calibration should show its result right away (continuous sweep); a cancelled one
+    // must leave the run state exactly as it was before the dialog opened.
+    const bool accepted = dlg.exec() == QDialog::Accepted;
+    const bool sameDevice = m_dev->isOpen() && deviceProfileKey() == family && m_dev->serial() == deviceSerial;
+    if (accepted && sameDevice) {
+        m_cal = dlg.result();
+        m_fullCal = dlg.fullResult();
+        m_fullStandards.clear();
+        m_calDirty = false;
+        m_calSnapshotValid = false;
+        m_cal.kit = m_kit;
+        m_cal.enhancedResponse = m_enhanced;
+        updateCal();
+        saveActiveCalibration(deviceProfileKey());
+        m_deviceLabel->setText(trx(QStringLiteral("Electronic calibration applied")));
+        logLine(LogLevel::Info, trx(QStringLiteral("Electronic calibration applied")));
+        if (wasContinuous)
+            toggleContinuous(true);
+        else
+            runSweep();
+    } else if (sameDevice && wasContinuous && !m_continuous) {
+        toggleContinuous(true);
+    }
+}
+
+void MainWindow::measurePortExtension(int port, int which)
+{
+    // Open and Short differ in the standard that has to be on the port. The simulator and the
+    // two-port demo can present it themselves (the reference implementation does the same), so the two buttons are
+    // distinct there; on real hardware the user connects the standard and the maths is the same.
+    const bool simulated = m_dev && m_dev->isOpen() && m_dev->isSimulator();
+    int previousDut = -1;
+    if (simulated) {
+        static const Dut twoPortStandards[] = {Dut::Open, Dut::Short, Dut::Open2, Dut::Short2};
+        const int index = (port == 2 ? 2 : 0) + (which == 1 ? 1 : 0);
+        previousDut = m_dev->simDut();
+        m_dev->setSimDut(m_dev->isTwoPortDemo() ? int(twoPortStandards[index])
+                                                : int(which == 1 ? Dut::Short : Dut::Open));
+    }
+    QString error;
+    const QVector<SweepPoint> raw = sweepRaw(&error);
+    if (simulated && previousDut >= 0)
+        m_dev->setSimDut(previousDut);
+    if (!error.isEmpty()) {
+        m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {error}));
+        return;
+    }
+    // The extension is measured at the calibration reference plane: the raw sweep still carries the
+    // calibration error terms, so measuring from it produced a wrong delay and the extended trace
+    // looked like the uncalibrated measurement. Measure the calibrated reflection instead, without
+    // the extension that is currently applied (the standard sits at the far end of it).
+    const QVector<SweepPoint> data = displayData(raw, false);
+    if (data.size() < 2 || data.first().freqHz >= data.last().freqHz) {
+        m_deviceLabel->setText(trx(QStringLiteral("Port extension requires a sweep with a nonzero span.")));
+        return;
+    }
+    QVector<Complex> refl;
+    QVector<double> freqs;
+    refl.reserve(data.size());
+    freqs.reserve(data.size());
+    for (const SweepPoint &p : data) {
+        refl << (port == 2 ? p.s22 : p.s11);
+        freqs << p.freqHz;
+    }
+    const PortExtension pe = portExtensionMeasure(refl, freqs);
+    const double vf = std::max(0.1, m_peVf->value());
+    m_updatingPe = true;
+    if (port == 2) {
+        m_correction.s22Delay = pe.delay;
+        m_correction.s22DcLossDb = pe.dcLossDb;
+        m_correction.s22LossDb = pe.lossDb;
+        m_correction.s22LossFreq = pe.lossFreq;
+        m_peS22Delay->setValue(pe.delay);
+        m_peS22Len->setValue(pe.delay / 2.0 * SPEED_OF_LIGHT * vf);
+        m_peS22DcLoss->setValue(pe.dcLossDb);
+        m_peS22Loss->setValue(pe.lossDb);
+        m_peS22LossFreq->setValue(pe.lossFreq);
+    } else {
+        m_correction.s11Delay = pe.delay;
+        m_correction.s11DcLossDb = pe.dcLossDb;
+        m_correction.s11LossDb = pe.lossDb;
+        m_correction.s11LossFreq = pe.lossFreq;
+        m_peS11Delay->setValue(pe.delay);
+        m_peS11Len->setValue(pe.delay / 2.0 * SPEED_OF_LIGHT * vf);
+        m_peS11DcLoss->setValue(pe.dcLossDb);
+        m_peS11Loss->setValue(pe.lossDb);
+        m_peS11LossFreq->setValue(pe.lossFreq);
+    }
+    m_updatingPe = false;
+    updatePaneData();
+}
+
+void MainWindow::resetPortExtension()
+{
+    m_correction = Correction();
+    m_updatingPe = true;
+    for (QDoubleSpinBox *sp : {m_peS11Delay, m_peS11Len, m_peS11DcLoss, m_peS11Loss, m_peS11LossFreq,
+                               m_peS22Delay, m_peS22Len, m_peS22DcLoss, m_peS22Loss, m_peS22LossFreq,
+                               m_peS21Delay, m_peS21Offset})
+        sp->setValue(0);
+    m_updatingPe = false;
+    updatePaneData();
+}
+
+void MainWindow::syncPortExtensionWidgets()
+{
+    if (!m_peS11Delay)
+        return;
+    m_updatingPe = true;
+    m_peS11Delay->setValue(m_correction.s11Delay);
+    m_peS11DcLoss->setValue(m_correction.s11DcLossDb);
+    m_peS11Loss->setValue(m_correction.s11LossDb);
+    m_peS11LossFreq->setValue(m_correction.s11LossFreq);
+    m_peS22Delay->setValue(m_correction.s22Delay);
+    m_peS22DcLoss->setValue(m_correction.s22DcLossDb);
+    m_peS22Loss->setValue(m_correction.s22LossDb);
+    m_peS22LossFreq->setValue(m_correction.s22LossFreq);
+    m_peS21Delay->setValue(m_correction.s21Delay);
+    m_peS21Offset->setValue(m_correction.s21OffsetDb);
+    const double vf = std::max(0.1, m_peVf->value());
+    m_peS11Len->setValue(m_correction.s11Delay / 2.0 * SPEED_OF_LIGHT * vf);
+    m_peS22Len->setValue(m_correction.s22Delay / 2.0 * SPEED_OF_LIGHT * vf);
+    m_updatingPe = false;
+}
+
+void MainWindow::applyPortExtensionFromWidgets()
+{
+    if (m_updatingPe)
+        return;
+    m_correction.s11Delay = m_peS11Delay->value();
+    m_correction.s11DcLossDb = m_peS11DcLoss->value();
+    m_correction.s11LossDb = m_peS11Loss->value();
+    m_correction.s11LossFreq = m_peS11LossFreq->value();
+    m_correction.s22Delay = m_peS22Delay->value();
+    m_correction.s22DcLossDb = m_peS22DcLoss->value();
+    m_correction.s22LossDb = m_peS22Loss->value();
+    m_correction.s22LossFreq = m_peS22LossFreq->value();
+    m_correction.s21Delay = m_peS21Delay->value();
+    m_correction.s21OffsetDb = m_peS21Offset->value();
+    updatePaneData();
+}
+
+// Write the current sweep into the auto-save folder (one file per sweep, throttled).
+void MainWindow::autoSaveSweep()
+{
+    if (!m_autoSave || m_autoSaveDir.isEmpty() || m_data.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - m_lastAutoSaveMs < 250)
+        return;  // continuous sweeps would otherwise create hundreds of files per second
+    m_lastAutoSaveMs = now;
+    const QVector<SweepPoint> d = displayData();
+    if (d.isEmpty())
+        return;
+    const TouchstoneFormat fmt = m_tsFormat ? TouchstoneFormat(m_tsFormat->currentData().toInt()) : TouchstoneFormat::RI;
+    const QString prefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty())
+                               ? m_filePrefix->text().trimmed()
+                               : QStringLiteral("ZeenkoVNA");
+    // The file format follows what the device actually measures; the LiteVNA channel mode (a
+    // LiteVNA-only control) must not decide it for the other instruments.
+    const bool onePort = !m_dataHasReverse;
+    ++m_autoSaveCount;
+    const QString name = QStringLiteral("%1-%2-%3.%4")
+                             .arg(prefix,
+                                  QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")),
+                                  QString::number(m_autoSaveCount),
+                                  onePort ? QStringLiteral("s1p") : QStringLiteral("s2p"));
+    const QString path = QDir(m_autoSaveDir).filePath(name);
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        logLine(LogLevel::Error, QStringLiteral("Auto-save failed: cannot write %1").arg(path));
+        return;
+    }
+    const bool reverse = m_dataHasReverse;
+    const QByteArray bytes = (onePort ? touchstoneS1P(d, 50.0, fmt, m_dataMetadata)
+                                     : touchstoneS2P(d, 50.0, fmt, m_dataMetadata, reverse)).toUtf8();
+    if (f.write(bytes) != bytes.size() || !f.commit())
+        logLine(LogLevel::Error, QStringLiteral("Auto-save failed: %1 (%2)").arg(path, f.errorString()));
+    else
+        notifySaved(path);
+}
+
+static bool saveTextFile(QWidget *parent, const QString &path, const QString &text, const QString &title)
+{
+    QSaveFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        QMessageBox::warning(parent, title, f.errorString());
+        return false;
+    }
+    const QByteArray bytes = text.toUtf8();
+    if (f.write(bytes) != bytes.size()) {
+        QMessageBox::warning(parent, title, f.errorString());
+        return false;
+    }
+    if (!f.commit()) {
+        QMessageBox::warning(parent, title, f.errorString());
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::saveS1P()
+{
+    if (m_data.isEmpty())
+        return;
+    const TouchstoneFormat fmt = m_tsFormat ? TouchstoneFormat(m_tsFormat->currentData().toInt()) : TouchstoneFormat::RI;
+    const QString prefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty())
+                               ? m_filePrefix->text().trimmed() : QStringLiteral("ZeenkoVNA");
+    const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Save S1P")), prefix + QStringLiteral(".s1p"),
+                                                       QStringLiteral("Touchstone (*.s1p)"));
+    if (path.isEmpty())
+        return;
+    if (saveTextFile(this, path, touchstoneS1P(displayData(), 50.0, fmt, m_dataMetadata), QStringLiteral("Save S1P")))
+        notifySaved(path);
+}
+
+void MainWindow::saveS2P()
+{
+    if (m_data.isEmpty())
+        return;
+    const TouchstoneFormat fmt = m_tsFormat ? TouchstoneFormat(m_tsFormat->currentData().toInt()) : TouchstoneFormat::RI;
+    const QString prefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty())
+                               ? m_filePrefix->text().trimmed() : QStringLiteral("ZeenkoVNA");
+    const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Save S2P")), prefix + QStringLiteral(".s2p"),
+                                                       QStringLiteral("Touchstone (*.s2p)"));
+    if (path.isEmpty())
+        return;
+    const bool reverse = m_dataHasReverse;
+    if (saveTextFile(this, path, touchstoneS2P(displayData(), 50.0, fmt, m_dataMetadata, reverse), QStringLiteral("Save S2P")))
+        notifySaved(path);
+}
+
+void MainWindow::saveCsv()
+{
+    if (m_data.isEmpty())
+        return;
+    const QString path = QFileDialog::getSaveFileName(this, trx(QStringLiteral("Save CSV")), QStringLiteral("trace.csv"),
+                                                       QStringLiteral("CSV (*.csv)"));
+    if (path.isEmpty())
+        return;
+    if (saveTextFile(this, path, csvExport(displayData(), m_dataHasReverse), QStringLiteral("Save CSV")))
+        notifySaved(path);
+}
+
+void MainWindow::placeMarker(int idx)
+{
+    if (idx < 0 || idx >= m_data.size())
+        return;
+    if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+        m_activeMarker = 0;
+    MarkerState &m = m_markers[m_activeMarker];
+    m.enabled = true;
+    m.freqHz = m_data[idx].freqHz;
+    m.tracking = -1;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+// The trace a marker searches/tracks on (falls back to the first trace).
+static int markerTraceIndex(const QVector<TraceSpec> &traces, const MarkerState &m)
+{
+    return (m.trace >= 0 && m.trace < traces.size()) ? m.trace : 0;
+}
+
+void MainWindow::selectMarker(int index)
+{
+    if (index < 0 || index >= m_markers.size())
+        return;
+    m_activeMarker = index;
+    MarkerState &m = m_markers[index];
+    if (!m.enabled) {
+        m.enabled = true;
+        const QVector<SweepPoint> data = displayData();
+        if (m.freqHz <= 0 && !data.isEmpty())
+            m.freqHz = data[data.size() / 2].freqHz;
+    }
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+// Turn one marker on/off without going through the 启用 checkbox (double-click on M1..M8).
+void MainWindow::setMarkerEnabled(int index, bool on)
+{
+    if (index < 0 || index >= m_markers.size())
+        return;
+    MarkerState &m = m_markers[index];
+    if (m.enabled == on) {
+        syncMarkerControls();
+        return;
+    }
+    m.enabled = on;
+    if (on) {
+        const QVector<SweepPoint> data = displayData();
+        if (m.freqHz <= 0 && !data.isEmpty())
+            m.freqHz = data[data.size() / 2].freqHz;
+    } else if (m_deltaRef == index) {
+        m_deltaRef = -1;
+        if (m_deltaButton) {
+            const QSignalBlocker b(m_deltaButton);
+            m_deltaButton->setChecked(false);
+        }
+    }
+    m_activeMarker = index;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::toggleMarkerEnabled(int index)
+{
+    if (index < 0 || index >= m_markers.size())
+        return;
+    setMarkerEnabled(index, !m_markers[index].enabled);
+}
+
+void MainWindow::syncMarkerControls()
+{
+    const bool valid = m_activeMarker >= 0 && m_activeMarker < m_markers.size();
+    for (int i = 0; i < m_markerButtons.size(); ++i) {
+        QToolButton *b = m_markerButtons[i];
+        const bool on = (i == m_deltaRef);
+        const QString label = on ? QStringLiteral("Δ%1").arg(i + 1) : QStringLiteral("M%1").arg(i + 1);
+        if (b->text() != label)
+            b->setText(label);
+        if (b->isChecked() != (valid && i == m_activeMarker))
+            b->setChecked(valid && i == m_activeMarker);
+        const bool enabled = (i < m_markers.size()) && m_markers[i].enabled;
+        const QString sheet = enabled ? QString() : QStringLiteral("color:#707078;");
+        if (b->styleSheet() != sheet)
+            b->setStyleSheet(sheet);
+    }
+
+    // "Search on" list: one entry per trace that is assigned to a chart.
+    if (m_markerTraceCombo) {
+        QStringList want;
+        QVector<int> ids;
+        for (int ti = 0; ti < m_traces.size(); ++ti) {
+            if (m_traces[ti].chart < 0)
+                continue;
+            ids << ti;
+            want << QStringLiteral("TR%1 %2 %3")
+                        .arg(ti + 1)
+                        .arg(channelLabel(m_traces[ti].channel))
+                        .arg(formatDef(m_traces[ti].fmt).label);
+        }
+        bool same = (m_markerTraceCombo->count() == want.size());
+        for (int i = 0; same && i < want.size(); ++i)
+            same = (m_markerTraceCombo->itemText(i) == want[i]) && (m_markerTraceCombo->itemData(i).toInt() == ids[i]);
+        if (!same) {
+            const QSignalBlocker b(m_markerTraceCombo);
+            m_markerTraceCombo->clear();
+            for (int i = 0; i < want.size(); ++i)
+                m_markerTraceCombo->addItem(want[i], ids[i]);
+        }
+        if (valid) {
+            int idx = m_markerTraceCombo->findData(m_markers[m_activeMarker].trace);
+            if (idx < 0 && m_markerTraceCombo->count() > 0) {
+                m_markers[m_activeMarker].trace = m_markerTraceCombo->itemData(0).toInt();
+                idx = 0;
+            }
+            if (idx >= 0 && m_markerTraceCombo->currentIndex() != idx) {
+                const QSignalBlocker b(m_markerTraceCombo);
+                m_markerTraceCombo->setCurrentIndex(idx);
+            }
+        }
+    }
+    if (!valid)
+        return;
+
+    const MarkerState &m = m_markers[m_activeMarker];
+    {
+        const QSignalBlocker b(m_markerEnabled);
+        m_markerEnabled->setChecked(m.enabled);
+    }
+    {
+        int ti = m_trackingCombo->findData(m.tracking);
+        if (ti < 0)
+            ti = 0;
+        if (m_trackingCombo->currentIndex() != ti) {
+            const QSignalBlocker b(m_trackingCombo);
+            m_trackingCombo->setCurrentIndex(ti);
+        }
+    }
+    {
+        const QSignalBlocker b(m_deltaButton);
+        m_deltaButton->setChecked(m_deltaRef == m_activeMarker);
+    }
+    if (m_markerFreqEdit && !m_markerFreqEdit->hasFocus())
+        m_markerFreqEdit->setText(m.enabled ? fmtHz(m.freqHz) : QString());
+}
+
+void MainWindow::applyMarkerFrequency()
+{
+    if (m_activeMarker < 0 || m_activeMarker >= m_markers.size() || !m_markerFreqEdit)
+        return;
+    const QString text = m_markerFreqEdit->text().trimmed();
+    if (text.isEmpty()) {
+        syncMarkerControls();
+        return;
+    }
+    bool ok = false;
+    double hz = 0;
+    // Bare numbers are MHz (WebVNA FreqInput); a unit suffix selects the unit explicitly.
+    const bool hasUnit = std::any_of(text.cbegin(), text.cend(), [](QChar c) {
+        return c.isLetter() && c != QLatin1Char('e') && c != QLatin1Char('E');
+    });
+    if (hasUnit)
+        hz = parseHz(text, &ok);
+    else
+        hz = text.toDouble(&ok) * 1e6;
+    if (!ok) {
+        syncMarkerControls();
+        return;
+    }
+    MarkerState &m = m_markers[m_activeMarker];
+    m.enabled = true;
+    m.freqHz = hz;
+    m.tracking = -1;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::stepMarker(int dir)
+{
+    if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+        return;
+    const QVector<SweepPoint> data = displayData();
+    if (data.isEmpty())
+        return;
+    MarkerState &m = m_markers[m_activeMarker];
+    const int i = nearestIndex(data, m.freqHz) + dir;
+    if (i < 0 || i >= data.size())
+        return;
+    m.enabled = true;
+    m.freqHz = data[i].freqHz;
+    m.tracking = -1;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::markerOperation(int kind)
+{
+    if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+        return;
+    const MarkerState &m = m_markers[m_activeMarker];
+    if (!m.enabled)
+        return;
+    const QVector<SweepPoint> data = displayData();
+    if (data.isEmpty())
+        return;
+    const double f = m.freqHz;
+    const double startHz = m_startSpin->value() * 1e6;
+    const double stopHz = m_stopSpin->value() * 1e6;
+    bool resize = false;
+    switch (kind) {
+    case 0:  // →Start
+        setStimulusRange(f / 1e6, std::max(stopHz, f + 1e3) / 1e6);
+        resize = true;
+        break;
+    case 1:  // →Stop
+        setStimulusRange(std::min(startHz, f - 1e3) / 1e6, f / 1e6);
+        resize = true;
+        break;
+    case 2: {  // →Center
+        const double span = std::max(1e3, stopHz - startHz);
+        setStimulusRange(std::max(10e3, f - span / 2.0) / 1e6, (f + span / 2.0) / 1e6);
+        resize = true;
+        break;
+    }
+    case 3: {  // →Span (to the Δ reference, else around the centre)
+        const double refHz = (m_deltaRef >= 0 && m_deltaRef < m_markers.size() && m_markers[m_deltaRef].enabled)
+                                 ? m_markers[m_deltaRef].freqHz
+                                 : (startHz + stopHz) / 2.0;
+        const double a = std::min(f, refHz), b = std::max(f, refHz);
+        if (b - a > 0) {
+            setStimulusRange(a / 1e6, b / 1e6);
+            resize = true;
+        }
+        break;
+    }
+    case 4: {  // →E-delay: add the group delay at the marker to the electrical delay
+        const int ti = markerTraceIndex(m_traces, m);
+        const bool isS11 = (m_traces[ti].channel == 0 || m_traces[ti].channel == 3);
+        const QVector<double> gd = (m_traces[ti].channel < 2)
+            ? groupDelay(data, m_traces[ti].channel == 0)
+            : traceValues(data, m_traces[ti].channel, Format::Delay);
+        const int i = nearestIndex(data, f);
+        const double d = (i >= 0 && i < gd.size() && std::isfinite(gd[i])) ? gd[i] : 0.0;
+        if (isS11)
+            m_correction.s11Delay += d;
+        else
+            m_correction.s21Delay += d;
+        m_updatingPe = true;
+        m_peS11Delay->setValue(m_correction.s11Delay);
+        m_peS21Delay->setValue(m_correction.s21Delay);
+        m_updatingPe = false;
+        updatePaneData();
+        break;
+    }
+    default:
+        break;
+    }
+    if (resize && m_dev && m_dev->isOpen() && !m_continuous)
+        runSweep();
+}
+
+void MainWindow::searchMarker()
+{
+    const QVector<SweepPoint> data = displayData();
+    if (data.isEmpty())
+        return;
+    if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+        m_activeMarker = 0;
+    MarkerState &m = m_markers[m_activeMarker];
+    const int ti = markerTraceIndex(m_traces, m);
+    Format fmt = m_traces[ti].fmt;
+    if (formatDef(fmt).circular)
+        fmt = Format::LogMag;
+    const QVector<double> v = traceValues(data, m_traces[ti].channel, fmt);
+    const SearchMode mode = SearchMode(m_searchCombo->currentData().toInt());
+    const int found = searchIndex(v, mode, trackingStartIndex(data, m.freqHz, mode));
+    m.enabled = true;
+    m.freqHz = data[found].freqHz;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::toggleDelta(bool on)
+{
+    m_deltaRef = on ? m_activeMarker : -1;
+    updateMarkerTable();
+    syncMarkerControls();
+}
+
+void MainWindow::clearMarkers()
+{
+    for (MarkerState &m : m_markers)
+        m.enabled = false;
+    m_deltaRef = -1;
+    {
+        const QSignalBlocker b(m_deltaButton);
+        m_deltaButton->setChecked(false);
+    }
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::onMarkerRow(int row, int)
+{
+    if (row < 0 || row >= m_rowToMarker.size())
+        return;
+    selectMarker(m_rowToMarker[row]);
+}
+
+void MainWindow::onMarkerDragged(int index)
+{
+    if (index < 0 || index >= m_data.size())
+        return;
+    if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+        return;
+    m_markers[m_activeMarker].enabled = true;
+    m_markers[m_activeMarker].freqHz = m_data[index].freqHz;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::addMarkerAt(double freqHz)
+{
+    int target = -1;
+    for (int i = 0; i < m_markers.size(); ++i) {
+        if (!m_markers[i].enabled) {
+            target = i;
+            break;
+        }
+    }
+    if (target < 0)
+        return;
+    m_markers[target].enabled = true;
+    m_markers[target].freqHz = freqHz;
+    m_activeMarker = target;
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::deleteMarker(int number)
+{
+    const int idx = number - 1;
+    if (idx < 0 || idx >= m_markers.size())
+        return;
+    m_markers[idx].enabled = false;
+    if (m_deltaRef == idx) {
+        m_deltaRef = -1;
+        QSignalBlocker b(m_deltaButton);
+        m_deltaButton->setChecked(false);
+    }
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
+void MainWindow::onMarkerContextMenu(const QPoint &globalPos, int index, int markerNumber)
+{
+    QMenu menu(this);
+    QAction *addAct = menu.addAction(QStringLiteral("Add marker"));
+    QAction *delAct = nullptr;
+    if (markerNumber >= 1)
+        delAct = menu.addAction(trArgs(QStringLiteral("Delete M{0}"), {QString::number(markerNumber)}));
+    QAction *chosen = menu.exec(globalPos);
+    if (chosen == addAct) {
+        const double f = (index >= 0 && index < m_data.size()) ? m_data[index].freqHz : 0.0;
+        addMarkerAt(f);
+    } else if (chosen == delAct && markerNumber >= 1) {
+        deleteMarker(markerNumber);
+    }
+}
+
+void MainWindow::onMarkerTableContextMenu(const QPoint &pos)
+{
+    const QModelIndex idx = m_markerTable->indexAt(pos);
+    int markerNumber = -1;
+    if (idx.isValid()) {
+        const int row = idx.row();
+        if (row >= 0 && row < m_rowToMarker.size())
+            markerNumber = m_rowToMarker[row] + 1;
+    }
+    QMenu menu(this);
+    QAction *addAct = menu.addAction(QStringLiteral("Add marker"));
+    QAction *delAct = nullptr;
+    if (markerNumber >= 1)
+        delAct = menu.addAction(trArgs(QStringLiteral("Delete M{0}"), {QString::number(markerNumber)}));
+    QAction *chosen = menu.exec(m_markerTable->viewport()->mapToGlobal(pos));
+    if (chosen == addAct) {
+        const QVector<SweepPoint> data = displayData();
+        const double f = data.isEmpty() ? 0.0 : data[data.size() / 2].freqHz;
+        addMarkerAt(f);
+    } else if (chosen == delAct && markerNumber >= 1) {
+        deleteMarker(markerNumber);
+    }
+}
+
+Format MainWindow::currentFormat() const
+{
+    if (m_activeTrace >= 0 && m_activeTrace < m_traces.size())
+        return m_traces[m_activeTrace].fmt;
+    return Format::LogMag;
+}
+
+void MainWindow::updateMarkers()
+{
+    updateMarkers(displayData());
+}
+
+void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
+{
+    if (!data.isEmpty()) {
+        const double f0 = data.first().freqHz;
+        const double f1 = data.last().freqHz;
+        // Per-trace value arrays are built lazily, once per sweep.
+        QVector<QVector<double>> cache(m_traces.size());
+        QVector<bool> cached(m_traces.size(), false);
+        for (MarkerState &m : m_markers) {
+            if (!m.enabled)
+                continue;
+            if (!(m.freqHz >= f0 && m.freqHz <= f1))
+                m.freqHz = data[data.size() / 2].freqHz;
+            if (m.tracking < 0)
+                continue;
+            // Tracked marker: re-run the search after every sweep (WebVNA controller.updateMarkers).
+            const int ti = markerTraceIndex(m_traces, m);
+            if (!cached[ti]) {
+                Format fmt = m_traces[ti].fmt;
+                if (formatDef(fmt).circular)
+                    fmt = Format::LogMag;
+                cache[ti] = traceValues(data, m_traces[ti].channel, fmt);
+                cached[ti] = true;
+            }
+            const SearchMode mode = SearchMode(m.tracking);
+            const int from = trackingStartIndex(data, m.freqHz, mode);
+            const int i = searchIndex(cache[ti], mode, from);
+            if (i >= 0 && i < data.size())
+                m.freqHz = data[i].freqHz;
+        }
+    }
+    updateMarkerTable(data);
+    syncMarkerLines(data);
+    syncMarkerControls();
+}
+
+void MainWindow::syncMarkerLines()
+{
+    syncMarkerLines(m_data);
+}
+
+void MainWindow::syncMarkerLines(const QVector<SweepPoint> &data)
+{
+    QVector<MarkerMark> marks;
+    int activeNumber = 0;
+    if (!data.isEmpty()) {
+        for (int i = 0; i < m_markers.size(); ++i) {
+            if (!m_markers[i].enabled)
+                continue;
+            MarkerMark mm;
+            mm.number = i + 1;
+            mm.index = nearestIndex(data, m_markers[i].freqHz);
+            mm.delta = (i == m_deltaRef);
+            marks << mm;
+        }
+        if (m_activeMarker >= 0 && m_activeMarker < m_markers.size() && m_markers[m_activeMarker].enabled)
+            activeNumber = m_activeMarker + 1;
+    }
+    for (ChartPane *p : m_panes)
+        p->setMarkers(marks, activeNumber);
+}
+
+void MainWindow::updateMarkerTable()
+{
+    updateMarkerTable(displayData());
+}
+
+void MainWindow::updateMarkerTable(const QVector<SweepPoint> &data)
+{
+    m_rowToMarker.clear();
+    if (!m_markerTable)
+        return;
+    if (m_markerDeltaLabel) {
+        const bool deltaRef = m_deltaRef >= 0 && m_deltaRef < m_markers.size() && m_markers[m_deltaRef].enabled;
+        QString title = trx(QStringLiteral("Markers"));
+        if (deltaRef)
+            title += QStringLiteral(" · Δ M%1").arg(m_deltaRef + 1);
+        if (deltaRef)
+            m_markerDeltaLabel->setText(title);
+        if (m_markerPanel)
+            m_markerPanel->setTitle(title);
+    }
+
+    // One value column per trace that is assigned to a chart (WebVNA MarkerTable).
+    QVector<int> cols;
+    for (int ti = 0; ti < m_traces.size(); ++ti)
+        if (m_traces[ti].chart >= 0)
+            cols << ti;
+    QStringList headers;
+    headers << QStringLiteral("#") << trx(QStringLiteral("Frequency"));
+    for (int ti : cols)
+        headers << QStringLiteral("TR%1 %2").arg(ti + 1).arg(channelLabel(m_traces[ti].channel));
+    const bool columnsChanged = m_markerTable->columnCount() != headers.size();
+    if (columnsChanged)
+        m_markerTable->setColumnCount(headers.size());
+    // Resize modes and header labels are only touched when they actually differ: re-applying them
+    // every frame re-laid the header out and could move the viewport.
+    bool headersChanged = columnsChanged;
+    for (int c = 0; !headersChanged && c < headers.size(); ++c) {
+        const QTableWidgetItem *h = m_markerTable->horizontalHeaderItem(c);
+        if (!h || h->text() != headers[c])
+            headersChanged = true;
+    }
+    if (columnsChanged) {
+        for (int c = 0; c < headers.size(); ++c)
+            m_markerTable->horizontalHeader()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
+    }
+    if (headersChanged)
+        m_markerTable->setHorizontalHeaderLabels(headers);
+    // Column headings in the trace colour (WebVNA MarkerTable: style={{ color: t.color }}).
+    QHash<int, QColor> headerColors;
+    for (int c = 0; c < cols.size(); ++c) {
+        if (QTableWidgetItem *h = m_markerTable->horizontalHeaderItem(c + 2))
+            h->setToolTip(QStringLiteral("TR%1 %2 %3").arg(cols[c] + 1).arg(channelLabel(m_traces[cols[c]].channel)).arg(formatDef(m_traces[cols[c]].fmt).label));
+        headerColors.insert(c + 2, onSurface(m_traces[cols[c]].color));
+    }
+    static_cast<TraceHeader *>(m_markerTable->horizontalHeader())->setSectionColors(headerColors);
+
+    // The table is updated in place. Clearing it (`setRowCount(0)`) and refilling every frame threw
+    // the viewport back to the top, so a table scrolled down snapped back on the next sweep.
+    int enabledMarkers = 0;
+    for (int i = 0; i < m_markers.size(); ++i)
+        enabledMarkers += m_markers[i].enabled ? 1 : 0;
+    if (data.isEmpty())
+        enabledMarkers = 0;
+    if (m_markerTable->rowCount() != enabledMarkers)
+        m_markerTable->setRowCount(enabledMarkers);
+    if (data.isEmpty()) {
+        if (m_markerSummary)
+            m_markerSummary->clear();
+        return;
+    }
+
+    // Value arrays per column, plus whether the format is a Smith/polar readout.
+    QVector<QVector<double>> values(cols.size());
+    QVector<bool> circular(cols.size(), false);
+    for (int c = 0; c < cols.size(); ++c) {
+        const TraceSpec &t = m_traces[cols[c]];
+        circular[c] = formatDef(t.fmt).circular;
+        if (!circular[c])
+            values[c] = traceValues(data, t.channel, t.fmt);
+    }
+
+    const int refIdx = (m_deltaRef >= 0 && m_deltaRef < m_markers.size() && m_markers[m_deltaRef].enabled)
+                           ? nearestIndex(data, m_markers[m_deltaRef].freqHz)
+                           : -1;
+
+    int row = -1;
+    for (int i = 0; i < m_markers.size(); ++i) {
+        if (!m_markers[i].enabled)
+            continue;
+        ++row;
+        const int idx = nearestIndex(data, m_markers[i].freqHz);
+        const bool isRef = (i == m_deltaRef);
+        const bool delta = (refIdx >= 0 && !isRef);
+
+        const QString freqText = delta
+            ? QStringLiteral("Δ %1").arg(si(data[idx].freqHz - data[refIdx].freqHz, QStringLiteral("Hz")))
+            : fmtHz(data[idx].freqHz);
+
+        QString id = QStringLiteral("M%1").arg(i + 1);
+        if (isRef)
+            id = QStringLiteral("Δref");
+        if (m_markers[i].tracking >= 0)
+            id += QStringLiteral(" ℃");
+        const auto put = [this, row](int column, const QString &text, const QColor &foreground,
+                                     const QColor &background) {
+            QTableWidgetItem *item = m_markerTable->item(row, column);
+            if (!item) {
+                item = new QTableWidgetItem;
+                m_markerTable->setItem(row, column, item);
+            }
+            item->setText(text);
+            item->setForeground(foreground);
+            item->setBackground(background);
+        };
+        // Readout in the colour of the curve it comes from, like the chart legend and the marker
+        // triangles. On the highlighted row the light theme uses a pale accent tint, so the
+        // (darkened) trace colours stay legible; the dark theme keeps the solid accent and gets the
+        // bright trace colours instead.
+        const bool selected = (i == m_activeMarker);
+        const bool dark = darkThemeActive();
+        const QColor rowBg = selected ? (dark ? QColor(0x2f, 0x6b, 0xff) : QColor(0xd8, 0xe4, 0xff))
+                                      : QColor(Qt::transparent);
+        const QColor textColor = darkThemeActive() ? themeColors().textBright : themeColors().text;
+        put(0, id, textColor, rowBg);
+        put(1, freqText, textColor, rowBg);
+        for (int c = 0; c < cols.size(); ++c) {
+            QString text;
+            if (circular[c]) {
+                // SMITH columns follow the Smith-chart readout format, POLAR ones read |Γ|∠φ.
+                const SmithReadout mode = (m_traces[cols[c]].fmt == Format::Smith)
+                                              ? m_smithReadout : SmithReadout::Lin;
+                text = markerZText(data[idx], m_traces[cols[c]].channel, mode);
+            } else if (delta) {
+                text = QStringLiteral("Δ %1")
+                           .arg(markerValueText(m_traces[cols[c]].fmt, values[c].value(idx, qQNaN()) - values[c].value(refIdx, qQNaN())));
+            } else {
+                text = markerValueText(m_traces[cols[c]].fmt, values[c].value(idx, qQNaN()));
+            }
+            const QColor traceColor = m_traces[cols[c]].color;
+            put(c + 2, text, selected && dark ? traceColor : onSurface(traceColor), rowBg);
+        }
+        m_rowToMarker << i;
+    }
+
+    // Column widths follow the new text right away, so the scroll bars appear as soon as the
+    // content no longer fits instead of one frame later. The panel height is left to its splitter:
+    // forcing a minimum height here kept it from shrinking and hid the scroll bars altogether.
+    m_markerTable->resizeColumnsToContents();
+
+    // Panel readout: "M1  455.000000 MHz" on the first line, then one line per trace in that
+    // trace's colour (the values themselves come from the table, so delta mode etc. stay in step).
+    if (m_markerSummary) {
+        const int activeRow = m_rowToMarker.indexOf(m_activeMarker);
+        if (activeRow < 0) {
+            m_markerSummary->clear();
+        } else {
+            const auto cellText = [&](int c) {
+                QTableWidgetItem *it = m_markerTable->item(activeRow, c);
+                return it ? it->text().toHtmlEscaped() : QString();
+            };
+            QString html = QStringLiteral("<span style=\"font-weight:600\">%1</span>&nbsp;&nbsp;%2")
+                               .arg(cellText(0), cellText(1));
+            for (int c = 2; c < m_markerTable->columnCount(); ++c) {
+                QString head;
+                if (QTableWidgetItem *h = m_markerTable->horizontalHeaderItem(c))
+                    head = h->text().toHtmlEscaped();
+                QString colour = QStringLiteral("#888888");
+                if (c - 2 < cols.size()) {
+                    const QColor trace = m_traces[cols[c - 2]].color;
+                    colour = (darkThemeActive() ? trace : onSurface(trace)).name();
+                }
+                html += QStringLiteral("<br><span style=\"color:%1\">%2&nbsp; %3</span>")
+                            .arg(colour, head, cellText(c));
+            }
+            m_markerSummary->setText(html);
+        }
+    }
+}

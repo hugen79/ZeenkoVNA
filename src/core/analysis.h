@@ -1,0 +1,150 @@
+#pragma once
+// Marker search and readout formatting (ported from WebVNA's analysis.ts and
+// display.ts). Pure math/formatting, no Qt Widgets.
+#include "formats.h"
+#include "sweep.h"
+
+enum class SearchMode { Max, Min, PeakLeft, PeakRight, ValleyLeft, ValleyRight };
+
+// Index search on a value array: global max/min, or the nearest peak/valley
+// to the left/right of `from`.
+int searchIndex(const QVector<double> &values, SearchMode mode, int from = 0);
+
+// Nearest sample index to a frequency (binary search on sorted data).
+int nearestIndex(const QVector<SweepPoint> &data, double freqHz);
+
+// Scalar marker readout: "-12.34 dB", "45.67°", "1.234", "12.3 nH", ...
+QString markerValueText(Format fmt, double v);
+
+// Smith-chart marker readout formats (WebVNA display.ts SMITH_READOUTS). The Smith chart lets the
+// user pick which representation the marker readout uses.
+enum class SmithReadout { Rlc, Rx, Gb, RpXp, RpLc, Lin, Log, ReIm };
+
+struct SmithReadoutDef {
+    SmithReadout id;
+    QString label;   // English source text (i18n key), e.g. "R + L/C"
+};
+
+const QVector<SmithReadoutDef> &smithReadouts();
+
+// Smith-chart marker readout in the chosen format:
+//   Rlc  "12.34 − j56.78 Ω (2.3 pF)"    Rx   "12.34 − j56.78 Ω"
+//   Gb   "8.1 mS + j3.2 mS"             RpXp "40.2 ∥ −j120.5 Ω"
+//   RpLc "40.2 Ω ∥ 1.4 pF"              Lin  "0.4321 ∠ −71.20°"
+//   Log  "−7.29 dB ∠ −71.20°"           ReIm "0.3214 − j0.4091"
+QString markerZText(const SweepPoint &p, bool isS11, SmithReadout mode = SmithReadout::Rlc);
+QString markerZText(const SweepPoint &p, int channel, SmithReadout mode = SmithReadout::Rlc);
+
+// Port extension measured from an ideal open/short reflection (LibreVNA algorithm):
+// round-trip delay from the unwrapped phase slope, plus the loss from |S11| vs √(f/fmax).
+struct PortExtension {
+    double delay = 0;     // round-trip delay (s)
+    double dcLossDb = 0;  // one-way DC loss (dB)
+    double lossDb = 0;    // one-way frequency-dependent loss (dB) at lossFreq
+    double lossFreq = 0;  // reference frequency (Hz)
+};
+PortExtension portExtensionMeasure(const QVector<Complex> &reflection, const QVector<double> &freqs);
+
+// Parse Touchstone .s1p/.s2p rows (RI/MA/DB, Hz/kHz/MHz/GHz) into sweep points.
+// reverseAvailable reports whether every parsed row contains both S12 and S22.
+bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *error,
+                     bool *reverseAvailable = nullptr);
+
+// Bandwidth analysis: contiguous band around the best match where SWR(S11) < threshold.
+struct SwrBand {
+    bool ok = false;        // false = the best SWR is already above the threshold
+    int best = 0;           // index of the best (lowest) SWR sample
+    double bestSwr = 0;
+    double low = 0, high = 0;  // band edges, interpolated between samples (Hz)
+    double bw = 0;             // high - low (Hz)
+    double pct = 0;            // 100 * bw / f(best)
+};
+SwrBand swrBand(const QVector<SweepPoint> &data, double threshold = 2.0);
+
+// Series/parallel resonance: S11 reactance crossing zero, linearly interpolated.
+struct Resonance {
+    double f = 0;
+    double r = 0;         // resistance at the crossing (Ω)
+    bool series = true;   // reactance rising through zero; false = falling (parallel)
+};
+QVector<Resonance> resonances(const QVector<SweepPoint> &data, int maxCount = 0);
+
+// Where a tracked-marker search starts: one step past the marker for the left/right
+// modes, so a marker already sitting on a peak or valley does not jump away.
+int trackingStartIndex(const QVector<SweepPoint> &data, double markerHz, SearchMode mode);
+
+// ---- Measure tab analyses (WebVNA src/lib/analysis.ts). "Unknown" fields are NaN. ----
+
+// Filter analysis on S21 (NanoVNA-Saver style): insertion loss, -3/-6/-60 dB edges,
+// centre, Q and shape factor.
+enum class FilterType { Bandpass, Bandstop, Lowpass, Highpass };
+struct FilterResult {
+    bool ok = false;
+    FilterType type = FilterType::Bandpass;
+    double peakHz = 0, peakDb = 0, insertionLoss = 0;
+    double centerHz = 0;                    // √(low3·high3)
+    double low3 = 0, high3 = 0, bw3 = 0;
+    double bw6 = 0, bw60 = 0;
+    double q = 0, shapeFactor = 0;          // bw60 / bw6
+};
+FilterResult filterAnalysis(const QVector<SweepPoint> &data);
+
+// Series crystal in a through fixture (S21): motional parameters.
+struct CrystalResult {
+    bool ok = false;
+    double fs = 0, fp = 0, rm = 0, lm = 0, cm = 0, cp = 0, q = 0;
+};
+CrystalResult crystalAnalysis(const QVector<SweepPoint> &data, double z0 = 50.0);
+
+// Cable from S11 of an open/shorted line: group delay -> length, |S11| -> loss.
+struct CableResult {
+    bool ok = false;
+    double electricalLength = 0, physicalLength = 0, delay = 0, lossDb = 0, lossPer100m = 0;
+};
+CableResult cableAnalysis(const QVector<SweepPoint> &data, double vf);
+
+// Series LC in the through path (S21 peak) or series LC shunted to ground (S21 notch).
+struct LcResonatorResult {
+    bool ok = false;
+    double f0 = 0, r = 0, l = 0, c = 0, q = 0, bw = 0;
+};
+LcResonatorResult lcResonator(const QVector<SweepPoint> &data, bool shunt, double z0 = 50.0);
+
+// One L-network solution, already formatted ("L 12.4 nH", "C 3.2 pF", or "—").
+struct LcSolution {
+    QString topology;
+    QString source;
+    QString series;
+    QString load;
+};
+// Up to four L-network solutions over the two topologies (WebVNA analysis.ts lcMatch()).
+QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0 = 50.0);
+
+// ---- Limit test (WebVNA display.ts limitAt()/evalLimit(), E5071C-style pass/fail) ----
+
+// A point on a limit line: stimulus in Hz, response in the tested trace's format units.
+struct LimitPoint {
+    double f = 0;
+    double value = 0;
+};
+// Value of a piecewise-linear limit line at f; NaN when f is outside the line's range.
+double limitAt(const QVector<LimitPoint> &points, double f);
+struct LimitOutcome {
+    bool pass = true;
+    int failed = 0;    // samples outside the limits
+    double worst = 0;  // largest violation (trace units); 0 when the trace passes
+};
+// Any sample above the upper line or below the lower line fails the trace.
+LimitOutcome evalLimit(const QVector<double> &values, const QVector<double> &freqs,
+                       const QVector<LimitPoint> &upper, const QVector<LimitPoint> &lower);
+
+// Two-element L-network that matches a load impedance to z0 at fHz (low-pass:
+// series L + shunt C, with the series element also cancelling the load reactance).
+struct MatchResult {
+    bool ok = false;
+    double seriesL = 0;  // H (series inductor, if positive)
+    double seriesC = 0;  // F (series capacitor, if the net reactance is capacitive)
+    double shuntC = 0;   // F
+    double shuntL = 0;   // H (alternative high-pass element)
+};
+MatchResult matchLc(const Complex &zLoad, double fHz, double z0 = 50.0);

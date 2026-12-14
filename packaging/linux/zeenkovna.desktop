@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ZeenkoVNA
+GenericName=Vector Network Analyser
+Comment=Vector network analyser for the nanoVNA-H/H4 and the LiteVNA
+Exec=ZeenkoVNA
+TryExec=ZeenkoVNA
+Icon=zeenkovna
+Terminal=false
+Categories=Science;Electronics;
+Keywords=VNA;nanoVNA;LiteVNA;Smith;S11;S21;antenna;
+StartupWMClass=ZeenkoVNA
