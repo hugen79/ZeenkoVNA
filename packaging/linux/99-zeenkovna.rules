@@ -1,8 +1,8 @@
-# ZeenkoVNA udev rules: LiteVNA / nanoVNA-H/H4 / LibreCAL
+# ZeenkoVNA udev rules: LiteVNA / nanoVNA-H/H4 / LibreVNA / LibreCAL
 #
 #   sudo cp 99-zeenkovna.rules /etc/udev/rules.d/
 #   sudo udevadm control --reload-rules
-#   sudo udevadm trigger --subsystem-match=tty
+#   sudo udevadm trigger --subsystem-match=tty --subsystem-match=usb
 #   # then unplug and replug the device
 #
 # MODE+GROUP  : members of dialout can read/write the port (add yourself: sudo usermod -aG dialout $USER)
@@ -19,6 +19,14 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE="0660"
 
 # LibreCAL (SCPI over CDC)         1209:4122
 SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4122", MODE="0660", GROUP="dialout", TAG+="uaccess", SYMLINK+="librecal", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
+
+# LibreVNA (USB bulk, protocol 14)  1209:4121 (pid.codes), also seen as 0483:4121 / 0483:564e.
+# The bulk interface has no tty node: the rule is on the usb device itself. Windows reaches it
+# through WinUSB; Linux/macOS use libusb-1.0 (no kernel driver). Without this rule the app cannot
+# open the device (permission denied), so the LibreVNA would not show up in the Port list.
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="4121", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="4121", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="564e", MODE="0660", GROUP="dialout", TAG+="uaccess"
 
 # STM32 DFU bootloader (raw USB device, used by the firmware updater through libusb).
 # The tty rules above do not apply: in DFU mode the device exposes no serial port.

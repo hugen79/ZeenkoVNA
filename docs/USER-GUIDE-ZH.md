@@ -7,7 +7,7 @@
 
 - 本说明书的 PDF 版本：[USER-GUIDE-ZH.pdf](USER-GUIDE-ZH.pdf)
 - English user guide: [USER-GUIDE-EN.md](USER-GUIDE-EN.md)（PDF：[USER-GUIDE-EN.pdf](USER-GUIDE-EN.pdf)）
-- Linux 编译/部署说明：[LINUX.md](LINUX.md)
+- Linux 编译/部署说明：[LINUX.md](LINUX.md)（英文：[LINUX-EN.md](LINUX-EN.md)）
 - 项目说明与构建：[../README.md](../README.md)
 
 ---
@@ -59,7 +59,7 @@ ZeenkoVNA 是一套面向业余与工程用途的矢量网络分析仪上位机�
 | nanoVNA-H | USB 串口（`ch>` 文本协议） | 101 | 10 kHz – 1.5 GHz（可手输到 2 GHz） | 中频带宽（固件菜单）、功率 0–3、`capture` 截图、`time` 设置时钟、固件 ≥7.0.1 可用掩码 `scan` 取设备校准数据、STM32 **DFU** 升级 |
 | nanoVNA-H4 | 同上 | 401 | 同上 | 同上，屏幕 480×320 |
 | LiteVNA | USB CDC（二进制协议） | 65535 | 10 kHz – 6.3 GHz | 中频平均、双段功率、通道模式、电池电压、RTC 寄存器、`0xEE` 截图、串口 bootloader 升级、设备校准（`DATA_MODE 3`） |
-| **LibreVNA** | **USB（WinUSB 批量传输，协议 14）** | **4501** | **10 MHz – 6 GHz** | **双端口四参数测量；中频带宽（按设备上报范围，常见 100 Hz–50 kHz）；输出功率；MCU 温度；12 项 SOLT 校准；待机触发扫描；`.vnafw` 升级** |
+| **LibreVNA** | **USB 批量传输（Windows 用 WinUSB，Linux/macOS 用 libusb-1.0，协议 14）** | **4501** | **10 MHz – 6 GHz** | **双端口四参数测量；中频带宽（按设备上报范围，常见 100 Hz–50 kHz）；输出功率；MCU 温度；12 项 SOLT 校准；待机触发扫描；`.vnafw` 升级** |
 | **LibreCAL** | **USB CDC（SCPI）** | — | — | **电子校准模块：单端口（Open/Short/Load）与双端口（12 项）电子校准，读取模块自带系数集（如 FACTORY）** |
 | 内置模拟器 | 无 | 201 | 按设置 | 合成被测件，含「LibreVNA 演示」双端口模拟 |
 

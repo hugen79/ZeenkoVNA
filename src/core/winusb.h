@@ -1,5 +1,5 @@
 #pragma once
-// Windows WinUSB bulk transport for LibreVNA.
+// USB bulk transport for the LibreVNA: WinUSB on Windows, libusb-1.0 on Linux and macOS.
 #include <QByteArray>
 #include <QString>
 #include <QStringList>

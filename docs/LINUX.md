@@ -1,6 +1,8 @@
 # 在 Linux 上构建、运行与连接设备
 
-本文覆盖：依赖安装 → 构建 → 运行 → **串口权限与 udev 规则（LiteVNA / nanoVNA / LibreCAL）** → 验证 → 常见问题。
+本文覆盖：依赖安装 → 构建 → 运行 → **串口权限与 udev 规则（LiteVNA / nanoVNA / LibreVNA / LibreCAL）** → 验证 → 常见问题。
+
+> English version: [LINUX-EN.md](LINUX-EN.md)
 
 实测环境：Ubuntu 24.04（x86_64）、GCC 13.3、Qt 6.4.2、CMake 3.28 —— `ctest` 全过，界面在 WSLg 下验证正常。
 
@@ -15,6 +17,7 @@
 | 构建 | ✅ | `build-linux.sh` 一条命令 |
 | 串口设备（扫描/校准/端口延伸/TDR…） | ✅ | 走 `Qt6::SerialPort`，设备是 `/dev/ttyACM*` |
 | LiteVNA / nanoVNA-H / nanoVNA-H4 | ✅ | 见第 5 节权限与规则 |
+| LibreVNA（双端口，USB 批量） | ✅ | 走 **libusb-1.0**（`src/core/winusb.cpp` 的非 Windows 分支；Windows 走 WinUSB），需要 `libusb-1.0-0-dev` 构建依赖和 `1209:4121` 的 udev 规则（见第 5 节） |
 | LibreCAL 电子校准 | ✅ | 它也是 **CDC 串口**（SCPI），不是 libusb |
 | 固件升级（DFU） | ✅ | 通过 libusb-1.0（需要 `libusb-1.0-0-dev` + DFU 的 udev 规则） |
 | 图标 / 桌面项 | ✅ | `cmake --install` 会装 `.desktop` + hicolor 图标 |
@@ -161,12 +164,13 @@ groups | tr ' ' '\n' | grep dialout
 
 ### 5.2 安装 udev 规则
 
-三个设备的 USB ID：
+各设备的 USB ID：
 
 | 设备 | VID:PID | 典型节点 | 备注 |
 |---|---|---|---|
 | LiteVNA | `04b4:0008` | `/dev/ttyACM0` | Cypress VID（不是 ST 的 0483） |
 | nanoVNA-H / H4 | `0483:5740` | `/dev/ttyACM0` | STM32 虚拟串口 |
+| LibreVNA | `1209:4121`（也出现过 `0483:4121` / `0483:564e`） | —（无 tty 节点） | USB 批量接口，经 libusb-1.0 访问；必须装下面的 usb 规则 |
 | LibreCAL | `1209:4122` | `/dev/ttyACM1` | pid.codes VID；SCPI over CDC |
 
 创建 `/etc/udev/rules.d/99-zeenkovna.rules`（**每行一条规则**，udev 不支持续行）：
@@ -185,6 +189,11 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", MODE="0660"
 # LibreCAL (SCPI over CDC)         1209:4122
 SUBSYSTEM=="tty", ATTRS{idVendor}=="1209", ATTRS{idProduct}=="4122", MODE="0660", GROUP="dialout", TAG+="uaccess", SYMLINK+="librecal", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_PORT_IGNORE}="1"
 
+# LibreVNA (USB bulk)           1209:4121 / 0483:4121 / 0483:564e
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="4121", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="4121", MODE="0660", GROUP="dialout", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="564e", MODE="0660", GROUP="dialout", TAG+="uaccess"
+
 # STM32 DFU bootloader (raw USB device, firmware updater)   0483:df11
 SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="df11", MODE="0660", GROUP="dialout", TAG+="uaccess"
 ```
@@ -200,7 +209,7 @@ sudo chmod 644 /etc/udev/rules.d/99-zeenkovna.rules     # 从 Windows 共享拷�
 
 ```bash
 sudo udevadm control --reload-rules
-sudo udevadm trigger --subsystem-match=tty
+sudo udevadm trigger --subsystem-match=tty --subsystem-match=usb
 # 然后重新插拔设备
 ```
 
@@ -251,7 +260,7 @@ sudo chmod 666 /dev/ttyACM0
 
 ```bash
 # 1) 设备是否被系统识别
-lsusb | grep -Ei "04b4:0008|0483:5740|1209:4122"
+lsusb | grep -Ei "04b4:0008|0483:5740|1209:4122|1209:4121|0483:4121|0483:564e"
 
 # 2) 内核是否创建了 tty 节点
 dmesg | tail -20 | grep -Ei "cdc_acm|ttyACM"
@@ -366,3 +375,7 @@ ls -l /dev/ttyACM*               # 出现后按第 5 节加 dialout 权限
 - 无 Win32 的 `WM_NCHITTEST`/`WM_NCCALCSIZE` 处理；拖动标题栏与右下角缩放改为纯 Qt 实现，
   行为一致，但窗口边缘没有原生 resize 边框（只有右下角）。
 - 图标来自 Qt 资源（`:/icons/…`），与 Windows 同一套；安装时另外装 `.desktop` 和 hicolor 图标。
+- **LibreVNA 的 USB 批量传输两个平台都支持**：Windows 走 WinUSB，Linux/macOS 走 libusb-1.0
+  （都在 `src/core/winusb.cpp`，`#ifdef _WIN32` 的两个分支），协议、校准、固件升级共用
+  `src/core/librevna/`。Linux 上不需要内核驱动，但需要 `libusb-1.0` 运行库和 5.2 节里
+  `1209:4121` 的 usb udev 规则，否则设备不会出现在 Port 列表里。

@@ -17,7 +17,7 @@ int main(int argc,char **argv)
     const QStringList devices=LibreVnaDevice::availableDevices();
     std::printf("LibreVNA devices: %d\n",int(devices.size()));
     for(const QString &s:devices) std::printf("  serial=%s\n",s.toUtf8().constData());
-    if(devices.isEmpty()){std::fprintf(stderr,"no WinUSB LibreVNA interface found\n");return 2;}
+    if(devices.isEmpty()){std::fprintf(stderr,"no LibreVNA USB interface found\n");return 2;}
     const QString serial = argc > 1 ? QString::fromLocal8Bit(argv[1]) : devices.first();
     if(!device.open(serial,&error)){std::fprintf(stderr,"open/handshake failed: %s\n",error.toUtf8().constData());return 3;}
     const DeviceInfo info=device.info();

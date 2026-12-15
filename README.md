@@ -4,7 +4,7 @@ A native Qt 6 desktop application for vector network analysers:
 
 - **nanoVNA-H / nanoVNA-H4** (USB serial, v1 text protocol)
 - **LiteVNA** (USB CDC, binary protocol)
-- **LibreVNA** (USB WinUSB bulk, two-port)
+- **LibreVNA** (USB bulk — WinUSB on Windows, libusb-1.0 on Linux/macOS — two-port)
 - **LibreCAL** electronic-calibration module (USB CDC, SCPI)
 
 It is a from-scratch C++20 / Qt 6 application. The device protocols and the analysis follow
@@ -21,7 +21,7 @@ solver uses parts of an MIT-licensed implementation.
 | nanoVNA-H | USB serial (v1 text protocol) | 101 | 10 kHz – 1.5 GHz (2 GHz tolerated) | IF bandwidth from the firmware menu, power 0–3, `capture` screenshot, `time` RTC, device-side calibration via the masked `scan` command (fw ≥ 7.0.1), STM32 **DFU** firmware update |
 | nanoVNA-H4 | USB serial (v1 text protocol) | 401 | 10 kHz – 1.5 GHz (2 GHz tolerated) | as above, 480 × 320 screen capture |
 | LiteVNA | USB CDC (binary protocol) | 65535 | 10 kHz – 6.3 GHz | IF averaging, two-band power, channel mode, battery gauge, RTC register, `0xEE` screenshot, serial-bootloader firmware update, device-side calibration (`DATA_MODE 3`) |
-| **LibreVNA** | **USB (WinUSB bulk, protocol 14)** | **4501** | **10 MHz – 6 GHz** | **full two-port measurement: S11/S21/S12/S22; IF bandwidth (100 Hz – 50 kHz), output power, MCU temperature; 12-term SOLT calibration; standby-triggered sweeps; `.vnafw` firmware update** |
+| **LibreVNA** | **USB bulk (WinUSB on Windows, libusb-1.0 on Linux/macOS, protocol 14)** | **4501** | **10 MHz – 6 GHz** | **full two-port measurement: S11/S21/S12/S22; IF bandwidth (100 Hz – 50 kHz), output power, MCU temperature; 12-term SOLT calibration; standby-triggered sweeps; `.vnafw` firmware update** |
 | **LibreCAL** | **USB CDC (SCPI)** | — | — | **electronic-calibration module: one-port (Open/Short/Load) and two-port (12-term) e-cal, reads its own coefficient sets (e.g. FACTORY)** |
 
 Anything the connected instrument cannot do is hidden from the UI — the Device panel of a nanoVNA
@@ -111,7 +111,7 @@ device.
 
 **Linux:** `sudo tar -xzf ZeenkoVNA-<version>-linux-x86_64.tar.gz -C /` and run `ZeenkoVNA`.
 For serial-port permissions without root, install the udev rule from `packaging/linux/` — see
-[docs/LINUX.md](docs/LINUX.md) for the distribution package names and details.
+[docs/LINUX.md](docs/LINUX.md) ([English](docs/LINUX-EN.md)) for the distribution package names and details.
 
 **macOS:** open the DMG and drag `ZeenkoVNA` to Applications.
 
@@ -123,7 +123,9 @@ shortcuts, troubleshooting and the licence notices.
 
 ## Building
 
-Requirements: Qt 6 with *Qt Serial Port*, CMake 3.21+, and a C++20 compiler.
+Requirements: Qt 6 with *Qt Serial Port*, CMake 3.21+, a C++20 compiler, and **libusb-1.0**
+(with pkg-config) on Linux and macOS — it drives the LibreVNA bulk transport and the DFU
+firmware updater.
 
 ### Windows x64 — MSVC (Visual Studio 2022)
 
@@ -180,12 +182,15 @@ Copy the udev rules so the VNA / LibreCAL serial ports are accessible without ro
 
 ```bash
 sudo cp packaging/linux/99-zeenkovna.rules /etc/udev/rules.d/
-sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tty
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tty --subsystem-match=usb
 ```
+
+On Linux and macOS the LibreVNA is opened through **libusb-1.0** (the same protocol code as the
+Windows WinUSB path) — no kernel driver is needed, just the rules above.
 
 The rule covers the nanoVNA, LiteVNA, **LibreVNA** (bulk USB) and LibreCAL ids. Step-by-step guide
 (dependencies per distribution, permissions, udev rules, verification, troubleshooting, WSL2):
-**[docs/LINUX.md](docs/LINUX.md)**.
+**[docs/LINUX.md](docs/LINUX.md)** ([English](docs/LINUX-EN.md)).
 
 ### macOS
 

@@ -7,7 +7,7 @@ Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 
 - PDF version of this guide: [USER-GUIDE-EN.pdf](USER-GUIDE-EN.pdf)
 - 中文使用说明书: [USER-GUIDE-ZH.md](USER-GUIDE-ZH.md) (PDF: [USER-GUIDE-ZH.pdf](USER-GUIDE-ZH.pdf))
-- Linux build/deploy guide: [LINUX.md](LINUX.md)
+- Linux build/deploy guide: [LINUX.md](LINUX.md) (English: [LINUX-EN.md](LINUX-EN.md))
 - Project overview and building: [../README.md](../README.md)
 
 ---
@@ -63,7 +63,7 @@ What it gives you:
 | nanoVNA-H | USB serial (`ch>` text protocol) | 101 | 10 kHz – 1.5 GHz (2 GHz by hand) | IF bandwidth from the firmware menu, power 0–3, `capture` screenshot, `time` clock, device-side calibration through the masked `scan` (fw ≥ 7.0.1), STM32 **DFU** update |
 | nanoVNA-H4 | as above | 401 | as above | as above, 480 × 320 screen |
 | LiteVNA | USB CDC (binary protocol) | 65535 | 10 kHz – 6.3 GHz | IF averaging, two-band power, channel mode, battery voltage, RTC register, `0xEE` screenshot, serial-bootloader update, device-side calibration (`DATA_MODE 3`) |
-| **LibreVNA** | **USB (WinUSB bulk, protocol 14)** | **4501** | **10 MHz – 6 GHz** | **two-port measurement of all four parameters; IF bandwidth (the device's own range, typically 100 Hz – 50 kHz); output power; MCU temperature; 12-term SOLT calibration; standby-triggered sweeps; `.vnafw` update** |
+| **LibreVNA** | **USB bulk (WinUSB on Windows, libusb-1.0 on Linux/macOS, protocol 14)** | **4501** | **10 MHz – 6 GHz** | **two-port measurement of all four parameters; IF bandwidth (the device's own range, typically 100 Hz – 50 kHz); output power; MCU temperature; 12-term SOLT calibration; standby-triggered sweeps; `.vnafw` update** |
 | **LibreCAL** | **USB CDC (SCPI)** | — | — | **electronic-calibration module: one-port (Open/Short/Load) and two-port (12-term) e-cal, reads its own coefficient sets (e.g. FACTORY)** |
 | Built-in simulator | none | 201 | from the settings | synthetic DUTs, including a “LibreVNA demo” two-port device |
 

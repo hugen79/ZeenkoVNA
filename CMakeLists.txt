@@ -5,6 +5,13 @@ if(WIN32)
     enable_language(RC)   # windres compiles res/zeenkovna.rc (exe icon + version info)
 endif()
 
+if(NOT WIN32)
+    # libusb-1.0 is the LibreVNA bulk transport (src/core/winusb.cpp) and the STM32 DFU firmware
+    # updater (src/dfu/dfuusb_libusb.cpp) on Linux and macOS.
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -57,6 +64,8 @@ target_link_libraries(vna_core PUBLIC Qt6::Core Qt6::SerialPort)
 
 if(WIN32)
     target_link_libraries(vna_core PUBLIC setupapi winusb)
+else()
+    target_link_libraries(vna_core PUBLIC PkgConfig::LIBUSB)
 endif()
 
 # --- DFU firmware upload: DfuSe protocol + Windows USB transports ---
@@ -75,8 +84,6 @@ if(WIN32)
     target_link_libraries(vna_dfu PUBLIC setupapi winusb)
 else()
     # libusb-1.0 drives the STM32 DFU bootloader through usbfs (see src/dfu/dfuusb_libusb.cpp).
-    find_package(PkgConfig REQUIRED)
-    pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
     target_link_libraries(vna_dfu PUBLIC PkgConfig::LIBUSB)
 endif()
 
@@ -187,16 +194,14 @@ target_link_libraries(tst_core PRIVATE vna_core vna_dfu)
 # placement can be checked without a QGuiApplication.
 target_include_directories(tst_core PRIVATE src/ui)
 add_test(NAME tst_core COMMAND tst_core)
-if(WIN32)
-    # Hardware probes are built and run explicitly.
-    add_executable(tst_librevna_hw EXCLUDE_FROM_ALL test/librevna_hw_smoke.cpp)
-    target_link_libraries(tst_librevna_hw PRIVATE vna_core)
-    target_include_directories(tst_librevna_hw PRIVATE src)
-    add_executable(tst_librecal_hw EXCLUDE_FROM_ALL test/librecal_hw_smoke.cpp)
-    target_link_libraries(tst_librecal_hw PRIVATE vna_core)
-    target_include_directories(tst_librecal_hw PRIVATE src)
-    add_executable(tst_ecal_hw EXCLUDE_FROM_ALL test/ecal_hw_smoke.cpp)
-    target_link_libraries(tst_ecal_hw PRIVATE vna_core)
-    target_include_directories(tst_ecal_hw PRIVATE src)
-endif()
+# Hardware probes are built and run explicitly (Linux/macOS need the udev rules for the USB devices).
+add_executable(tst_librevna_hw EXCLUDE_FROM_ALL test/librevna_hw_smoke.cpp)
+target_link_libraries(tst_librevna_hw PRIVATE vna_core)
+target_include_directories(tst_librevna_hw PRIVATE src)
+add_executable(tst_librecal_hw EXCLUDE_FROM_ALL test/librecal_hw_smoke.cpp)
+target_link_libraries(tst_librecal_hw PRIVATE vna_core)
+target_include_directories(tst_librecal_hw PRIVATE src)
+add_executable(tst_ecal_hw EXCLUDE_FROM_ALL test/ecal_hw_smoke.cpp)
+target_link_libraries(tst_ecal_hw PRIVATE vna_core)
+target_include_directories(tst_ecal_hw PRIVATE src)
 

@@ -346,19 +346,236 @@ void WinUsbDevice::drainUntilSilent(int quietMs, int totalMs)
 }
 #else
 #include "winusb.h"
+#include "log.h"
+#include <QElapsedTimer>
+#include <libusb.h>
 
-WinUsbDevice::~WinUsbDevice() = default;
-QStringList WinUsbDevice::findDevices(quint16, quint16) { return {}; }
+// Non-Windows bulk transport for the LibreVNA, on top of libusb-1.0. The rest of the driver
+// (protocol, register access, sweeps, firmware upload) is shared with the Windows WinUSB build.
 
-bool WinUsbDevice::open(quint16, quint16, const QString &, QString *error, quint8, quint8)
+namespace {
+// Default libusb context, created once. libusb is thread-safe per handle; the device lives on the
+// DeviceService worker thread.
+libusb_context *libusbContext()
 {
-    if (error)
-        *error = QStringLiteral("The WinUSB transport is unavailable on this platform.");
+    static libusb_context *ctx = [] {
+        libusb_context *c = nullptr;
+        if (libusb_init(&c) != 0)
+            return static_cast<libusb_context *>(nullptr);
+        return c;
+    }();
+    return ctx;
+}
+
+QString libusbErrorName(int code)
+{
+    const char *name = libusb_error_name(code);
+    return name ? QStringLiteral("libusb %1 (%2)").arg(code).arg(QLatin1String(name))
+                : QStringLiteral("libusb %1").arg(code);
+}
+
+QString deviceSerial(libusb_device *dev)
+{
+    libusb_device_descriptor dd{};
+    if (libusb_get_device_descriptor(dev, &dd) != 0 || dd.iSerialNumber == 0)
+        return {};
+    libusb_device_handle *h = nullptr;
+    if (libusb_open(dev, &h) != 0)
+        return {};
+    unsigned char buf[256];
+    const int n = libusb_get_string_descriptor_ascii(h, dd.iSerialNumber, buf, sizeof(buf));
+    libusb_close(h);
+    if (n <= 0)
+        return {};
+    return QString::fromLatin1(reinterpret_cast<const char *>(buf), n);
+}
+
+QString usbIds(quint16 vid, quint16 pid)
+{
+    return QStringLiteral("VID_%1&PID_%2")
+        .arg(vid, 4, 16, QLatin1Char('0'))
+        .arg(pid, 4, 16, QLatin1Char('0'));
+}
+} // namespace
+
+WinUsbDevice::~WinUsbDevice()
+{
+    close();
+}
+
+QStringList WinUsbDevice::findDevices(quint16 vid, quint16 pid)
+{
+    QStringList serials;
+    libusb_context *ctx = libusbContext();
+    if (!ctx)
+        return serials;
+    libusb_device **list = nullptr;
+    const ssize_t count = libusb_get_device_list(ctx, &list);
+    if (count < 0)
+        return serials;
+    for (ssize_t i = 0; i < count; ++i) {
+        libusb_device_descriptor dd{};
+        if (libusb_get_device_descriptor(list[i], &dd) != 0)
+            continue;
+        if (dd.idVendor != vid || dd.idProduct != pid)
+            continue;
+        const QString serial = deviceSerial(list[i]);
+        if (!serials.contains(serial))
+            serials << serial;
+    }
+    libusb_free_device_list(list, 1);
+    serials.sort();
+    return serials;
+}
+
+bool WinUsbDevice::open(quint16 vid, quint16 pid, const QString &serial, QString *error,
+                        quint8 outPipe, quint8 inPipe)
+{
+    close();
+    libusb_context *ctx = libusbContext();
+    if (!ctx) {
+        if (error)
+            *error = QStringLiteral("libusb could not be initialised.");
+        return false;
+    }
+    const QString id = usbIds(vid, pid);
+    libusb_device **list = nullptr;
+    const ssize_t count = libusb_get_device_list(ctx, &list);
+    if (count < 0) {
+        if (error)
+            *error = QStringLiteral("Could not enumerate USB devices: %1").arg(libusbErrorName(int(count)));
+        return false;
+    }
+    bool found = false;
+    QString firstError;
+    for (ssize_t i = 0; i < count; ++i) {
+        libusb_device_descriptor dd{};
+        if (libusb_get_device_descriptor(list[i], &dd) != 0)
+            continue;
+        if (dd.idVendor != vid || dd.idProduct != pid)
+            continue;
+        libusb_device_handle *h = nullptr;
+        const int rc = libusb_open(list[i], &h);
+        if (rc != 0) {
+            if (firstError.isEmpty())
+                firstError = QStringLiteral("Could not open the USB device (%1): %2").arg(id, libusbErrorName(rc));
+            continue;
+        }
+        found = true;
+        QString devSerial;
+        if (dd.iSerialNumber) {
+            unsigned char buf[256];
+            const int n = libusb_get_string_descriptor_ascii(h, dd.iSerialNumber, buf, sizeof(buf));
+            if (n > 0)
+                devSerial = QString::fromLatin1(reinterpret_cast<const char *>(buf), n);
+        }
+        if (!serial.isEmpty() && devSerial != serial) {
+            libusb_close(h);
+            continue;
+        }
+        // A kernel driver (usbfs aside) may claim the interface; ask libusb to detach it if needed.
+        libusb_set_auto_detach_kernel_driver(h, 1);
+        const int claimed = libusb_claim_interface(h, 0);
+        if (claimed != 0) {
+            if (firstError.isEmpty())
+                firstError = QStringLiteral("Could not claim the USB interface (%1): %2").arg(id, libusbErrorName(claimed));
+            libusb_close(h);
+            continue;
+        }
+        m_usb = h;
+        m_serial = devSerial;
+        m_outPipe = outPipe;
+        m_inPipe = inPipe;
+        libusb_free_device_list(list, 1);
+        logLine(LogLevel::Info, QStringLiteral("USB device %1 opened (bulk OUT %2 / IN %3)")
+                                    .arg(m_serial.isEmpty() ? QStringLiteral("(no serial)") : m_serial)
+                                    .arg(m_outPipe, 2, 16, QLatin1Char('0'))
+                                    .arg(m_inPipe, 2, 16, QLatin1Char('0')));
+        return true;
+    }
+    libusb_free_device_list(list, 1);
+    if (error) {
+        if (found && !serial.isEmpty())
+            *error = QStringLiteral("No USB device with serial %1 found (%2).").arg(serial, id);
+        else if (!firstError.isEmpty())
+            *error = firstError;
+        else
+            *error = QStringLiteral("No matching USB device found (%1).").arg(id);
+    }
     return false;
 }
 
-void WinUsbDevice::close() {}
-bool WinUsbDevice::write(const QByteArray &, QString *) { return false; }
-QByteArray WinUsbDevice::readChunk(int, QString *) { return {}; }
-void WinUsbDevice::drainUntilSilent(int, int) {}
+void WinUsbDevice::close()
+{
+    if (m_usb) {
+        auto *h = static_cast<libusb_device_handle *>(m_usb);
+        libusb_release_interface(h, 0);
+        libusb_close(h);
+        m_usb = nullptr;
+    }
+    m_serial.clear();
+}
+
+bool WinUsbDevice::write(const QByteArray &data, QString *error)
+{
+    if (!m_usb) {
+        if (error)
+            *error = QStringLiteral("The USB device is closed.");
+        return false;
+    }
+    if (data.isEmpty())
+        return true;
+    int transferred = 0;
+    const int rc = libusb_bulk_transfer(static_cast<libusb_device_handle *>(m_usb), m_outPipe,
+                                        reinterpret_cast<unsigned char *>(const_cast<char *>(data.constData())),
+                                        data.size(), &transferred, 2000);
+    if (rc == LIBUSB_ERROR_PIPE)
+        libusb_clear_halt(static_cast<libusb_device_handle *>(m_usb), m_outPipe);
+    if (rc != 0) {
+        if (error)
+            *error = QStringLiteral("USB bulk write failed: %1").arg(libusbErrorName(rc));
+        return false;
+    }
+    if (transferred != data.size()) {
+        if (error)
+            *error = QStringLiteral("USB bulk write wrote %1 of %2 bytes.").arg(transferred).arg(data.size());
+        return false;
+    }
+    return true;
+}
+
+QByteArray WinUsbDevice::readChunk(int timeoutMs, QString *error)
+{
+    if (!m_usb) {
+        if (error)
+            *error = QStringLiteral("The USB device is closed.");
+        return {};
+    }
+    unsigned char buffer[4096];
+    int got = 0;
+    // libusb treats 0 as "wait forever"; the Windows code also turns 0 into 1 ms.
+    const int rc = libusb_bulk_transfer(static_cast<libusb_device_handle *>(m_usb), m_inPipe, buffer,
+                                        sizeof(buffer), &got, qMax(1, timeoutMs));
+    if (rc == LIBUSB_ERROR_PIPE)
+        libusb_clear_halt(static_cast<libusb_device_handle *>(m_usb), m_inPipe);
+    if (rc == LIBUSB_ERROR_TIMEOUT)
+        return {};
+    if (rc != 0) {
+        if (error)
+            *error = QStringLiteral("USB bulk read failed: %1").arg(libusbErrorName(rc));
+        return {};
+    }
+    return QByteArray(reinterpret_cast<const char *>(buffer), got);
+}
+
+void WinUsbDevice::drainUntilSilent(int quietMs, int totalMs)
+{
+    QElapsedTimer total;
+    total.start();
+    while (total.elapsed() < totalMs) {
+        const int left = totalMs - int(total.elapsed());
+        if (left <= 0 || readChunk(qMin(quietMs, left)).isEmpty())
+            break;
+    }
+}
 #endif
