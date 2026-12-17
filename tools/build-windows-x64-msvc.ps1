@@ -132,7 +132,7 @@ if ($Package) {
             if (Test-Path $src) { Copy-Item $src $stage }
         }
     }
-    $zip = Join-Path $projectRoot "ZeenkoVNA-1.0-win64.zip"
+    $zip = Join-Path $projectRoot "ZeenkoVNA-1.2-win64.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
     Write-Host "package: $zip"

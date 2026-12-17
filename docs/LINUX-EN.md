@@ -275,6 +275,14 @@ sudo chmod 666 /dev/ttyACM0
 
 ---
 
+### AppImage package
+
+After building, run `./tools/make-appimage.sh` to produce
+`ZeenkoVNA-<version>-linux-x86_64.AppImage` in the repository root. It bundles Qt 6, libusb and the
+xcb/offscreen platform plugins, so nothing has to be installed — only the udev rules from section
+5.2 are needed for serial/USB access. On systems without FUSE run it with
+`--appimage-extract-and-run`.
+
 ## 6. Verifying the connection
 
 ```bash

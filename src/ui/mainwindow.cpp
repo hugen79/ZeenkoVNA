@@ -99,7 +99,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.0"
+#define APP_VERSION "1.2"
 #endif
 
 namespace {
@@ -5818,22 +5818,21 @@ void MainWindow::toggleConnect()
     m_openDiscard = false;
     m_resumeContinuousAfterReconnect = false;
 
-    // Preserve an explicit USB selection even if the device disappears during refresh.
-    const QString previous = m_portCombo->currentData().toString();
     refreshPorts();
-    const QString selected = previous.startsWith(QLatin1String("usb:"))
-        ? previous : m_portCombo->currentData().toString();
+    // Use what the (possibly rebuilt) list actually offers; a port that disappeared with the lost
+    // device must not be tried again instead of whatever is plugged in now.
+    const QString selected = m_portCombo->currentData().toString();
+    // Probe the selected port first, then every other listed port whatever its kind. After a device
+    // is unplugged mid-scan the combo's selection falls back to a serial port while the replacement
+    // hardware can be a LibreVNA (USB) - and a stale USB selection can hide a serial device. Only
+    // probing the selected port's transport made Connect fail in exactly that case.
     QStringList candidates;
-    if (selected.startsWith(QLatin1String("usb:"))) {
+    if (!selected.isEmpty())
         candidates.append(selected);
-    } else {
-        if (!selected.isEmpty())
-            candidates.append(selected);
-        for (int i = 0; i < m_portCombo->count(); ++i) {
-            const QString port = m_portCombo->itemData(i).toString();
-            if (!port.isEmpty() && port != selected && !port.startsWith(QLatin1String("usb:")))
-                candidates.append(port);
-        }
+    for (int i = 0; i < m_portCombo->count(); ++i) {
+        const QString port = m_portCombo->itemData(i).toString();
+        if (!port.isEmpty() && port != selected)
+            candidates.append(port);
     }
     if (candidates.isEmpty()) {
         m_connectButton->setChecked(false);

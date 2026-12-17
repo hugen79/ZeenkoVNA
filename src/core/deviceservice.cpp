@@ -80,6 +80,7 @@ bool DeviceService::checkLink(bool force, bool expectedRestart)
     m_libre = false;
     m_reverse = false;
     m_kind = int(VnaKind::Unknown);
+    m_deadSweeps = 0;
     if (expectedRestart) {
         emit deviceRestarting(m_port);
     } else {
@@ -146,6 +147,7 @@ bool DeviceService::open(const QString &port, QString *error)
                              || (dynamic_cast<NanoVna *>(m_device.get())
                                  && dynamic_cast<NanoVna *>(m_device.get())->supportsDeviceCal());
         m_deviceCalAppliedValid = false;   // a freshly opened device has to be told again
+        m_deadSweeps = 0;
         if (auto *libre = dynamic_cast<LibreVnaDevice *>(m_device.get())) {
             m_powerDbm = libre->powerDbm();
             m_temperatureC = libre->temperatureC();
@@ -193,6 +195,7 @@ bool DeviceService::openSimulator(int dut, QString *error)
         m_reverse = false;
         m_deviceCalCapable = false;
         m_deviceCalAppliedValid = false;
+        m_deadSweeps = 0;
         m_kind = int(VnaKind::Simulator);
         m_open = m_device->isOpen();
         {
@@ -294,6 +297,12 @@ void DeviceService::requestOpen(const QStringList &ports)
                 m_libre = m_device->isLibreVna();
                 m_reverse = m_device->supportsReverseParameters();
                 m_kind = int(m_libre ? VnaKind::LibreVNA : m_lite ? VnaKind::LiteVNA : VnaKind::NanoVNA);
+                m_twoPortDemo = false;
+                m_deviceCalCapable = dynamic_cast<LiteVna *>(m_device.get()) != nullptr
+                                     || (dynamic_cast<NanoVna *>(m_device.get())
+                                         && dynamic_cast<NanoVna *>(m_device.get())->supportsDeviceCal());
+                m_deviceCalAppliedValid = false;
+                m_deadSweeps = 0;
                 refreshStats();
                 m_open = m_device->isOpen();
                 {

@@ -95,12 +95,13 @@ controls disappear as soon as real hardware is connected.
 
 ## Download and install
 
-Release assets are built for Windows x64, Linux x86_64 and macOS (see the Releases page):
+Release assets are built for Windows x64, Linux x86_64 (tar.gz and AppImage) and macOS (see the Releases page):
 
 | Platform | Asset | Notes |
 |---|---|---|
 | Windows x64 | `ZeenkoVNA-<version>-win64.7z` | Self-contained: Qt 6 DLLs, `platforms/qwindows.dll`, `styles/qmodernwindowsstyle.dll` and the Visual C++ runtime. Windows 11 extracts 7z natively; older Windows needs [7-Zip](https://www.7-zip.org/) |
 | Linux x86_64 | `ZeenkoVNA-<version>-linux-x86_64.tar.gz` | Installs to `/usr` with the desktop entry and icons; needs the distribution's Qt 6, Qt Serial Port and libusb packages |
+| Linux x86_64 (AppImage) | `ZeenkoVNA-<version>-linux-x86_64.AppImage` | Single file, no installation: bundles Qt 6, libusb and the xcb/offscreen platform plugins; needs FUSE (use `--appimage-extract-and-run` where FUSE is unavailable) |
 | macOS x86_64 | `ZeenkoVNA-<version>-macos.dmg` | App bundle; runs on Apple Silicon through Rosetta |
 
 **Windows:** extract to a directory you can write to and run `ZeenkoVNA.exe`. The first start
@@ -110,6 +111,8 @@ install the driver from the LibreVNA software package only if the device appears
 device.
 
 **Linux:** `sudo tar -xzf ZeenkoVNA-<version>-linux-x86_64.tar.gz -C /` and run `ZeenkoVNA`.
+Or run the AppImage directly: `chmod +x ZeenkoVNA-<version>-linux-x86_64.AppImage && ./ZeenkoVNA-<version>-linux-x86_64.AppImage`
+(it still needs the udev rule for serial/USB access).
 For serial-port permissions without root, install the udev rule from `packaging/linux/` — see
 [docs/LINUX.md](docs/LINUX.md) ([English](docs/LINUX-EN.md)) for the distribution package names and details.
 
@@ -186,7 +189,12 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tt
 ```
 
 On Linux and macOS the LibreVNA is opened through **libusb-1.0** (the same protocol code as the
-Windows WinUSB path) — no kernel driver is needed, just the rules above.
+Windows WinUSB path) — no kernel driver is needed, just the rules above. The AppImage bundles
+libusb and Qt, so it needs only the udev rule:
+
+```bash
+./tools/make-appimage.sh    # after ./build-linux.sh; downloads linuxdeploy and the runtime on first use
+```
 
 The rule covers the nanoVNA, LiteVNA, **LibreVNA** (bulk USB) and LibreCAL ids. Step-by-step guide
 (dependencies per distribution, permissions, udev rules, verification, troubleshooting, WSL2):

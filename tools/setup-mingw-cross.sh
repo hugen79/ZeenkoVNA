@@ -7,8 +7,9 @@
 #   1. apt: mingw-w64, wine64, clang/lld (kept for reference), python3-pip
 #   2. wine wrapper + binfmt_misc registration so PE binaries can be executed directly
 #   3. aqtinstall (pip) + Qt 6.10.3 win64_mingw (qtbase, qtserialport) in /opt/Qt
-#   4. wrapper scripts in front of the Qt tools (moc/rcc/uic): Qt's -h/--version output hangs
-#      under wine, so the wrappers answer those flags and forward everything else to wine
+#   4. wrapper scripts in front of the Qt tools (moc/rcc/uic/cmake_automoc_parser): Qt's
+#      -h/--version output hangs under wine, so the wrappers answer those flags and forward
+#      everything else to wine
 #
 # The Qt kit location can be changed with QT_ROOT (default /opt/Qt).
 # Requires network access to an apt mirror and to a Qt mirror (mirrors.aliyun.com/qt is used; set
@@ -61,7 +62,7 @@ fi
 echo "== 4/4 tool wrappers (wine) =="
 K="$QT_ROOT/$QT_VERSION/mingw_64"
 WINE_BIN="$(command -v wine64 || echo /usr/lib/wine/wine64)"
-for t in rcc moc uic; do
+for t in rcc moc uic cmake_automoc_parser; do
     # The first run moves the real exe aside; later runs only refresh the wrapper.
     if [ ! -f "$K/bin/$t-real.exe" ]; then
         mv "$K/bin/$t.exe" "$K/bin/$t-real.exe"

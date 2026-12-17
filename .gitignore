@@ -38,3 +38,10 @@ build-windows-arm64/
 dist-win-arm64/
 dist-msvc-cross/
 dist-msvc-cross-size/
+
+# release staging / packaging tools
+/.appimage-tools/
+/dist-appimage/
+*.AppImage
+/ZeenkoVNA-*.tar.gz
+/ZeenkoVNA-*.7z

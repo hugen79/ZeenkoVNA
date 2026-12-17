@@ -21,12 +21,18 @@ jobs:
             qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev libusb-1.0-0-dev \
             || sudo apt-get install -y build-essential cmake pkg-config \
             qt6-base-dev qt6-serialport-dev libgl1-mesa-dev libusb-1.0-0-dev
+          sudo apt-get install -y squashfs-tools patchelf
+          sudo apt-get install -y qt6-base-dev-tools qmake6 || sudo apt-get install -y qt6-base-dev-tools || true
       - name: Build, test and package
         run: ./build-linux.sh --package
+      - name: Build AppImage
+        run: ./tools/make-appimage.sh
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: ZeenkoVNA-*-linux-x86_64.tar.gz
+          path: |
+            ZeenkoVNA-*-linux-x86_64.tar.gz
+            ZeenkoVNA-*-linux-x86_64.AppImage
           if-no-files-found: error
 
   windows:
@@ -102,14 +108,29 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            First public release. Qt 6 desktop VNA app for nanoVNA-H/H4, LiteVNA, LibreVNA.
+            ZeenkoVNA 1.2 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+
+            Changes in this release:
+
+            - **Fixed** Connect after a device was lost mid-sweep. The port fallback no longer assumes
+              the transport of the previously selected port, so a serial nanoVNA/LiteVNA or a USB
+              LibreVNA is found again (old-protocol LibreVNA units are reached for firmware updates too).
+            - **Fixed** the "Use device's own calibration" option (LiteVNA DATA_MODE 3 / nanoVNA
+              masked scan) missing from the calibration panel after connecting through the GUI.
+            - **LibreVNA on Linux and macOS** through libusb-1.0 (Windows keeps using WinUSB); the Linux
+              udev rule covers the LibreVNA USB ids.
+            - **Linux AppImage** added.
+            - Documentation: `docs/LINUX.md` / `docs/LINUX-EN.md`, manuals regenerated.
 
             Assets:
 
             - **Windows x64** (MSVC ABI): `ZeenkoVNA-<version>-win64.7z` — extract with 7-Zip,
               run `ZeenkoVNA.exe`. Self-contained (Qt DLLs and VC runtime included).
-            - **Linux x86_64**: `ZeenkoVNA-<version>-linux-x86_64.tar.gz` — `sudo tar -xzf … -C /`,
+            - **Linux x86_64**: `ZeenkoVNA-<version>-linux-x86_64.tar.gz` — `sudo tar -xzf … -C /`;
               needs the distribution's Qt 6, Qt Serial Port and libusb packages.
+            - **Linux x86_64 AppImage**: `ZeenkoVNA-<version>-linux-x86_64.AppImage` — single file,
+              bundles Qt 6 and libusb; `chmod +x` and run (use `--appimage-extract-and-run` where FUSE
+              is unavailable). The udev rule is still needed for serial/USB access.
             - **macOS x86_64**: `ZeenkoVNA-<version>-macos.dmg` — open the image and drag
               `ZeenkoVNA` to Applications (runs on Apple Silicon through Rosetta).
 
