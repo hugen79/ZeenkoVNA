@@ -77,7 +77,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.1-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.2.2-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).

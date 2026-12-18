@@ -72,7 +72,7 @@ ZeenkoVNA 是一套面向业余与工程用途的矢量网络分析仪上位机�
 
 ### Windows（推荐）
 
-1. 解压 `ZeenkoVNA-1.2.1-win64.7z` 到任意目录（不要放在需要管理员权限的路径）。
+1. 解压 `ZeenkoVNA-1.2.2-win64.7z` 到任意目录（不要放在需要管理员权限的路径）。
    Windows 11 的文件资源管理器可直接打开 7z；较早的系统用 [7-Zip](https://www.7-zip.org/) 解压。
 2. 双击 `ZeenkoVNA.exe`。首次启动会创建配置（注册表 `HKCU\Software\ZeenKo\ZeenkoVNA`）。
 3. nanoVNA/LiteVNA 首次连接时 Windows 会自动装好 USB 串口驱动；**LibreVNA 的 WinUSB 驱动通常由 Windows 自带**（设备会自行绑定），一般无需另装；只有当设备管理器里把它显示成未知设备时，才需要安装 LibreVNA 官方软件包中的驱动。

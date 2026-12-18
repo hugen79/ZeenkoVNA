@@ -392,10 +392,19 @@ public:
     int dataDownloads = 0;
     int uploads = 0;
     int statusReads = 0;
+    int aborts = 0;
+    // A bootloader that reports DNBUSY for a while, with a deliberately huge bwPollTimeout (the
+    // STM32F072 does this on some USB ports), and/or stalls the status pipe while busy.
+    int busyReads = 0;
+    int busyPollMs = 5000;
+    int stallReads = 0;
+    bool manifestOnLeave = false;
+    int manifestReads = 0;
     int transfers() const { return setAddresses + dataDownloads + uploads + erases + statusReads; }
 
     bool out(quint8 request, quint16 value, const QByteArray &data) override
     {
+        stall = false;
         switch (request) {
         case 0x01:  // DNLOAD
             if (data.isEmpty()) {  // zero-length download: manifest and run
@@ -429,7 +438,9 @@ public:
                 return true;
             }
         case 0x04:  // CLRSTATUS
+            return true;
         case 0x06:  // ABORT
+            ++aborts;
             return true;
         default:
             return false;
@@ -439,12 +450,36 @@ public:
     bool in(quint8 request, quint16 value, int length, QByteArray *data) override
     {
         Q_UNUSED(value);
+        stall = false;
         if (request == 0x03) {  // GETSTATUS
             ++statusReads;
             if (manifested) {
+                if (manifestOnLeave) {
+                    // The F072-style bootloader keeps answering in dfuMANIFEST until the host stops
+                    // polling it; the F303 resets straight away (the old branch below).
+                    *data = QByteArray(6, '\0');
+                    (*data)[4] = 0x07;  // dfuMANIFEST
+                    ++manifestReads;
+                    return true;
+                }
                 // After the manifest download the real device resets, so the handle stops answering.
                 error = QStringLiteral("device reset");
                 return false;
+            }
+            if (stallReads > 0) {   // a busy bootloader STALLing the status pipe, as some do
+                --stallReads;
+                stall = true;
+                error = QStringLiteral("control pipe stalled");
+                return false;
+            }
+            if (busyReads > 0) {    // still erasing/writing: DNBUSY with the reported poll timeout
+                --busyReads;
+                *data = QByteArray(6, '\0');
+                (*data)[1] = char(busyPollMs & 0xff);
+                (*data)[2] = char((busyPollMs >> 8) & 0xff);
+                (*data)[3] = char((busyPollMs >> 16) & 0xff);
+                (*data)[4] = 0x04;  // dfuDNBUSY
+                return true;
             }
             *data = QByteArray(6, '\0');   // no error, no poll delay, dfuIDLE
             (*data)[4] = 0x02;
@@ -1671,6 +1706,43 @@ int main()
         DfuSe autoDfu(autoMock);
         check(autoDfu.write(img, false) && autoMock.manifested && autoDfu.restarted(),
               "dfu: a default update restarts the device when it is done");
+    }
+
+    // 25b. DfuSe fast polling (dfu-util ":fast"): do not sleep the bwPollTimeout the bootloader
+    // reports, retry a stalled status request, and wait for a busy bootloader instead of aborting
+    // its erase (an ABORT during an STM32F072 page erase leaves it stuck in dfuDNBUSY).
+    {
+        MockDfuTransport busy;
+        busy.busyReads = 5;
+        busy.busyPollMs = 60000;   // sleeping this would take six seconds per status wait
+        busy.stallReads = 1;
+        DfuSe fast(busy);
+        FirmwareImage img;
+        FirmwareSegment seg;
+        seg.address = MockDfuTransport::kBase;
+        seg.data = QByteArray(300, '\x5A');
+        img.segments << seg;
+        QElapsedTimer timer;
+        timer.start();
+        const bool ok = fast.write(img, false, false);
+        check(ok, qPrintable(QStringLiteral("dfu: write survives busy status and a stalled request: ")
+                             + fast.error()));
+        check(timer.elapsed() < 1000,
+              "dfu: the device-reported poll timeout is not slept (fast polling)");
+        check(busy.aborts == 0, "dfu: a busy bootloader is waited for, not aborted");
+    }
+
+    // 25c. DfuSe leave(): stop polling at the first dfuMANIFEST like dfu-util's ":leave". The
+    // F072 bootloader only jumps once the host stops polling; the old 2 s loop kept it in DFU.
+    {
+        MockDfuTransport mock;
+        mock.manifestOnLeave = true;
+        DfuSe dfu(mock);
+        check(dfu.leave(MockDfuTransport::kBase) && !dfu.restarted(),
+              "dfu: a bootloader left in dfuMANIFEST is not reported as restarted yet");
+        check(mock.manifestReads == 1,
+              qPrintable(QStringLiteral("dfu: leave() stops polling at the first dfuMANIFEST (got %1)")
+                             .arg(mock.manifestReads)));
     }
 
     // 24. Factory defaults: the constructor and "Reset all settings" must agree on them

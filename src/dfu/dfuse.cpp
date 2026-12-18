@@ -1,9 +1,19 @@
 #include "dfuse.h"
+#include <QElapsedTimer>
 #include <QThread>
 #include <algorithm>
 
 enum Request { DETACH, DNLOAD, UPLOAD, GETSTATUS, CLRSTATUS, GETSTATE, ABORT };
-enum State { dfuIDLE = 2, dfuDNLOAD_SYNC = 3, dfuDNBUSY = 4, dfuDNLOAD_IDLE = 5, dfuERROR = 10 };
+enum State { dfuIDLE = 2, dfuDNLOAD_SYNC = 3, dfuDNBUSY = 4, dfuDNLOAD_IDLE = 5,
+             dfuMANIFEST_SYNC = 6, dfuMANIFEST = 7, dfuMANIFEST_WAIT_RESET = 8, dfuERROR = 10 };
+
+// The status loop does not sleep the bwPollTimeout the bootloader reports (dfu-util's ":fast"
+// mode). The STM32F072 bootloader of the NanoVNA-H reports timeouts that make dfu-util take
+// minutes through some USB ports; polling straight away finishes the same erase in seconds.
+// A stalled status request (the bootloader busy while the pipe is STALLed) is retried a few
+// times, as dfu-util does. The time limit still prevents an endless loop on a wedged device.
+constexpr int kStatusTimeoutMs = 10000;
+constexpr int kStallRetries = 3;
 
 static QString statusText(int s)
 {
@@ -47,35 +57,73 @@ bool DfuSe::status(Status *s)
 
 bool DfuSe::idle()
 {
-    for (int tries = 0; tries < 5; ++tries) {
+    // Clear an error and abort leftover states, but never ABORT an erase/write that is still in
+    // progress: on the STM32F072 that leaves the bootloader stuck in dfuDNBUSY until a power cycle.
+    // Wait for it instead (fast polling, with the same stall tolerance as download()).
+    QElapsedTimer timer;
+    timer.start();
+    int stalls = 0;
+    bool aborted = false;
+    for (;;) {
+        if (timer.elapsed() > kStatusTimeoutMs)
+            return fail("the bootloader does not return to idle (unplug and re-plug it if the update does not finish)");
         Status s;
-        if (!status(&s))
+        if (!status(&s)) {
+            if (m_t.stall && stalls < kStallRetries) {
+                ++stalls;
+                continue;
+            }
             return false;
-        if (s.state == dfuIDLE)
+        }
+        if (s.state == dfuIDLE) {
+            // dfu-util's dfu_abort_to_idle() waits the bwPollTimeout reported by the status after
+            // the abort before going on (e.g. into the leave sequence). Without that wait the
+            // STM32F072 bootloader can remain in DFU after the leave request.
+            if (aborted && s.pollMs > 0)
+                QThread::msleep(s.pollMs);
+            m_error.clear();
             return true;
-        m_t.out(s.state == dfuERROR ? CLRSTATUS : ABORT, 0, {});
+        }
+        if (s.state == dfuERROR) {
+            m_t.out(CLRSTATUS, 0, {});
+            continue;
+        }
+        if (s.state == dfuDNBUSY || s.state == dfuDNLOAD_SYNC)
+            continue;   // an operation from before is still finishing
+        m_t.out(ABORT, 0, {});
+        aborted = true;
     }
-    return fail("the bootloader does not return to idle");
 }
 
-// Download request, then poll GETSTATUS until the bootloader has done the work.
+// Download request, then poll GETSTATUS until the bootloader has done the work. The reported
+// bwPollTimeout is deliberately not slept (dfu-util's ":fast"); see the comment on the constants.
 bool DfuSe::download(quint16 block, const QByteArray &data)
 {
     if (!m_t.out(DNLOAD, block, data))
         return fail("download request failed");
-    for (int tries = 0; tries < 200; ++tries) {
+    QElapsedTimer timer;
+    timer.start();
+    int stalls = 0;
+    for (;;) {
+        if (timer.elapsed() > kStatusTimeoutMs)
+            return fail("the bootloader stays busy (unplug and re-plug it if the update does not finish)");
         Status s;
-        if (!status(&s))
+        if (!status(&s)) {
+            if (m_t.stall && stalls < kStallRetries) {
+                ++stalls;
+                continue;
+            }
             return false;
+        }
         if (s.status != 0)
             return fail("bootloader: " + statusText(s.status));
-        if (s.state == dfuDNLOAD_IDLE || s.state == dfuIDLE)
+        if (s.state == dfuDNLOAD_IDLE || s.state == dfuIDLE) {
+            m_error.clear();   // a retried stall is not an error of the operation
             return true;
+        }
         if (s.state != dfuDNBUSY && s.state != dfuDNLOAD_SYNC)
             return fail(QString("unexpected bootloader state %1").arg(s.state));
-        QThread::msleep(std::clamp(s.pollMs, 1, 1000));
     }
-    return fail("the bootloader stays busy");
 }
 
 bool DfuSe::command(const QByteArray &payload)
@@ -207,17 +255,37 @@ bool DfuSe::leave(quint32 address)
     m_restarted = false;
     if (!idle() || !setAddress(address))
         return false;
-    m_t.out(DNLOAD, 2, {});  // zero-length download: manifest and start the firmware
-    // The device resets while the manifest phase is polled, so a status read that stops working is
-    // the success case (the reference implementation waits for exactly that). Keep polling for a moment: a bootloader
-    // that keeps answering simply did not restart, which restarted() reports.
-    for (int tries = 0; tries < 40; ++tries) {
-        QByteArray ignore;
-        if (!m_t.in(GETSTATUS, 0, 6, &ignore)) {
+    if (!m_t.out(DNLOAD, 2, {}))  // zero-length download: manifest and start the firmware
+        return fail("leave request failed");
+    // Match dfu-util's ":fast" leave loop: after the zero-length download, poll GETSTATUS
+    // without sleeping while the bootloader is busy, and stop as soon as it reports dfuMANIFEST
+    // (or the device is gone). A stalled status request is retried up to three times without a
+    // sleep, again like dfu-util's fast mode.
+    QElapsedTimer timer;
+    timer.start();
+    int stalls = 0;
+    for (;;) {
+        if (timer.elapsed() > kStatusTimeoutMs)
+            return fail("the bootloader does not leave DFU mode");
+        Status s;
+        if (!status(&s)) {
+            if (m_t.stall) {
+                if (stalls < kStallRetries) {
+                    ++stalls;
+                    continue;
+                }
+                return false;
+            }
             m_restarted = true;   // gone: the new firmware is running
             break;
         }
-        QThread::msleep(50);
+        if (s.state == dfuMANIFEST || s.state == dfuMANIFEST_SYNC || s.state == dfuMANIFEST_WAIT_RESET)
+            break;
+        if (s.state == dfuIDLE || s.state == dfuDNLOAD_IDLE)
+            break;
+        if (s.state == dfuERROR)
+            return fail("bootloader: " + statusText(s.status));
+        // busy: poll again immediately (dfu-util ":fast" does not wait the reported timeout)
     }
     return true;
 }

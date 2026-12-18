@@ -259,7 +259,8 @@ sudo chmod 666 /dev/ttyACM0
 ### AppImage 包
 
 构建完成后运行 `./tools/make-appimage.sh`，会在仓库根目录生成
-`ZeenkoVNA-<版本>-x86_64.AppImage`。它自带 Qt 6、libusb 和 xcb/offscreen 平台插件，不需要安装；
+`ZeenkoVNA-<版本>-x86_64.AppImage`。它自带 Qt 6、libusb 和 xcb/offscreen 平台插件，不需要安装
+（在 Ubuntu 22.04 上构建，glibc 2.35 及以上的系统可运行）；
 只需要 5.2 节里对应的 udev 规则（串口/LibreVNA 的 USB 权限）。没有 FUSE 的环境用
 `--appimage-extract-and-run` 运行。
 

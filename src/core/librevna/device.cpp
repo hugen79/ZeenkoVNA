@@ -459,7 +459,7 @@ QVector<SweepPoint> LibreVnaDevice::sweep(double startHz,double stopHz,int point
         while (contiguous < points && have[contiguous])
             ++contiguous;
         if (contiguous > 0 && wantsPartial(contiguous))
-            m_partial(out.sliced(0, contiguous));
+            m_partial(out.mid(0, contiguous));
     }
     pause();
     if (error)

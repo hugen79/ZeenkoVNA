@@ -117,6 +117,7 @@ public:
         const int rc = libusb_control_transfer(m_handle, kOutRequest, request, value, quint16(m_interface),
                                               reinterpret_cast<unsigned char *>(const_cast<char *>(data.constData())),
                                               quint16(data.size()), kTimeoutMs);
+        stall = (rc == LIBUSB_ERROR_PIPE);
         if (rc < 0) {
             error = QStringLiteral("control transfer %1 failed: %2").arg(request).arg(usbError(rc));
             return false;
@@ -130,6 +131,7 @@ public:
         const int rc = libusb_control_transfer(m_handle, kInRequest, request, value, quint16(m_interface),
                                               reinterpret_cast<unsigned char *>(data->data()),
                                               quint16(length), kTimeoutMs);
+        stall = (rc == LIBUSB_ERROR_PIPE);
         if (rc < 0) {
             data->clear();
             error = QStringLiteral("control transfer %1 failed: %2").arg(request).arg(usbError(rc));

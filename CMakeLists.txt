@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ZeenkoVNA VERSION 1.2.1 LANGUAGES CXX)
+project(ZeenkoVNA VERSION 1.2.2 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)   # windres compiles res/zeenkovna.rc (exe icon + version info)
@@ -26,7 +26,15 @@ if(NOT DEFINED CMAKE_PREFIX_PATH)
 endif()
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets SerialPort PrintSupport)
-qt_standard_project_setup()
+if(COMMAND qt_standard_project_setup)
+    qt_standard_project_setup()
+else()
+    # Qt 6.2 (e.g. Ubuntu 22.04, the oldest supported LTS whose Qt we build the AppImage with)
+    # has no qt_standard_project_setup(); enable the same defaults by hand.
+    set(CMAKE_AUTOMOC ON)
+    set(CMAKE_AUTOUIC ON)
+    set(CMAKE_AUTORCC ON)
+endif()
 
 if(MSVC)
     add_compile_options(/utf-8 /W3)

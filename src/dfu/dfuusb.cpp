@@ -167,9 +167,13 @@ public:
         WINUSB_SETUP_PACKET p{0x21, request, value, 0, USHORT(data.size())};
         ULONG done = 0;
         if (WinUsb_ControlTransfer(m_usb, p, reinterpret_cast<PUCHAR>(const_cast<char *>(data.constData())),
-                                   ULONG(data.size()), &done, nullptr))
+                                   ULONG(data.size()), &done, nullptr)) {
+            stall = false;
             return true;
-        error = winError();
+        }
+        const DWORD e = GetLastError();
+        stall = (e == ERROR_GEN_FAILURE);
+        error = winError(e);
         return false;
     }
     bool in(quint8 request, quint16 value, int length, QByteArray *data) override
@@ -178,9 +182,12 @@ public:
         data->resize(length);
         ULONG done = 0;
         if (!WinUsb_ControlTransfer(m_usb, p, reinterpret_cast<PUCHAR>(data->data()), ULONG(length), &done, nullptr)) {
-            error = winError();
+            const DWORD e = GetLastError();
+            stall = (e == ERROR_GEN_FAILURE);
+            error = winError(e);
             return false;
         }
+        stall = false;
         data->resize(done);
         return true;
     }

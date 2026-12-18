@@ -1,5 +1,26 @@
 #include "firmwareupdater.h"
 #include <QFile>
+#include <QThread>
+
+static bool waitForDfuGone(const DfuDevice &dev)
+{
+    // The F072 bootloader jumps to the application only after the host stops polling it in
+    // dfuMANIFEST and the interface is closed. Its DFU interface then disappears; give it a
+    // moment to re-enumerate as the VCP.
+    for (int i = 0; i < 20; ++i) {
+        QThread::msleep(100);
+        bool still = false;
+        for (const DfuDevice &d : findDfuDevices()) {
+            if (d.instanceId == dev.instanceId) {
+                still = true;
+                break;
+            }
+        }
+        if (!still)
+            return true;
+    }
+    return false;
+}
 
 std::unique_ptr<DfuTransport> FirmwareUpdater::open(const DfuDevice &dev)
 {
@@ -20,20 +41,26 @@ void FirmwareUpdater::write(const DfuDevice &dev, const QString &file, bool veri
         return emit finished(false, "Cannot read " + file + ": " + error);
     for (const FirmwareSegment &s : img.segments)
         emit log(QString("Image: %1 bytes at 0x%2").arg(s.data.size()).arg(s.address, 8, 16, QChar('0')));
-    auto t = open(dev);
-    if (!t)
-        return;
-    DfuSe dfu(*t, [this](int p, const QString &step) { emit progress(p, step); });
-    emit log(QString("Flash: %1 KB at 0x%2").arg(dfu.flash().size() / 1024).arg(dfu.flash().base, 8, 16, QChar('0')));
-    if (!dfu.write(img, verify))
-        return emit finished(false, "Upload failed: " + dfu.error());
-    // write() already asked the bootloader to start the new firmware; say whether the restart was
-    // confirmed so the user knows whether to power-cycle the device.
-    if (dfu.restarted())
+    bool restarted = false;
+    {
+        auto t = open(dev);
+        if (!t)
+            return;
+        DfuSe dfu(*t, [this](int p, const QString &step) { emit progress(p, step); });
+        emit log(QString("Flash: %1 KB at 0x%2").arg(dfu.flash().size() / 1024).arg(dfu.flash().base, 8, 16, QChar('0')));
+        if (!dfu.write(img, verify))
+            return emit finished(false, "Upload failed: " + dfu.error());
+        restarted = dfu.restarted();
+    }
+    // write() asked the bootloader to start the new firmware; the transport is closed now. If the
+    // bootloader did not already reset (F303), its DFU interface disappears once it jumps (F072).
+    if (!restarted)
+        restarted = waitForDfuGone(dev);
+    if (restarted)
         emit log("The device restarted into the new firmware");
     else
         emit log("The device did not confirm the restart; power-cycle it if it stays in DFU mode");
-    emit finished(true, dfu.restarted()
+    emit finished(true, restarted
                             ? (verify ? "Firmware written, verified and restarted" : "Firmware written and restarted")
                             : (verify ? "Firmware written and verified" : "Firmware written"));
 }
@@ -55,12 +82,18 @@ void FirmwareUpdater::read(const DfuDevice &dev, const QString &file)
 
 void FirmwareUpdater::leave(const DfuDevice &dev)
 {
-    auto t = open(dev);
-    if (!t)
-        return;
-    DfuSe dfu(*t);
-    if (!dfu.leave())
-        return emit finished(false, "Leaving DFU failed: " + dfu.error());
-    emit log(dfu.restarted() ? "The device restarted" : "The device did not respond to the restart");
+    bool restarted = false;
+    {
+        auto t = open(dev);
+        if (!t)
+            return;
+        DfuSe dfu(*t);
+        if (!dfu.leave())
+            return emit finished(false, "Leaving DFU failed: " + dfu.error());
+        restarted = dfu.restarted();
+    }
+    if (!restarted)
+        restarted = waitForDfuGone(dev);
+    emit log(restarted ? "The device restarted" : "The device did not respond to the restart");
     emit finished(true, "The device starts its firmware");
 }

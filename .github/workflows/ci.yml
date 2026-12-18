@@ -8,15 +8,15 @@ on:
 
 jobs:
   linux:
-    name: Linux (Qt 6, GCC)
-    runs-on: ubuntu-24.04
+    name: Linux (Qt 6.2, GCC)
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            qt6-base-dev qt6-serialport-dev libgl1-mesa-dev libusb-1.0-0-dev
+            qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev libusb-1.0-0-dev qt6-qpa-plugins
       - name: Configure and build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release

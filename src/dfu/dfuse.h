@@ -13,6 +13,10 @@ public:
     virtual bool in(quint8 request, quint16 value, int length, QByteArray *data) = 0;
     virtual QString layout() = 0;  // interface string = DfuSe memory layout, "" if unknown
     QString error;
+    // True when the last transfer failed with a protocol STALL (Linux: LIBUSB_ERROR_PIPE, WinUSB:
+    // ERROR_GEN_FAILURE). Some bootloaders stall the status request while they are busy; the
+    // DfuSe poll loop retries a few times in that case, like dfu-util does.
+    bool stall = false;
 };
 
 class DfuSe {

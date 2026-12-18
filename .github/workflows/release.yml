@@ -10,17 +10,17 @@ permissions:
 
 jobs:
   linux:
-    name: Linux x86_64
-    runs-on: ubuntu-24.04
+    name: Linux x86_64 (Ubuntu 22.04, glibc 2.35)
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake pkg-config \
-            qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev libusb-1.0-0-dev \
+            qt6-base-dev libqt6serialport6-dev libgl1-mesa-dev libusb-1.0-0-dev qt6-qpa-plugins \
             || sudo apt-get install -y build-essential cmake pkg-config \
-            qt6-base-dev qt6-serialport-dev libgl1-mesa-dev libusb-1.0-0-dev
+            qt6-base-dev qt6-serialport-dev libgl1-mesa-dev libusb-1.0-0-dev qt6-qpa-plugins
           sudo apt-get install -y squashfs-tools patchelf
           sudo apt-get install -y qt6-base-dev-tools qmake6 || sudo apt-get install -y qt6-base-dev-tools || true
       - name: Build, test and package
@@ -108,16 +108,24 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.1 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.2 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
+            - **DFU**: the bootloader is polled the way dfu-util's fast mode does — the reported
+              bwPollTimeout is not slept and a stalled status request is retried — and an erase/write
+              that is still in progress is never ABORTed (which could wedge an STM32F072 in
+              dfuDNBUSY). After the leave request the update stops polling at dfuMANIFEST and closes
+              the interface before checking for the restart, matching dfu-util. With NanoVNA-H
+              firmware 1.2.52 or later (which restores the F0 main-flash mapping after a DFU leave),
+              an H now starts directly after the update.
             - **Fixed** nanoVNA/STM32 DFU firmware updates crashing on Linux and macOS. The libusb
               context was destroyed after opening the bootloader, so the first status request ran on a
               freed context (segfault in libusb_control_transfer).
-            - **Linux AppImage**: the asset is now named `ZeenkoVNA-<version>-x86_64.AppImage` (no
+            - **Linux AppImage**: the asset is named `ZeenkoVNA-<version>-x86_64.AppImage` (no
               "linux", as required by the AppImage catalog) and contains the `.DirIcon` icon at the
-              AppDir root.
+              AppDir root. It is built on Ubuntu 22.04 (glibc 2.35), the oldest supported LTS, so it
+              starts on older distributions too.
             - Includes everything from 1.2: connection fallback after a lost device (serial or USB
               LibreVNA), "Use device's own calibration" restored for LiteVNA/nanoVNA, LibreVNA on
               Linux/macOS through libusb-1.0, and the Linux AppImage.
