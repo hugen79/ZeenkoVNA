@@ -1,13 +1,13 @@
 // Icon and version info. An unsigned exe without these shows the generic Windows icon in Explorer
 // and the taskbar, and some antivirus scanners flag the missing version block.
-// Keep the version numbers in sync with project(VERSION) in CMakeLists.txt (1.2).
+// Keep the version numbers in sync with project(VERSION) in CMakeLists.txt (1.2.1).
 #include <winver.h>
 
 IDI_ICON1 ICON "zeenkovna.ico"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,2,0,0
- PRODUCTVERSION 1,2,0,0
+ FILEVERSION 1,2,1,0
+ PRODUCTVERSION 1,2,1,0
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
 BEGIN
@@ -16,12 +16,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "ZeenkoVNA vector network analyser"
-            VALUE "FileVersion", "1.2"
+            VALUE "FileVersion", "1.2.1"
             VALUE "InternalName", "ZeenkoVNA"
             VALUE "LegalCopyright", "(c) 2026 ZeenKo"
             VALUE "OriginalFilename", "ZeenkoVNA.exe"
             VALUE "ProductName", "ZeenkoVNA"
-            VALUE "ProductVersion", "1.2"
+            VALUE "ProductVersion", "1.2.1"
         END
     END
     BLOCK "VarFileInfo"

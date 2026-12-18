@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build ZeenkoVNA-<version>-linux-x86_64.AppImage from the build-linux tree.
+# Build ZeenkoVNA-<version>-x86_64.AppImage from the build-linux tree.
 #
 #   ./build-linux.sh        # build + unit tests first (or use --no-tests)
 #   ./tools/make-appimage.sh
@@ -61,6 +61,10 @@ export APPIMAGE_EXTRACT_AND_RUN=1   # no FUSE needed for linuxdeploy itself
     --icon-file "$tools/zeenkovna.png" \
     --library "$libusb"
 
+# The AppImage catalog test requires .DirIcon (a PNG) at the AppDir root. appimagetool would create
+# it from <Icon>.png, but this script builds the squashfs itself, so copy the icon explicitly.
+cp "$tools/zeenkovna.png" "$appdir/.DirIcon"
+
 # Headless (offscreen/minimal) platform plugins, for tests and servers; the Qt plugin deploys xcb.
 plugdir="$("$qmake" -query QT_INSTALL_PLUGINS 2>/dev/null || true)"
 for p in libqoffscreen.so libqminimal.so; do
@@ -72,6 +76,6 @@ done
 sqfs="$tools/app.sqfs"
 rm -f "$sqfs"
 mksquashfs "$appdir" "$sqfs" -root-owned -noappend -comp zstd -b 131072 -quiet
-cat "$tools/runtime-x86_64" "$sqfs" > "ZeenkoVNA-${version}-linux-x86_64.AppImage"
-chmod +x "ZeenkoVNA-${version}-linux-x86_64.AppImage"
-echo "appimage: ZeenkoVNA-${version}-linux-x86_64.AppImage"
+cat "$tools/runtime-x86_64" "$sqfs" > "ZeenkoVNA-${version}-x86_64.AppImage"
+chmod +x "ZeenkoVNA-${version}-x86_64.AppImage"
+echo "appimage: ZeenkoVNA-${version}-x86_64.AppImage"

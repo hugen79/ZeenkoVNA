@@ -99,7 +99,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2"
+#define APP_VERSION "1.2.1"
 #endif
 
 namespace {

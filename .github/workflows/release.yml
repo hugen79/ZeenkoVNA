@@ -32,7 +32,7 @@ jobs:
           name: linux
           path: |
             ZeenkoVNA-*-linux-x86_64.tar.gz
-            ZeenkoVNA-*-linux-x86_64.AppImage
+            ZeenkoVNA-*-x86_64.AppImage
           if-no-files-found: error
 
   windows:
@@ -108,18 +108,19 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.1 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
-            - **Fixed** Connect after a device was lost mid-sweep. The port fallback no longer assumes
-              the transport of the previously selected port, so a serial nanoVNA/LiteVNA or a USB
-              LibreVNA is found again (old-protocol LibreVNA units are reached for firmware updates too).
-            - **Fixed** the "Use device's own calibration" option (LiteVNA DATA_MODE 3 / nanoVNA
-              masked scan) missing from the calibration panel after connecting through the GUI.
-            - **LibreVNA on Linux and macOS** through libusb-1.0 (Windows keeps using WinUSB); the Linux
-              udev rule covers the LibreVNA USB ids.
-            - **Linux AppImage** added.
+            - **Fixed** nanoVNA/STM32 DFU firmware updates crashing on Linux and macOS. The libusb
+              context was destroyed after opening the bootloader, so the first status request ran on a
+              freed context (segfault in libusb_control_transfer).
+            - **Linux AppImage**: the asset is now named `ZeenkoVNA-<version>-x86_64.AppImage` (no
+              "linux", as required by the AppImage catalog) and contains the `.DirIcon` icon at the
+              AppDir root.
+            - Includes everything from 1.2: connection fallback after a lost device (serial or USB
+              LibreVNA), "Use device's own calibration" restored for LiteVNA/nanoVNA, LibreVNA on
+              Linux/macOS through libusb-1.0, and the Linux AppImage.
             - Documentation: `docs/LINUX.md` / `docs/LINUX-EN.md`, manuals regenerated.
 
             Assets:
@@ -128,7 +129,7 @@ jobs:
               run `ZeenkoVNA.exe`. Self-contained (Qt DLLs and VC runtime included).
             - **Linux x86_64**: `ZeenkoVNA-<version>-linux-x86_64.tar.gz` — `sudo tar -xzf … -C /`;
               needs the distribution's Qt 6, Qt Serial Port and libusb packages.
-            - **Linux x86_64 AppImage**: `ZeenkoVNA-<version>-linux-x86_64.AppImage` — single file,
+            - **Linux x86_64 AppImage**: `ZeenkoVNA-<version>-x86_64.AppImage` — single file,
               bundles Qt 6 and libusb; `chmod +x` and run (use `--appimage-extract-and-run` where FUSE
               is unavailable). The udev rule is still needed for serial/USB access.
             - **macOS x86_64**: `ZeenkoVNA-<version>-macos.dmg` — open the image and drag

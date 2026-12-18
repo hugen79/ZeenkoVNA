@@ -96,14 +96,20 @@ QString productName(libusb_device_handle *handle, int productString)
 
 class LibusbTransport : public DfuTransport {
 public:
-    LibusbTransport(libusb_device_handle *handle, int interfaceNumber, const QString &layout)
-        : m_handle(handle), m_interface(interfaceNumber), m_layout(layout) {}
+    LibusbTransport(libusb_context *context, libusb_device_handle *handle, int interfaceNumber,
+                    const QString &layout)
+        : m_context(context), m_handle(handle), m_interface(interfaceNumber), m_layout(layout) {}
     ~LibusbTransport() override
     {
+        // The handle belongs to this context: close it before destroying the context, otherwise
+        // every later control transfer runs on a freed context and crashes (seen on Linux as a
+        // segfault in libusb_control_transfer right after the first GETSTATUS).
         if (m_handle) {
             libusb_release_interface(m_handle, m_interface);
             libusb_close(m_handle);
         }
+        if (m_context)
+            libusb_exit(m_context);
     }
 
     bool out(quint8 request, quint16 value, const QByteArray &data) override
@@ -136,6 +142,7 @@ public:
     QString layout() override { return m_layout; }
 
 private:
+    libusb_context *m_context = nullptr;
     libusb_device_handle *m_handle = nullptr;
     int m_interface = 0;
     QString m_layout;
@@ -195,6 +202,11 @@ std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error)
 
     libusb_device **list = nullptr;
     const ssize_t count = libusb_get_device_list(ctx, &list);
+    if (count < 0) {
+        *err = QStringLiteral("cannot enumerate USB devices: %1").arg(usbError(int(count)));
+        libusb_exit(ctx);
+        return nullptr;
+    }
     for (ssize_t i = 0; i < count; ++i) {
         libusb_device *dev = list[i];
         libusb_device_descriptor dd{};
@@ -230,10 +242,10 @@ std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error)
             break;
         }
 
+        // The transport owns the context from here on (and exits it after closing the handle).
         auto transport = std::unique_ptr<DfuTransport>(
-            new LibusbTransport(handle, iface, interfaceLayout(handle, istr)));
+            new LibusbTransport(ctx, handle, iface, interfaceLayout(handle, istr)));
         libusb_free_device_list(list, 1);
-        libusb_exit(ctx);
         return transport;
     }
     libusb_free_device_list(list, 1);
