@@ -107,12 +107,26 @@ jobs:
           # macdeployqt handles Qt, but it does not copy a third-party dylib linked directly by the
           # executable (the Homebrew libusb used by the LibreVNA/DFU USB transports).
           "$QT_BIN/macdeployqt" "$APP" -always-overwrite
-          LIBUSB="$(otool -L "$APP/Contents/MacOS/ZeenkoVNA" | awk '/libusb-1\.0/{print $1; exit}')"
-          test -n "$LIBUSB" || { echo "libusb dylib was not linked into the app" >&2; exit 1; }
-          LIBUSB_NAME="$(basename "$LIBUSB")"
-          cp "$LIBUSB" "$APP/Contents/Frameworks/$LIBUSB_NAME"
-          install_name_tool -id "@executable_path/../Frameworks/$LIBUSB_NAME" "$APP/Contents/Frameworks/$LIBUSB_NAME"
-          install_name_tool -change "$LIBUSB" "@executable_path/../Frameworks/$LIBUSB_NAME" "$APP/Contents/MacOS/ZeenkoVNA"
+          CURRENT="$(otool -L "$APP/Contents/MacOS/ZeenkoVNA" | awk '/libusb-1\.0/{print $1; exit}')"
+          test -n "$CURRENT" || { echo "libusb dylib was not linked into the app" >&2; exit 1; }
+          LIBUSB_NAME="$(basename "$CURRENT")"
+          LIBUSB_DIR="$(pkg-config --variable=libdir libusb-1.0 2>/dev/null || true)"
+          LIBUSB=""
+          if [ -n "$LIBUSB_DIR" ] && [ -f "$LIBUSB_DIR/$LIBUSB_NAME" ]; then
+            LIBUSB="$LIBUSB_DIR/$LIBUSB_NAME"
+          else
+            LIBUSB="$(find /usr/local/opt/libusb /usr/local/Cellar/libusb \
+                           /opt/homebrew/opt/libusb /opt/homebrew/Cellar/libusb \
+                           -name "$LIBUSB_NAME" 2>/dev/null | head -1)"
+          fi
+          test -f "$LIBUSB" || { echo "cannot find the Homebrew $LIBUSB_NAME" >&2; exit 1; }
+          mkdir -p "$APP/Contents/Frameworks"
+          cp -f "$LIBUSB" "$APP/Contents/Frameworks/$LIBUSB_NAME"
+          TARGET="@executable_path/../Frameworks/$LIBUSB_NAME"
+          if [ "$CURRENT" != "$TARGET" ]; then
+            install_name_tool -change "$CURRENT" "$TARGET" "$APP/Contents/MacOS/ZeenkoVNA"
+          fi
+          install_name_tool -id "$TARGET" "$APP/Contents/Frameworks/$LIBUSB_NAME"
           # A clean Mac has no /usr/local or /opt/homebrew. Fail the release if any such
           # reference remains in the executable or the bundled library.
           for f in "$APP/Contents/MacOS/ZeenkoVNA" "$APP/Contents/Frameworks/$LIBUSB_NAME"; do
