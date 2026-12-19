@@ -19,6 +19,14 @@ struct TraceSetting {
     bool autoScale = true;
 };
 
+// One band of a segmented sweep. Frequencies are stored in MHz like the normal start/stop fields;
+// every added segment starts with 101 points. A sweep may contain at most nine segments.
+struct FrequencySegment {
+    double startMHz = 0.0;
+    double stopMHz = 0.0;
+    int points = 101;
+};
+
 struct AppSettings {
     double startMHz = 0.1;
     double stopMHz = 100.0;
@@ -59,6 +67,12 @@ struct AppSettings {
     bool calApply = true;
     bool enhancedResponse = false;
     bool deviceCal = false;
+    // Start the continuous sweep as soon as a device connects. It is a per-family profile setting:
+    // nanoVNA and LiteVNA default off, LibreVNA defaults on.
+    bool startContinuous = false;
+    // Segmented sweep: a custom list of bands replaced the single start/stop range while enabled.
+    bool segmentedSweep = false;
+    QVector<FrequencySegment> segments;
     QString langCode = QStringLiteral("auto");     // "auto" = follow the system locale
 };
 

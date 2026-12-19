@@ -34,7 +34,10 @@ controls disappear as soon as real hardware is connected.
   Device panel lists every port/device it recognises.
 - **Stimulus**: start/stop frequency, centre/span, points, continuous sweep; per-family defaults
   (nanoVNA 0.1–900 MHz, LiteVNA 10 MHz–6.3 GHz, LibreVNA 10 MHz–6 GHz) and full validation against
-  the instrument's own limits.
+  the instrument's own limits. Custom **segmented sweeps** combine up to nine bands into one trace;
+  unswept gaps are removed from the X axis, segment boundaries are drawn and labelled, and traces
+  are broken at real gaps. Normal sweeps above a device's per-pass point limit are split and
+  stitched automatically in linear, logarithmic and CW modes.
 - **27 trace formats**: LOGMAG, SWR, PHASE, UNWRAPPED PHASE, DELAY, SMITH, POLAR, LINEAR,
   REAL/IMAG, resistance/reactance, |Z|, Q, series/parallel L & C, conductance/susceptance,
   return loss, mismatch loss, gain.
@@ -143,9 +146,11 @@ and prints what to install when either is missing.
 
 ### Windows x64 — size-optimized cross build (Linux host)
 
-The release package is built on a Linux host with **clang-cl + lld**, the MSVC CRT/Windows SDK
-fetched by [xwin](https://github.com/Jake-Shadle/xwin), and the Qt `msvc2022_64` kit. This produces
-the same MSVC ABI as `build-msvc.bat` and adds size flags (`-Os /Ob1` + thin LTO):
+The official Windows GitHub release asset is built by the Release workflow on `windows-2022` with
+MSVC (`build-msvc.bat dist`). The optional size-optimized cross build described below runs on a
+Linux host with **clang-cl + lld**, the MSVC CRT/Windows SDK fetched by
+[xwin](https://github.com/Jake-Shadle/xwin), and the Qt `msvc2022_64` kit. It produces the same MSVC
+ABI as `build-msvc.bat` and adds size flags (`-Os /Ob1` + thin LTO):
 
 ```
 ./tools/setup-mingw-cross.sh            # once: MinGW, wine, Qt mingw_64 (moc/rcc/uic for wine)

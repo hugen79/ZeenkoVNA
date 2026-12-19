@@ -398,8 +398,15 @@ public:
     int busyReads = 0;
     int busyPollMs = 5000;
     int stallReads = 0;
-    bool manifestOnLeave = false;
     int manifestReads = 0;
+    // Simulate the legacy STTub30 transient appIDLE (0) status.
+    int appIdleReads = 0;            // consume at any GETSTATUS
+    int appIdleAfterNextDnload = 0;  // begin consuming with the status after the next DNLOAD
+    int appIdlePending = 0;
+    // Number of dfuMANIFEST answers after the leave request; >0: that many, then the device stops
+    // answering (normal F072 move); -1: keep answering forever (for timeout tests).
+    int leaveManifestReplies = 0;
+    int leaveStatusError = 0;   // nonzero: a rejected leave reports bStatus while in dfuIDLE
     int transfers() const { return setAddresses + dataDownloads + uploads + erases + statusReads; }
 
     bool out(quint8 request, quint16 value, const QByteArray &data) override
@@ -407,6 +414,10 @@ public:
         stall = false;
         switch (request) {
         case 0x01:  // DNLOAD
+            if (appIdleAfterNextDnload > 0) {
+                appIdlePending = appIdleAfterNextDnload;
+                appIdleAfterNextDnload = 0;
+            }
             if (data.isEmpty()) {  // zero-length download: manifest and run
                 manifested = true;
                 return true;
@@ -454,9 +465,17 @@ public:
         if (request == 0x03) {  // GETSTATUS
             ++statusReads;
             if (manifested) {
-                if (manifestOnLeave) {
-                    // The F072-style bootloader keeps answering in dfuMANIFEST until the host stops
-                    // polling it; the F303 resets straight away (the old branch below).
+                if (leaveStatusError != 0) {
+                    *data = QByteArray(6, '\0');
+                    (*data)[0] = char(leaveStatusError);
+                    (*data)[4] = 0x02;  // dfuIDLE, but the request was rejected
+                    return true;
+                }
+                if (leaveManifestReplies != 0) {
+                    // The F072-style bootloader keeps answering in dfuMANIFEST while the host polls;
+                    // the F303 resets straight away (the branch below).
+                    if (leaveManifestReplies > 0)
+                        --leaveManifestReplies;
                     *data = QByteArray(6, '\0');
                     (*data)[4] = 0x07;  // dfuMANIFEST
                     ++manifestReads;
@@ -465,6 +484,18 @@ public:
                 // After the manifest download the real device resets, so the handle stops answering.
                 error = QStringLiteral("device reset");
                 return false;
+            }
+            if (appIdlePending > 0) {
+                --appIdlePending;
+                *data = QByteArray(6, '\0');
+                (*data)[4] = 0x00;  // STTub30 transient appIDLE
+                return true;
+            }
+            if (appIdleReads > 0) {
+                --appIdleReads;
+                *data = QByteArray(6, '\0');
+                (*data)[4] = 0x00;  // STTub30 transient appIDLE
+                return true;
             }
             if (stallReads > 0) {   // a busy bootloader STALLing the status pipe, as some do
                 --stallReads;
@@ -506,6 +537,23 @@ private:
                | quint32(quint8(d.at(4))) << 24;
     }
     quint32 m_address = kBase;
+};
+
+// The STTub30/F303 combination needs paced status polls; the same transport on the 128 KB F072
+// must stay on the fast path so its large knob of bwPollTimeout does not make updates crawl.
+class PacedMockDfuTransport : public MockDfuTransport
+{
+public:
+    explicit PacedMockDfuTransport(bool big) : m_big(big) {}
+    bool pacedStatusPolling() const override { return true; }
+    QString layout() override
+    {
+        return m_big ? QStringLiteral("@Internal Flash /0x08000000/128*0002Kg")
+                     : QStringLiteral("@Internal Flash /0x08000000/64*0002Kg");
+    }
+
+private:
+    bool m_big;
 };
 
 static void testDisplayDefaults()
@@ -867,6 +915,37 @@ static void testExportLocale()
               && std::abs(parsed.startMHz - 123.456) < 1e-12 && parsed.points == 401,
           "locale: settings round-trip under a comma locale");
 
+    AppSettings continuity = defaultAppSettingsForProfile(0);
+    continuity.startContinuous = true;
+    AppSettings continuityBack;
+    check(settingsFromJson(settingsToJson(continuity), &continuityBack, &error)
+              && continuityBack.startContinuous,
+          "settings: continuous after connect round-trips");
+    AppSettings libreBase = defaultAppSettingsForProfile(2);
+    QJsonObject oldLibre = settingsToJson(libreBase);
+    oldLibre.remove(QStringLiteral("startContinuous"));
+    AppSettings oldLibreParsed = defaultAppSettingsForProfile(2);
+    check(settingsFromJson(oldLibre, &oldLibreParsed, &error) && oldLibreParsed.startContinuous,
+          "settings: an older LibreVNA profile defaults to continuous after connect");
+
+    AppSettings segmented = defaultAppSettingsForProfile(0);
+    segmented.segmentedSweep = true;
+    segmented.segments = {{1.0, 10.0, 21}, {10.0, 20.0, 101}};
+    AppSettings segmentedBack;
+    check(settingsFromJson(settingsToJson(segmented), &segmentedBack, &error)
+              && segmentedBack.segmentedSweep && segmentedBack.segments.size() == 2
+              && segmentedBack.segments[0].startMHz == 1.0 && segmentedBack.segments[0].stopMHz == 10.0
+              && segmentedBack.segments[0].points == 21
+              && segmentedBack.segments[1].startMHz == 10.0
+              && segmentedBack.segments[1].points == 101,
+          "settings: segmented sweep bands survive the JSON round-trip");
+    QJsonObject oldSegmented = settingsToJson(segmented);
+    oldSegmented.remove(QStringLiteral("segmentedSweep"));
+    AppSettings oldSegmentedParsed = defaultAppSettingsForProfile(0);
+    check(settingsFromJson(oldSegmented, &oldSegmentedParsed, &error)
+              && !oldSegmentedParsed.segmentedSweep && oldSegmentedParsed.segments.isEmpty(),
+          "settings: an older profile has segmented sweep off");
+
     QLocale::setDefault(saved);
 }
 
@@ -901,6 +980,222 @@ static void testTraceColours()
     }
 }
 
+
+// Custom segmented sweeps: the planner sorts the bands, validates them, and counts a shared
+// boundary sample once. The DeviceService then runs each band separately and joins the results.
+static void testSegmentedSweeps()
+{
+    SweepSegmentPlan plan;
+    QString error;
+    const QVector<SweepSegment> unordered = {
+        {100e6, 200e6, 11}, {10e6, 30e6, 21}, {30e6, 50e6, 11}};
+    check(planSweepSegments(unordered, 101, &plan, &error),
+          "segments: three bands plan successfully");
+    check(plan.segments.size() == 3 && plan.segments[0].startHz == 10e6
+              && plan.segments[1].startHz == 30e6 && plan.segments[2].startHz == 100e6,
+          "segments: the planner sorts bands by start frequency");
+    check(plan.totalPoints == 42 && plan.startHz == 10e6 && plan.stopHz == 200e6,
+          "segments: a shared boundary is counted once (21 + 11 + 11 - 1)");
+    check(!planSweepSegments({}, 101, &plan, &error) && !error.isEmpty(),
+          "segments: an empty list is rejected");
+    check(!planSweepSegments({{100e6, 50e6, 11}}, 101, &plan, &error),
+          "segments: start must be below stop");
+    check(!planSweepSegments({{10e6, 20e6, 1}}, 101, &plan, &error),
+          "segments: at least two points per band");
+    check(!planSweepSegments({{10e6, 20e6, 102}}, 101, &plan, &error),
+          "segments: the device's per-band point limit is enforced");
+    check(!planSweepSegments({{10e6, 30e6, 11}, {20e6, 40e6, 11}}, 101, &plan, &error),
+          "segments: overlapping bands are rejected");
+    QVector<SweepSegment> ten;
+    for (int i = 0; i < 10; ++i)
+        ten.append({double(i) * 100e6, double(i) * 100e6 + 50e6, 11});
+    check(!planSweepSegments(ten, 101, &plan, &error) && !error.isEmpty(),
+          "segments: at most nine bands are allowed");
+    check(!planSweepSegments({{10e6, 20e6, 40000}, {30e6, 40e6, 40000}}, 65535, &plan, &error),
+          "segments: the combined trace size is capped");
+
+    DeviceService service;
+    if (!service.openSimulator(int(Dut::Filter), &error)) {
+        check(false, "segments: the simulator opens for the sweep test");
+        return;
+    }
+    SweepRequest req;
+    req.mode = 3;
+    req.avg = 1;
+    req.segments = {{1e6, 11e6, 11}, {11e6, 21e6, 11}, {30e6, 40e6, 11}};
+    check(planSweepSegments(req.segments, 1001, &plan, &error),
+          "segments: the simulator request plans");
+    req.startHz = plan.startHz;
+    req.stopHz = plan.stopHz;
+    req.points = plan.totalPoints;
+    const QVector<SweepPoint> points = service.sweep(req, &error);
+    check(error.isEmpty() && points.size() == plan.totalPoints && points.size() == 32,
+          "segments: DeviceService joins three bands into 32 points");
+    bool increasing = points.size() == 32;
+    int boundaryCount = 0;
+    for (int i = 0; i < points.size(); ++i) {
+        if (i > 0 && points[i].freqHz <= points[i - 1].freqHz)
+            increasing = false;
+        if (std::abs(points[i].freqHz - 11e6) <= 1.0)
+            ++boundaryCount;
+    }
+    check(increasing, "segments: the joined frequency grid is strictly increasing");
+    check(!points.isEmpty() && std::abs(points.first().freqHz - 1e6) <= 1.0
+              && std::abs(points.last().freqHz - 40e6) <= 1.0,
+          "segments: the joined trace spans the first start to the last stop");
+    check(boundaryCount == 1, "segments: the shared 11 MHz boundary is measured once");
+    service.close();
+
+    // LiteVNA rounds the start/step of every pass to whole Hz. A pass can therefore end above
+    // its nominal stop; the next contiguous pass must start from that actual endpoint, not from
+    // the nominal boundary, or its early samples are below the previous sample.
+    qputenv("ZEENKOVNA_SIM_ROUND_HZ", "1");
+    DeviceService rounded;
+    if (!rounded.openSimulator(int(Dut::Filter), &error)) {
+        check(false, "segments: the rounding simulator opens");
+        qunsetenv("ZEENKOVNA_SIM_ROUND_HZ");
+        return;
+    }
+    SweepRequest roundedReq;
+    roundedReq.mode = 3;
+    roundedReq.avg = 1;
+    roundedReq.segments = {{100000000.0, 100123456.0, 101}, {100123456.0, 100123556.0, 101}};
+    SweepSegmentPlan roundedPlan;
+    check(planSweepSegments(roundedReq.segments, 1001, &roundedPlan, &error),
+          "segments: a rounded two-band plan is valid");
+    roundedReq.startHz = roundedPlan.startHz;
+    roundedReq.stopHz = roundedPlan.stopHz;
+    roundedReq.points = roundedPlan.totalPoints;
+    const QVector<SweepPoint> joined = rounded.sweep(roundedReq, &error);
+    bool joinedIncreasing = joined.size() == roundedPlan.totalPoints;
+    for (int i = 1; i < joined.size(); ++i)
+        if (joined[i].freqHz <= joined[i - 1].freqHz)
+            joinedIncreasing = false;
+    check(error.isEmpty() && joinedIncreasing,
+          qPrintable(QStringLiteral("segments: a rounded shared boundary still joins monotonically: ") + error));
+    rounded.close();
+    qunsetenv("ZEENKOVNA_SIM_ROUND_HZ");
+}
+
+
+// Normal sweeps larger than the instrument's per-pass limit are split automatically. Verify the
+// planner and all three normal modes (linear, logarithmic, zero span) on the simulator.
+static void testAutoSplicedNormalSweeps()
+{
+    SweepSegmentPlan plan;
+    QString error;
+    check(planAutoSplice(10e6, 20e6, 2001, 101, &plan, &error),
+          "auto-splice: a 2001-point range splits into device-sized passes");
+    check(plan.segments.size() == 20 && plan.totalPoints == 2001
+              && plan.startHz == 10e6 && plan.stopHz == 20e6,
+          "auto-splice: 2001 points at 101 per pass uses 20 passes");
+    bool bounded = true;
+    int sum = 0;
+    for (int i = 0; i < plan.segments.size(); ++i) {
+        bounded = bounded && plan.segments[i].points >= 2 && plan.segments[i].points <= 101;
+        sum += plan.segments[i].points;
+        if (i > 0)
+            bounded = bounded && plan.segments[i].startHz == plan.segments[i - 1].stopHz;
+    }
+    check(bounded && sum - (plan.segments.size() - 1) == 2001,
+          "auto-splice: every pass respects the device limit and shares its boundary");
+    check(planAutoSplice(1e6, 2e6, 102, 101, &plan, &error)
+              && plan.segments.size() == 2 && plan.segments[0].points == 101
+              && plan.segments[1].points == 2
+              && plan.segments[0].stopHz == plan.segments[1].startHz,
+          "auto-splice: the last short pass still has at least two points");
+    check(!planAutoSplice(1e6, 1e6, 2001, 101, &plan, &error),
+          "auto-splice: a zero-width range is rejected");
+    check(!planAutoSplice(1e6, 2e6, 70000, 1001, &plan, &error),
+          "auto-splice: a trace larger than the app limit is rejected");
+
+    DeviceService service;
+    if (!service.openSimulator(int(Dut::Filter), &error)) {
+        check(false, "auto-splice: the simulator opens");
+        return;
+    }
+    SweepRequest req;
+    req.avg = 1;
+    req.startHz = 10e6;
+    req.stopHz = 20e6;
+    req.points = 2001;
+    req.mode = 0;
+    QVector<SweepPoint> points = service.sweep(req, &error);
+    bool increasing = points.size() == 2001;
+    for (int i = 1; i < points.size(); ++i)
+        if (points[i].freqHz <= points[i - 1].freqHz)
+            increasing = false;
+    check(error.isEmpty() && points.size() == 2001 && increasing
+              && std::abs(points.first().freqHz - 10e6) <= 1.0
+              && std::abs(points.last().freqHz - 20e6) <= 1.0,
+          "auto-splice: normal linear 2001 points arrives as one increasing trace");
+
+    req.mode = 1;
+    req.startHz = 1e6;
+    req.stopHz = 10e6;
+    req.points = 2001;
+    points = service.sweep(req, &error);
+    increasing = points.size() == 2001;
+    for (int i = 1; i < points.size(); ++i)
+        if (points[i].freqHz <= points[i - 1].freqHz)
+            increasing = false;
+    check(error.isEmpty() && points.size() == 2001 && increasing
+              && std::abs(points.first().freqHz - 1e6) <= 1.0
+              && std::abs(points.last().freqHz - 10e6) <= 1.0,
+          "auto-splice: normal logarithmic 2001 points arrives as one increasing trace");
+
+    req.mode = 2;
+    req.cwHz = 5e6;
+    req.startHz = req.stopHz = 5e6;
+    req.points = 2001;
+    points = service.sweep(req, &error);
+    bool allAtCw = points.size() == 2001;
+    for (const SweepPoint &p : points)
+        if (std::abs(p.freqHz - 5e6) > 1.0)
+            allAtCw = false;
+    check(error.isEmpty() && allAtCw,
+          "auto-splice: normal zero-span 2001 samples keeps every sample");
+
+    // The final CW group must never be one point: drivers clamp a sweep to at least two points.
+    req.points = 1002;   // simulator max 1001, so the old 1001 + 1 split would fail
+    points = service.sweep(req, &error);
+    bool allAtCw1002 = points.size() == 1002;
+    for (const SweepPoint &p : points)
+        if (std::abs(p.freqHz - 5e6) > 1.0)
+            allAtCw1002 = false;
+    check(error.isEmpty() && allAtCw1002,
+          "auto-splice: zero-span sweep with a remainder of one still returns all samples");
+    service.close();
+}
+
+// The NanoVNA info banner reports the firmware's real per-pass limit in `[p:NNN, ...]`.
+// Stock H4 says 401; DipStick says 201 even though the board is still an H4. The app must not
+// keep the old board-based assumption in that case.
+static void testNanoVnaFirmwareLimits()
+{
+    const QString stockH4 = QStringLiteral(
+        "Board: NanoVNA-H 4\n"
+        "Version: 1.2.52 [p:401, IF:12k, ADC:384k, Lcd:480x320]");
+    const QString stockH = QStringLiteral(
+        "Board: NanoVNA-H\n"
+        "Version: 1.2.52 [p:101, IF:12k, ADC:192k, Lcd:320x240]");
+    const QString dipStick = QStringLiteral(
+        "Board: NanoVNA-H 4\n"
+        "Dude Tested edition DT-1.17 (portrait screens)\n"
+        "  Support DipStick: https://buymeacoffee.com/hamradiodude\n"
+        "Version: 1.2.52 [p:201, IF:12k, ADC:384k, Lcd:480x320]");
+    check(nanoVnaReportedMaxPoints(stockH4, 401) == 401
+              && nanoVnaReportedMaxPoints(stockH, 101) == 101
+              && !nanoVnaIsDipStick(stockH4),
+          "nanovna: stock info keeps the board maximum");
+    check(nanoVnaReportedMaxPoints(dipStick, 401) == 201 && nanoVnaIsDipStick(dipStick),
+          "nanovna: DipStick H4 info is identified as 201 points");
+    check(nanoVnaReportedMaxPoints(QStringLiteral("Version: 1.2.52"), 401) == 401,
+          "nanovna: older info without a p field falls back to the board maximum");
+    check(nanoVnaReportedMaxPoints(QStringLiteral("Version: 1.2.52 [p:1, IF:12k]"), 401) == 401,
+          "nanovna: an invalid p field falls back to the board maximum");
+}
+
 int main()
 {
     char appName[] = "tst_core";
@@ -914,6 +1209,9 @@ int main()
     testDisplayDefaults();
     testEcalCapture();
     testAsyncScreenshot();
+    testSegmentedSweeps();
+    testAutoSplicedNormalSweeps();
+    testNanoVnaFirmwareLimits();
     testDevicePanelCaps();
     testExportLocale();
     testTraceColours();
@@ -1732,17 +2030,83 @@ int main()
         check(busy.aborts == 0, "dfu: a busy bootloader is waited for, not aborted");
     }
 
-    // 25c. DfuSe leave(): stop polling at the first dfuMANIFEST like dfu-util's ":leave". The
-    // F072 bootloader only jumps once the host stops polling; the old 2 s loop kept it in DFU.
+    // 25b2. The legacy STTub30 driver can report appIDLE when a 256 KB F303 bootloader is polled
+    // again immediately after dfuDNBUSY. A paced status loop (as in tinySA-app) fixes that; the
+    // F072 H (128 KB) keeps the fast path so its large poll timeouts do not slow the update (the
+    // transient 0 it can still report is retried, covered just below).
+    {
+        PacedMockDfuTransport big(true);
+        big.busyReads = 2;
+        big.busyPollMs = 8;
+        DfuSe dfu(big);
+        FirmwareImage img;
+        FirmwareSegment seg;
+        seg.address = MockDfuTransport::kBase;
+        seg.data = QByteArray(300, '\x5A');
+        img.segments << seg;
+        QElapsedTimer timer;
+        timer.start();
+        check(dfu.write(img, false, false),
+              qPrintable(QStringLiteral("dfu: paced STTub30/F303 write succeeds: ") + dfu.error()));
+        check(timer.elapsed() >= 12,
+              "dfu: STTub30/F303 waits the reported bwPollTimeout between busy polls");
+
+        PacedMockDfuTransport small(false);
+        small.busyReads = 2;
+        small.busyPollMs = 60000;
+        DfuSe fast(small);
+        timer.restart();
+        check(fast.write(img, false, false),
+              qPrintable(QStringLiteral("dfu: fast F072 write still succeeds: ") + fast.error()));
+        check(timer.elapsed() < 1000,
+              "dfu: the 128 KB F072 keeps fast polling even through STTub30");
+    }
+
+    // 25b3. STTub30 on the 128 KB F072 H can report appIDLE (0) on a success status as well.
+    // It must be retried in both the idle and download loops, without aborting an active operation
+    // or waiting the bootloader's huge bwPollTimeout.
+    {
+        PacedMockDfuTransport small(false);
+        small.appIdleAfterNextDnload = 3;
+        DfuSe dfu(small);
+        FirmwareImage img;
+        FirmwareSegment seg;
+        seg.address = MockDfuTransport::kBase;
+        seg.data = QByteArray(300, '\x5A');
+        img.segments << seg;
+        QElapsedTimer timer;
+        timer.start();
+        check(dfu.write(img, false, false),
+              qPrintable(QStringLiteral("dfu: STTub30/F072 write retries transient appIDLE: ")
+                         + dfu.error()));
+        check(timer.elapsed() < 1000,
+              "dfu: STTub30/F072 appIDLE retries do not wait the huge reported poll timeout (download)");
+
+        PacedMockDfuTransport idleMock(false);
+        idleMock.appIdleReads = 2;
+        DfuSe idleDfu(idleMock);
+        check(idleDfu.write(img, false, false) && idleMock.aborts == 0,
+              "dfu: STTub30/F072 retries transient appIDLE in idle without aborting");
+    }
+
+    // 25c. DfuSe leave(): keep polling through dfuMANIFEST until the device stops answering.
+    // The F072 bootloader only finishes manifestation/jumps while the host keeps polling it;
+    // stopping at the first response can leave the H in DFU until a power cycle.
     {
         MockDfuTransport mock;
-        mock.manifestOnLeave = true;
+        mock.leaveManifestReplies = 3;
         DfuSe dfu(mock);
-        check(dfu.leave(MockDfuTransport::kBase) && !dfu.restarted(),
-              "dfu: a bootloader left in dfuMANIFEST is not reported as restarted yet");
-        check(mock.manifestReads == 1,
-              qPrintable(QStringLiteral("dfu: leave() stops polling at the first dfuMANIFEST (got %1)")
+        check(dfu.leave(MockDfuTransport::kBase) && dfu.restarted(),
+              "dfu: leave() keeps polling dfuMANIFEST until the bootloader jumps");
+        check(mock.manifestReads == 3,
+              qPrintable(QStringLiteral("dfu: leave() polled dfuMANIFEST until the device disappeared (got %1)")
                              .arg(mock.manifestReads)));
+
+        MockDfuTransport rejected;
+        rejected.leaveStatusError = 1;
+        DfuSe rejectedDfu(rejected);
+        check(!rejectedDfu.leave(MockDfuTransport::kBase) && !rejectedDfu.error().isEmpty(),
+              "dfu: leave() fails when the bootloader reports a rejected request in bStatus");
     }
 
     // 24. Factory defaults: the constructor and "Reset all settings" must agree on them
@@ -1754,6 +2118,11 @@ int main()
         const AppSettings libre = defaultAppSettingsForProfile(2);
         check(nano.startMHz == 0.1 && nano.stopMHz == 900.0, "defaults: nanoVNA 0.1-900 MHz");
         check(libre.startMHz == 10.0 && libre.stopMHz == 6000.0, "defaults: LibreVNA 10-6000 MHz");
+        check(!nano.startContinuous && !d.startContinuous && libre.startContinuous,
+              "defaults: continuous after connect off for nanoVNA/LiteVNA, on for LibreVNA");
+        check(!nano.segmentedSweep && !d.segmentedSweep && !libre.segmentedSweep
+                  && nano.segments.isEmpty() && d.segments.isEmpty() && libre.segments.isEmpty(),
+              "defaults: segmented sweep starts off with no bands");
         check(d.slotKind[0] == 1 && d.slotKind[1] == 2 && d.slotKind[2] == 0 && d.slotKind[3] == 0,
               "defaults: C1 rectangular + C2 Smith, C3/C4 off");
         check(d.traces[0].channel == 0 && d.traces[0].fmt == int(Format::LogMag) && d.traces[0].chart == 0
@@ -1842,6 +2211,10 @@ int main()
               "profiles: active family and point count round-trip");
         check(restored.forProfile(0, general).langCode == QStringLiteral("zh"),
               "profiles: shared language overlays each family");
+        check(!restored.forProfile(0, general).startContinuous
+                  && !restored.forProfile(1, general).startContinuous
+                  && restored.forProfile(2, general).startContinuous,
+              "profiles: continuous after connect defaults per VNA family");
         const QByteArray old = QJsonDocument(settingsToJson(nano)).toJson();
         DeviceSettingsProfiles migrated = DeviceSettingsProfiles::load(old, general);
         check(migrated.active == 1 && migrated.profiles.contains(1)

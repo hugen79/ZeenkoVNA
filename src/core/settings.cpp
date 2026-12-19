@@ -3,11 +3,25 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <algorithm>
+#include <cmath>
 
 QJsonObject settingsToJson(const AppSettings &s)
 {
     QJsonObject o;
     o["version"] = 1;
+    o["startContinuous"] = s.startContinuous;
+    QJsonObject segmented;
+    segmented["on"] = s.segmentedSweep;
+    QJsonArray segmentArr;
+    for (const FrequencySegment &g : s.segments) {
+        QJsonObject gs;
+        gs["startMHz"] = g.startMHz;
+        gs["stopMHz"] = g.stopMHz;
+        gs["points"] = g.points;
+        segmentArr.append(gs);
+    }
+    segmented["segments"] = segmentArr;
+    o["segmentedSweep"] = segmented;
 
     QJsonObject st;
     st["startMHz"] = s.startMHz;
@@ -106,6 +120,31 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
         if (error)
             *error = QStringLiteral("Not a ZeenkoVNA settings file.");
         return false;
+    }
+    // Older profiles/settings files have no key: keep the family default the caller pre-filled
+    // (LibreVNA defaults to continuous after connect, nanoVNA/LiteVNA do not).
+    if (o.contains("startContinuous"))
+        s->startContinuous = o["startContinuous"].toBool(false);
+    if (o.contains("segmentedSweep")) {
+        const QJsonObject seg = o["segmentedSweep"].toObject();
+        if (seg.contains("on"))
+            s->segmentedSweep = seg["on"].toBool(false);
+        if (seg.contains("segments")) {
+            s->segments.clear();
+            const QJsonArray arr = seg["segments"].toArray();
+            for (const QJsonValue &v : arr) {
+                if (s->segments.size() >= 9)
+                    break;
+                const QJsonObject g = v.toObject();
+                FrequencySegment band;
+                band.startMHz = g["startMHz"].toDouble(0.0);
+                band.stopMHz = g["stopMHz"].toDouble(0.0);
+                band.points = std::clamp(g["points"].toInt(101), 2, 65535);
+                if (!std::isfinite(band.startMHz) || !std::isfinite(band.stopMHz))
+                    continue;
+                s->segments.append(band);
+            }
+        }
     }
     const QJsonObject st = o["stimulus"].toObject();
     s->startMHz = st["startMHz"].toDouble(0.1);
@@ -413,6 +452,9 @@ AppSettings defaultAppSettingsForProfile(int family)
     s.calApply = true;
     s.enhancedResponse = false;
     s.deviceCal = false;
+    s.startContinuous = family == 2;   // LibreVNA starts sweeping when connected; nanoVNA/LiteVNA do not
+    s.segmentedSweep = false;
+    s.segments.clear();
     s.langCode = QStringLiteral("auto");   // follow the system locale, like a fresh profile
     return s;
 }

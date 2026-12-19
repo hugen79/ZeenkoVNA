@@ -99,7 +99,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.2"
+#define APP_VERSION "1.2.3"
 #endif
 
 namespace {
@@ -577,6 +577,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
 
     // device
     connect(m_connectButton, &QPushButton::clicked, this, &MainWindow::toggleConnect);
+    connect(m_startContinuousCheck, &QCheckBox::toggled, this, [this](bool on) {
+        m_startContinuous = on;
+        scheduleSessionSave();
+    });
     connect(m_simButton, &QPushButton::clicked, this, &MainWindow::connectSimulator);
     connect(m_dutCombo, &QComboBox::currentIndexChanged, this, &MainWindow::setSimDut);
     // sweep
@@ -1585,7 +1589,7 @@ QWidget *MainWindow::buildSidePanel()
     v->setContentsMargins(6, 6, 6, 6);
     v->setSpacing(8);
 
-    auto addSection = [&](const QString &title) -> QVBoxLayout * {
+    auto addSection = [&](const QString &title, QWidget **titleBarOut = nullptr) -> QVBoxLayout * {
         auto *dlg = new QDialog(this);
         dlg->setWindowTitle(title);
         dlg->setModal(false);
@@ -1596,7 +1600,10 @@ QWidget *MainWindow::buildSidePanel()
         auto *dlgLayout = new QVBoxLayout(dlg);
         dlgLayout->setContentsMargins(0, 0, 0, 0);
         dlgLayout->setSpacing(0);
-        dlgLayout->addWidget(makePanelTitleBar(dlg, title));
+        auto *titleBar = makePanelTitleBar(dlg, title);
+        dlgLayout->addWidget(titleBar);
+        if (titleBarOut)
+            *titleBarOut = titleBar;
         dlg->setProperty("vnaChrome", true);   // same style sheet as the main window
         dlg->setStyleSheet(qApp->styleSheet());
         auto *scroll = new QScrollArea(dlg);
@@ -1678,6 +1685,12 @@ QWidget *MainWindow::buildSidePanel()
         m_connectButton = new QPushButton(QStringLiteral("Connect"), panel);
         m_connectButton->setCheckable(true);
         g->addWidget(m_connectButton);
+
+        // A per-profile Device option: when the link comes up, start the continuous sweep (LibreVNA
+        // defaults on, nanoVNA/LiteVNA off). It is stored with the rest of the profile settings.
+        m_startContinuousCheck = new QCheckBox(QStringLiteral("Run continuously after connecting"), panel);
+        m_startContinuousCheck->setToolTip(QStringLiteral("Start the continuous sweep automatically when the device connects"));
+        g->addWidget(m_startContinuousCheck);
 
         // The simulator and everything that only makes sense for it (the simulated DUT, the two-port
         // demo, replaying a Touchstone file) lives in one row that disappears as soon as a real
@@ -1927,17 +1940,42 @@ QWidget *MainWindow::buildSidePanel()
 
     // --- Stimulus ---
     {
-        auto *g = addSection(QStringLiteral("Stimulus"));
+        QWidget *stimulusTitleBar = nullptr;
+        auto *g = addSection(QStringLiteral("Stimulus"), &stimulusTitleBar);
 
-        auto *freqHdr = new QLabel(QStringLiteral("Frequency"), panel);
+        // The segmented-sweep switch lives in the panel's title bar, at its top-right corner.
+        m_segmentedCheck = new QCheckBox(QStringLiteral("Segmented sweep"), stimulusTitleBar);
+        m_segmentedCheck->setToolTip(QStringLiteral("Define up to 9 sweep segments, each with its own start/stop and points"));
+        if (auto *barLayout = qobject_cast<QHBoxLayout *>(stimulusTitleBar->layout()))
+            barLayout->insertWidget(barLayout->count() - 1, m_segmentedCheck);
+        connect(m_segmentedCheck, &QCheckBox::toggled, this, [this](bool on) {
+            m_segmentedSweep = on;
+            if (on && m_segments.isEmpty())
+                m_segments.append(defaultSegment());
+            if (on)
+                rebuildSegmentRows();
+            syncStimulusModeUI();
+            enforceSegmentedDeviceCal();
+            stimulusPlanChanged(!on);
+            if (m_continuous && m_timer)
+                m_timer->start(0);
+            scheduleSessionSave();
+        });
+
+        m_stimFreqBox = new QWidget(panel);
+        auto *freqBoxLayout = new QVBoxLayout(m_stimFreqBox);
+        freqBoxLayout->setContentsMargins(0, 0, 0, 0);
+        freqBoxLayout->setSpacing(4);
+
+        auto *freqHdr = new QLabel(QStringLiteral("Frequency"), m_stimFreqBox);
         freqHdr->setObjectName(QStringLiteral("subHeader"));
-        g->addWidget(freqHdr);
+        freqBoxLayout->addWidget(freqHdr);
         auto *freqGrid = new QGridLayout();
         freqGrid->setHorizontalSpacing(6);
         freqGrid->setVerticalSpacing(2);
         auto addFreq = [&](const QString &label, int row, QDoubleSpinBox **out) {
-            auto *lab = new QLabel(label, panel);
-            auto *sp = new QDoubleSpinBox(panel);
+            auto *lab = new QLabel(label, m_stimFreqBox);
+            auto *sp = new QDoubleSpinBox(m_stimFreqBox);
             sp->setRange(stimMinHz() / 1e6, stimMaxHz() / 1e6);
             sp->setDecimals(6);
             sp->setMinimumWidth(90);
@@ -1959,23 +1997,64 @@ QWidget *MainWindow::buildSidePanel()
         m_stopSpin->setValue(d0.stopMHz);
         m_centerSpin->setValue(455.0);
         m_spanSpin->setValue(890.0);
-        g->addLayout(freqGrid);
+        freqBoxLayout->addLayout(freqGrid);
 
-        m_stimHint = new QLabel(panel);
+        m_stimHint = new QLabel(m_stimFreqBox);
         m_stimHint->setObjectName(QStringLiteral("hint"));
         m_stimHint->setWordWrap(true);
-        g->addWidget(m_stimHint);
+        freqBoxLayout->addWidget(m_stimHint);
+        m_spliceHint = new QLabel(m_stimFreqBox);
+        m_spliceHint->setObjectName(QStringLiteral("warnLabel"));
+        m_spliceHint->setWordWrap(true);
+        m_spliceHint->setVisible(false);
+        freqBoxLayout->addWidget(m_spliceHint);
 
         auto *zoomRow = new QHBoxLayout();
-        auto *span2 = new QPushButton(QStringLiteral("Span \u00d72"), panel);
-        auto *spanHalf = new QPushButton(QStringLiteral("Span /2"), panel);
-        auto *shiftL = new QPushButton(QStringLiteral("\u25c0"), panel);
-        auto *shiftR = new QPushButton(QStringLiteral("\u25b6"), panel);
+        auto *span2 = new QPushButton(QStringLiteral("Span \u00d72"), m_stimFreqBox);
+        auto *spanHalf = new QPushButton(QStringLiteral("Span /2"), m_stimFreqBox);
+        auto *shiftL = new QPushButton(QStringLiteral("\u25c0"), m_stimFreqBox);
+        auto *shiftR = new QPushButton(QStringLiteral("\u25b6"), m_stimFreqBox);
         zoomRow->addWidget(span2);
         zoomRow->addWidget(spanHalf);
         zoomRow->addWidget(shiftL);
         zoomRow->addWidget(shiftR);
-        g->addLayout(zoomRow);
+        freqBoxLayout->addLayout(zoomRow);
+        g->addWidget(m_stimFreqBox);
+
+        // Segmented-sweep editor, shown in place of the normal Frequency controls.
+        m_segmentBox = new QWidget(panel);
+        auto *segmentLayout = new QVBoxLayout(m_segmentBox);
+        segmentLayout->setContentsMargins(0, 0, 0, 0);
+        segmentLayout->setSpacing(4);
+        m_segmentGrid = new QGridLayout();
+        m_segmentGrid->setHorizontalSpacing(4);
+        m_segmentGrid->setVerticalSpacing(3);
+        auto *numHdr = new QLabel(QStringLiteral("#"), m_segmentBox);
+        auto *startHdr = new QLabel(QStringLiteral("Start (MHz)"), m_segmentBox);
+        auto *stopHdr = new QLabel(QStringLiteral("Stop (MHz)"), m_segmentBox);
+        auto *pointsHdr = new QLabel(QStringLiteral("Points"), m_segmentBox);
+        for (QLabel *h : {numHdr, startHdr, stopHdr, pointsHdr}) {
+            h->setObjectName(QStringLiteral("dimLabel"));
+            h->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        }
+        m_segmentGrid->addWidget(numHdr, 0, 0);
+        m_segmentGrid->addWidget(startHdr, 0, 1);
+        m_segmentGrid->addWidget(stopHdr, 0, 2);
+        m_segmentGrid->addWidget(pointsHdr, 0, 3);
+        segmentLayout->addLayout(m_segmentGrid);
+        m_addSegmentBtn = new QPushButton(QStringLiteral("Add segment"), m_segmentBox);
+        segmentLayout->addWidget(m_addSegmentBtn);
+        m_segmentInfo = new QLabel(QStringLiteral("Up to 9 segments; each new segment defaults to 101 points."),
+                                   m_segmentBox);
+        m_segmentInfo->setObjectName(QStringLiteral("dimLabel"));
+        m_segmentInfo->setWordWrap(true);
+        segmentLayout->addWidget(m_segmentInfo);
+        m_segmentStatus = new QLabel(m_segmentBox);
+        m_segmentStatus->setWordWrap(true);
+        segmentLayout->addWidget(m_segmentStatus);
+        m_segmentBox->setVisible(false);
+        g->addWidget(m_segmentBox);
+        connect(m_addSegmentBtn, &QPushButton::clicked, this, &MainWindow::addSegment);
 
         auto *sweepHdr = new QLabel(QStringLiteral("Sweep"), panel);
         sweepHdr->setObjectName(QStringLiteral("subHeader"));
@@ -1988,18 +2067,24 @@ QWidget *MainWindow::buildSidePanel()
         m_pointsSpin = new QSpinBox(panel);
         m_pointsSpin->setRange(2, 65535);
         m_pointsSpin->setValue(defaultAppSettings().points);
-        sweepGrid->addWidget(new QLabel(QStringLiteral("Points"), panel), sr, 0);
+        auto *pointsLabel = new QLabel(QStringLiteral("Points"), panel);
+        sweepGrid->addWidget(pointsLabel, sr, 0);
         sweepGrid->addWidget(m_pointsPreset, sr, 1);
+        m_normalStimulusOnly << pointsLabel << m_pointsPreset;
         ++sr;
-        sweepGrid->addWidget(new QLabel(QStringLiteral("Custom points"), panel), sr, 0);
+        auto *customPointsLabel = new QLabel(QStringLiteral("Custom points"), panel);
+        sweepGrid->addWidget(customPointsLabel, sr, 0);
         sweepGrid->addWidget(m_pointsSpin, sr, 1);
+        m_normalStimulusOnly << customPointsLabel << m_pointsSpin;
         ++sr;
         m_modeCombo = new QComboBox(panel);
         m_modeCombo->addItem(QStringLiteral("Linear"), 0);
         m_modeCombo->addItem(QStringLiteral("Logarithmic"), 1);
         m_modeCombo->addItem(QStringLiteral("CW (zero span)"), 2);
-        sweepGrid->addWidget(new QLabel(QStringLiteral("Mode"), panel), sr, 0);
+        auto *modeLabel = new QLabel(QStringLiteral("Mode"), panel);
+        sweepGrid->addWidget(modeLabel, sr, 0);
         sweepGrid->addWidget(m_modeCombo, sr, 1);
+        m_normalStimulusOnly << modeLabel << m_modeCombo;
         ++sr;
         m_averageCombo = new QComboBox(panel);
         for (int a : {1, 2, 4, 8, 16, 32})
@@ -2035,9 +2120,13 @@ QWidget *MainWindow::buildSidePanel()
         row->addWidget(m_continuousButton);
         g->addLayout(row);
 
-        auto *bandHdr = new QLabel(QStringLiteral("Band presets"), panel);
+        m_stimBandBox = new QWidget(panel);
+        auto *bandLayout = new QVBoxLayout(m_stimBandBox);
+        bandLayout->setContentsMargins(0, 0, 0, 0);
+        bandLayout->setSpacing(4);
+        auto *bandHdr = new QLabel(QStringLiteral("Band presets"), m_stimBandBox);
         bandHdr->setObjectName(QStringLiteral("subHeader"));
-        g->addWidget(bandHdr);
+        bandLayout->addWidget(bandHdr);
         // WebVNA StimulusPanel BANDS: amateur, ISM, GNSS and Wi-Fi presets plus HF and Full range.
         static const struct { const char *name; double lo, hi; bool exact; } kBands[] = {
             {"160 m", 1.8e6, 2.0e6, false}, {"80 m", 3.5e6, 4.0e6, false}, {"60 m", 5.3e6, 5.4e6, false},
@@ -2058,7 +2147,7 @@ QWidget *MainWindow::buildSidePanel()
             const QString bandName = qstrcmp(b.name, "Full range") == 0
                                       ? trx(QStringLiteral("Full range"))
                                       : QString::fromUtf8(b.name);
-            auto *btn = new QPushButton(bandName, panel);
+            auto *btn = new QPushButton(bandName, m_stimBandBox);
             const double lo = b.lo, hi = b.hi;
             const bool exact = b.exact;
             // Bands get a 10% margin so the sweep shows a little context around them; "Full range"
@@ -2072,7 +2161,8 @@ QWidget *MainWindow::buildSidePanel()
             m_stimBands.append({btn, lo, hi, exact});
             ++bi;
         }
-        g->addLayout(bandGrid);
+        bandLayout->addLayout(bandGrid);
+        g->addWidget(m_stimBandBox);
 
         connect(m_startSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
             if (m_updatingStim) return;
@@ -2886,6 +2976,27 @@ QWidget *MainWindow::buildSidePanel()
             updatePaneData();
         });
         connect(m_deviceCalCheck, &QCheckBox::toggled, this, [this](bool on) {
+            if (on && m_segmentedSweep) {
+                // The firmware's own calibration is tied to its normal sweep grid. Across custom
+                // segments its error terms would have to be interpolated, which is exactly what
+                // this mode must avoid. Keep the box clickable so the user gets an explanation.
+                m_deviceCal = false;
+                {
+                    QSignalBlocker b(m_deviceCalCheck);
+                    m_deviceCalCheck->setChecked(false);
+                }
+                if (m_dev && m_dev->isOpen())
+                    m_dev->setDeviceCal(false);
+                syncCalApplyAvailability();
+                updatePaneData();
+                updateCalLabel();
+                QMessageBox::information(
+                    this, trx(QStringLiteral("Device cal")),
+                    trx(QStringLiteral("Device calibration cannot be used in segmented sweep mode. "
+                                       "The device's calibration would be interpolated across the segments. "
+                                       "Turn off segmented sweep first.")));
+                return;
+            }
             if (on && !(m_dev && m_dev->isOpen() && m_dev->supportsDeviceCal())) {
                 // Only a device whose firmware can return calibrated data may be switched on.
                 m_deviceCal = false;
@@ -3354,6 +3465,9 @@ QWidget *MainWindow::buildSidePanel()
                 QMessageBox::warning(this, trx(QStringLiteral("Import settings")), err);
                 return;
             }
+            // An older export has no startContinuous key: give it the active family's default.
+            if (!o.contains(QStringLiteral("startContinuous")))
+                s.startContinuous = defaultAppSettingsForProfile(deviceProfileKey()).startContinuous;
             applySettings(s);
         });
     }
@@ -3573,6 +3687,10 @@ void MainWindow::relayoutCharts()
     for (int r = 0; r < rows; ++r)
         m_chartGrid->setRowStretch(r, 1);
     updateLayoutPicker();
+    // A pane that was hidden during a maximize/fullscreen session has missed the data and axis
+    // updates pushed to the visible panes. Refresh the newly shown panes.
+    if (!m_rebuilding)
+        refreshGraphsNow();
 }
 
 void MainWindow::setDisplayLayout(int kind)
@@ -3622,6 +3740,7 @@ void MainWindow::enterFullscreenChart(ChartPane *pane)
     pane->setFullscreen(true);
     pane->showFullScreen();
     pane->setFocus();
+    refreshGraphsNow();
     if (m_fsShortcut)
         m_fsShortcut->setEnabled(true);
 }
@@ -3661,9 +3780,32 @@ void MainWindow::updatePaneData()
     // The badge says how the current sweep relates to the calibration (point for point,
     // interpolated, out of range), so it has to follow the data, not just the cal actions.
     updateCalLabel();
-    const bool zeroSpan = m_modeCombo && m_modeCombo->currentData().toInt() == 2;
-    const double lo = m_startSpin ? m_startSpin->value() : 0.0;
-    const double hi = m_stopSpin ? m_stopSpin->value() : 0.0;
+    bool zeroSpan = m_modeCombo && m_modeCombo->currentData().toInt() == 2;
+    double lo = m_startSpin ? m_startSpin->value() : 0.0;
+    double hi = m_stopSpin ? m_stopSpin->value() : 0.0;
+    QVector<SweepSegment> xSegments;
+    if (m_segmentedSweep) {
+        // The hidden regular range is irrelevant here: pin the charts to the custom segments.
+        zeroSpan = false;
+        if (!m_data.isEmpty()) {
+            // Always use the plan that produced the displayed data. Editing the segment list (or
+            // toggling segmented mode on) must never remap an existing trace through a new plan;
+            // it would clamp samples across gaps and smear the curve.
+            if (!m_dataSegments.isEmpty()) {
+                xSegments = m_dataSegments;
+                lo = xSegments.first().startHz / 1e6;
+                hi = xSegments.last().stopHz / 1e6;
+            }
+        } else {
+            SweepSegmentPlan plan;
+            QString planError;
+            if (segmentedSweepPlan(&plan, &planError)) {
+                lo = plan.startHz / 1e6;
+                hi = plan.stopHz / 1e6;
+                xSegments = plan.segments;
+            }
+        }
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     // Continuous mode paints once per finished sweep instead of on a timer: a maximized window
     // spends tens of milliseconds in one repaint, so every extra frame is felt as stutter and
@@ -3688,6 +3830,7 @@ void MainWindow::updatePaneData()
                 continue;
             // The x axis follows the configured span, not the sample min/max, so it stays put.
             p->setZeroSpan(zeroSpan);
+            p->setXSegments(xSegments);
             p->setXSpan(lo, hi);
             p->setData(data);
         }
@@ -4455,6 +4598,9 @@ AppSettings MainWindow::captureSettings()
     s.calApply = m_calApply;
     s.enhancedResponse = m_enhanced;
     s.deviceCal = m_deviceCal;
+    s.startContinuous = m_startContinuous;
+    s.segmentedSweep = m_segmentedSweep;
+    s.segments = m_segments;
     // Keep "auto" so an exported profile follows the system again after importing it.
     s.langCode = m_langChoice.isEmpty() ? QStringLiteral("auto") : m_langChoice;
     return s;
@@ -4464,9 +4610,31 @@ void MainWindow::applySettings(const AppSettings &s)
 {
     setStimulusRange(s.startMHz, s.stopMHz);
     m_pointsSpin->setValue(s.points);
+    m_segmentedSweep = s.segmentedSweep;
+    m_segments = s.segments;
+    if (m_segmentedCheck) {
+        const QSignalBlocker b(m_segmentedCheck);
+        m_segmentedCheck->setChecked(m_segmentedSweep);
+    }
     m_calApply = s.calApply;
     m_enhanced = s.enhancedResponse;
     m_deviceCal = s.deviceCal;
+    if (m_segmentedSweep && m_deviceCal) {
+        // Device calibration is forbidden with custom segments: its error terms would be
+        // interpolated across them. Force it off when a stored profile asks for both.
+        m_deviceCal = false;
+        if (m_deviceCalCheck) {
+            const QSignalBlocker b(m_deviceCalCheck);
+            m_deviceCalCheck->setChecked(false);
+        }
+    }
+    if (m_segmentedSweep && m_dev && m_dev->isOpen() && m_dev->supportsDeviceCal())
+        m_dev->setDeviceCal(false);   // segmented mode always reads raw data
+    m_startContinuous = s.startContinuous;
+    if (m_startContinuousCheck) {
+        const QSignalBlocker b(m_startContinuousCheck);
+        m_startContinuousCheck->setChecked(m_startContinuous);
+    }
     if (m_calApplyCheck) { const QSignalBlocker b(m_calApplyCheck); m_calApplyCheck->setChecked(m_calApply); }
     if (m_enhancedCheck) { const QSignalBlocker b(m_enhancedCheck); m_enhancedCheck->setChecked(m_enhanced); }
     if (m_deviceCalCheck) { const QSignalBlocker b(m_deviceCalCheck); m_deviceCalCheck->setChecked(m_deviceCal); }
@@ -4584,6 +4752,10 @@ void MainWindow::applySettings(const AppSettings &s)
         const QSignalBlocker b(m_autoSaveCheck);
         m_autoSaveCheck->setChecked(m_autoSave);
     }
+    if (m_segmentedSweep && m_segments.isEmpty())
+        m_segments.append(defaultSegment());
+    if (m_segmentBox)
+        rebuildSegmentRows();
     {
         // "auto" means "follow the system", it is not a language code itself.
         const bool autoLang = (s.langCode.isEmpty() || s.langCode == QLatin1String("auto"));
@@ -4591,6 +4763,7 @@ void MainWindow::applySettings(const AppSettings &s)
         m_langChoice = autoLang ? QStringLiteral("auto") : languageCode(language());
         syncUiCombos();
         retranslateWidgets(this);
+        syncStimulusModeUI();
     }
     m_limitEnabled = s.limitEnabled;
     m_limitTrace = s.limitTrace;
@@ -5023,8 +5196,26 @@ void MainWindow::applyTdr()
 {
     if (!m_tdrEnable)
         return;
+    bool gappedSegmented = false;
+    if (m_segmentedSweep) {
+        SweepSegmentPlan plan;
+        QString segmentError;
+        if (segmentedSweepPlan(&plan, &segmentError))
+            for (int i = 1; i < plan.segments.size(); ++i)
+                if (plan.segments[i].startHz > plan.segments[i - 1].stopHz + 1.0)
+                    gappedSegmented = true;
+    }
+    if (gappedSegmented) {
+        if (m_tdrEnable->isChecked()) {
+            const QSignalBlocker b(m_tdrEnable);
+            m_tdrEnable->setChecked(false);
+        }
+        m_tdrEnable->setEnabled(false);
+    } else {
+        m_tdrEnable->setEnabled(true);
+    }
     TdrOptions o;
-    o.enabled = m_tdrEnable->isChecked();
+    o.enabled = m_tdrEnable->isChecked() && !gappedSegmented;
     o.mode = m_tdrMode->currentData().toInt();
     o.window = m_tdrWindow->currentData().toInt();
     o.xAxis = m_tdrXAxis->currentData().toInt();
@@ -5989,17 +6180,18 @@ void MainWindow::onDeviceOpened(bool ok, const QString &port, const QString &err
         return;
     }
     if (wasAutoReconnect) {
-        if (m_resumeContinuousAfterReconnect) {
-            m_resumeContinuousAfterReconnect = false;
+        const bool resume = m_resumeContinuousAfterReconnect || m_startContinuous;
+        m_resumeContinuousAfterReconnect = false;
+        if (resume)
             toggleContinuous(true);
-        } else {
+        else
             runSweep();
-        }
         return;
     }
     // --sim --run arms the continuous sweep before the link is up: start it now so the demo runs
-    // by itself (the click-time guard still refuses a manual "Run" without a device).
-    if (m_pendingContinuous) {
+    // by itself (the click-time guard still refuses a manual "Run" without a device). The Device
+    // profile option does the same for a normal connection, independently of --run.
+    if (m_pendingContinuous || m_startContinuous) {
         m_pendingContinuous = false;
         toggleContinuous(true);
         return;
@@ -6121,6 +6313,23 @@ int MainWindow::stimMaxPoints() const
     }
 }
 
+// nanoVNA-family normal sweeps may ask for up to 2001 points; DeviceService splits any request
+// above the instrument's own per-pass limit into contiguous pieces and joins them. Other devices
+// keep their native maximum, while a nanoVNA model that already supports more is not reduced.
+int MainWindow::normalSweepPointLimit() const
+{
+    const int deviceMax = stimMaxPoints();
+    bool nano = false;
+    if (m_dev && m_dev->isOpen()) {
+        nano = m_dev->kind() == VnaKind::NanoVNA;
+        if (!nano)
+            nano = m_dev->info().model.contains(QStringLiteral("NanoVNA"), Qt::CaseInsensitive);
+    } else if (m_lastDeviceProfile == 0) {
+        nano = true;
+    }
+    return nano ? std::max(deviceMax, 2001) : deviceMax;
+}
+
 // Points combo: every WebVNA preset the device supports, plus "Custom…" for anything else.
 void MainWindow::syncPointsPreset()
 {
@@ -6129,7 +6338,7 @@ void MainWindow::syncPointsPreset()
     const QSignalBlocker b(m_pointsPreset);
     m_pointsPreset->clear();
     for (int p : {11, 51, 101, 201, 401, 801, 1001, 1601, 2001, 4001, 10001, 20001, 65535})
-        if (p <= stimMaxPoints())
+        if (p <= normalSweepPointLimit())
             m_pointsPreset->addItem(QString::number(p), p);
     m_pointsPreset->addItem(trx(QStringLiteral("Custom\u2026")), -1);
     const int idx = m_pointsPreset->findData(m_pointsSpin->value());
@@ -6173,13 +6382,282 @@ void MainWindow::updateStimulusHints()
         m_stimHint->setText(trArgs(QStringLiteral("Type MHz values (e.g. 435). Step {0}. Range {1} – {2}."),
                                     {fmtHz(step), fmtHz(stimMinHz()), fmtHz(stimMaxHz())}));
     }
-    const bool cw = m_modeCombo && m_modeCombo->currentData().toInt() == 2;
+    const int mode = m_modeCombo ? m_modeCombo->currentData().toInt() : 0;
+    const bool cw = !m_segmentedSweep && mode == 2;
     if (m_cwLabel)
         m_cwLabel->setVisible(cw);
     if (m_cwSpin)
         m_cwSpin->setVisible(cw);
     if (m_logHint)
-        m_logHint->setVisible(m_modeCombo && m_modeCombo->currentData().toInt() == 1);
+        m_logHint->setVisible(!m_segmentedSweep && mode == 1);
+    if (m_spliceHint) {
+        const bool spliced = !m_segmentedSweep && m_pointsSpin
+                             && m_pointsSpin->value() > stimMaxPoints();
+        m_spliceHint->setVisible(spliced);
+        if (spliced)
+            m_spliceHint->setText(trArgs(QStringLiteral(
+                "Spliced sweep: the device's single-pass limit is {0} points; multiple passes are stitched automatically."),
+                {QString::number(stimMaxPoints())}));
+    }
+}
+
+
+bool MainWindow::segmentedSweepPlan(SweepSegmentPlan *plan, QString *error) const
+{
+    QVector<SweepSegment> segments;
+    segments.reserve(m_segments.size());
+    const double lo = stimMinHz();
+    const double hi = stimMaxHz();
+    const int maxPoints = stimMaxPoints();
+    for (const FrequencySegment &s : m_segments) {
+        const double start = s.startMHz * 1e6;
+        const double stop = s.stopMHz * 1e6;
+        if (start < lo || stop > hi) {
+            if (error)
+                *error = QStringLiteral("A sweep segment lies outside the device's frequency range.");
+            return false;
+        }
+        if (s.points > maxPoints) {
+            if (error)
+                *error = trArgs(QStringLiteral("The device supports at most {0} points per segment."),
+                                {QString::number(maxPoints)});
+            return false;
+        }
+        segments.append(SweepSegment{start, stop, s.points});
+    }
+    return planSweepSegments(segments, maxPoints, plan, error);
+}
+
+FrequencySegment MainWindow::defaultSegment() const
+{
+    FrequencySegment segment;
+    const double lo = stimMinHz() / 1e6;
+    const double hi = std::max(lo + 1e-6, stimMaxHz() / 1e6);
+    double start = m_startSpin ? std::clamp(m_startSpin->value(), lo, hi) : lo;
+    double stop = m_stopSpin ? std::clamp(m_stopSpin->value(), lo, hi) : hi;
+    if (!(start < stop)) {
+        start = lo;
+        stop = hi;
+    }
+    segment.startMHz = start;
+    segment.stopMHz = stop;
+    segment.points = std::clamp(kDefaultSweepSegmentPoints, 2, std::max(2, stimMaxPoints()));
+    return segment;
+}
+
+void MainWindow::addSegment()
+{
+    if (!m_segmentedSweep || m_segments.size() >= kMaxSweepSegments)
+        return;
+    m_segments.append(defaultSegment());
+    rebuildSegmentRows();
+    updateSegmentStatus();
+    stimulusPlanChanged(false);
+    if (m_continuous && m_timer)
+        m_timer->start(0);
+    scheduleSessionSave();
+}
+
+void MainWindow::removeSegment(int index)
+{
+    if (index < 0 || index >= m_segments.size() || m_segments.size() <= 1)
+        return;
+    m_segments.removeAt(index);
+    rebuildSegmentRows();
+    updateSegmentStatus();
+    stimulusPlanChanged(false);
+    if (m_continuous && m_timer)
+        m_timer->start(0);
+    scheduleSessionSave();
+}
+
+void MainWindow::rebuildSegmentRows()
+{
+    if (!m_segmentGrid || !m_segmentBox)
+        return;
+    for (QWidget *w : m_segmentRowWidgets) {
+        if (!w)
+            continue;
+        m_segmentGrid->removeWidget(w);
+        w->hide();   // a deferred delete must not leave the old row visibly painted
+        w->deleteLater();
+    }
+    m_segmentRowWidgets.clear();
+    if (m_segmentStatus)
+        m_segmentStatus->clear();
+
+    const double lo = stimMinHz() / 1e6;
+    const double hi = std::max(lo + 1e-6, stimMaxHz() / 1e6);
+    const int maxPoints = std::max(2, stimMaxPoints());
+    for (int i = 0; i < m_segments.size(); ++i) {
+        FrequencySegment &seg = m_segments[i];
+        seg.startMHz = qBound(lo, seg.startMHz, hi);
+        seg.stopMHz = qBound(lo, seg.stopMHz, hi);
+        seg.points = qBound(2, seg.points, maxPoints);
+
+        auto *num = new QLabel(QString::number(i + 1), m_segmentBox);
+        num->setAlignment(Qt::AlignCenter);
+        num->setMinimumWidth(14);
+        num->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        auto *start = new QDoubleSpinBox(m_segmentBox);
+        auto *stop = new QDoubleSpinBox(m_segmentBox);
+        for (QDoubleSpinBox *sp : {start, stop}) {
+            sp->setRange(lo, hi);
+            sp->setDecimals(6);
+            sp->setKeyboardTracking(false);
+            sp->setButtonSymbols(QAbstractSpinBox::NoButtons);
+            sp->setMinimumWidth(95);
+            sp->setMaximumWidth(105);
+        }
+        start->setValue(seg.startMHz);
+        stop->setValue(seg.stopMHz);
+        auto *points = new QSpinBox(m_segmentBox);
+        points->setRange(2, maxPoints);
+        points->setValue(seg.points);
+        points->setButtonSymbols(QAbstractSpinBox::NoButtons);
+        points->setMinimumWidth(58);
+        points->setMaximumWidth(65);
+        auto *remove = new QPushButton(QStringLiteral("×"), m_segmentBox);
+        remove->setToolTip(QStringLiteral("Remove this segment"));
+        remove->setFixedWidth(34);   // leave room for the × inside the button's 10 px side padding
+        remove->setEnabled(m_segments.size() > 1);
+
+        connect(start, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, i](double v) {
+            if (i < m_segments.size())
+                m_segments[i].startMHz = v;
+            updateSegmentStatus();
+            stimulusPlanChanged(false);
+            if (m_continuous && m_timer)
+                m_timer->start(0);
+            scheduleSessionSave();
+        });
+        connect(stop, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this, i](double v) {
+            if (i < m_segments.size())
+                m_segments[i].stopMHz = v;
+            updateSegmentStatus();
+            stimulusPlanChanged(false);
+            if (m_continuous && m_timer)
+                m_timer->start(0);
+            scheduleSessionSave();
+        });
+        connect(points, QOverload<int>::of(&QSpinBox::valueChanged), this, [this, i](int v) {
+            if (i < m_segments.size())
+                m_segments[i].points = v;
+            updateSegmentStatus();
+            stimulusPlanChanged(false);
+            if (m_continuous && m_timer)
+                m_timer->start(0);
+            scheduleSessionSave();
+        });
+        connect(remove, &QPushButton::clicked, this, [this, i] { removeSegment(i); });
+
+        m_segmentGrid->addWidget(num, i + 1, 0);
+        m_segmentGrid->addWidget(start, i + 1, 1);
+        m_segmentGrid->addWidget(stop, i + 1, 2);
+        m_segmentGrid->addWidget(points, i + 1, 3);
+        m_segmentGrid->addWidget(remove, i + 1, 4);
+        m_segmentRowWidgets << num << start << stop << points << remove;
+    }
+    if (m_addSegmentBtn)
+        m_addSegmentBtn->setEnabled(m_segmentedSweep && m_segments.size() < kMaxSweepSegments);
+    retranslateWidgets(m_segmentBox);
+}
+
+void MainWindow::updateSegmentStatus()
+{
+    if (!m_segmentStatus)
+        return;
+    if (m_segments.isEmpty()) {
+        m_segmentStatus->clear();
+    } else {
+        SweepSegmentPlan plan;
+        QString error;
+        if (segmentedSweepPlan(&plan, &error)) {
+            m_segmentStatus->setText(trArgs(QStringLiteral("Total: {0} points in {1} segment(s)."),
+                                            {QString::number(plan.totalPoints),
+                                             QString::number(plan.segments.size())}));
+        } else {
+            m_segmentStatus->setText(trx(error.isEmpty() ? QStringLiteral("Invalid segmented sweep.") : error));
+        }
+    }
+    if (m_addSegmentBtn)
+        m_addSegmentBtn->setEnabled(m_segmentedSweep && m_segments.size() < kMaxSweepSegments);
+    // TDR resamples the frequency axis; a gap between custom segments would be filled with
+    // invented data. Reflect the current plan in the TDR switch as soon as it changes.
+    applyTdr();
+}
+
+void MainWindow::syncStimulusModeUI()
+{
+    if (m_segmentedCheck) {
+        const QSignalBlocker b(m_segmentedCheck);
+        m_segmentedCheck->setChecked(m_segmentedSweep);
+    }
+    if (m_stimFreqBox)
+        m_stimFreqBox->setVisible(!m_segmentedSweep);
+    if (m_segmentBox)
+        m_segmentBox->setVisible(m_segmentedSweep);
+    if (m_stimBandBox)
+        m_stimBandBox->setVisible(!m_segmentedSweep);
+    for (QWidget *w : m_normalStimulusOnly)
+        if (w)
+            w->setVisible(!m_segmentedSweep);
+    updateStimulusHints();
+    updateSegmentStatus();
+}
+
+// A segment/mode edit invalidates an in-flight sweep: its samples belong to the old plan and
+// must not be painted through the new one. Returns true if anything was in flight.
+bool MainWindow::cancelSweepForPlanChange()
+{
+    bool canceled = false;
+    if (m_pendingCapture) {
+        cancelPendingCapture();
+        canceled = true;
+    }
+    if (m_activeSweepId != 0 || m_sweepPending) {
+        m_activeSweepId = 0;
+        m_sweepPending = false;
+        if (m_sweepWatchdog)
+            m_sweepWatchdog->stop();
+        canceled = true;
+    }
+    return canceled;
+}
+
+void MainWindow::refreshGraphsNow()
+{
+    // updatePaneData() normally refuses to repaint a continuous chart without a new sweep. A
+    // segment/mode edit is exactly such an out-of-band axis change, so mark the current data as
+    // unpainted and clear the throttle.
+    m_paintedSerial = (m_dataSerial == 0) ? 1 : 0;
+    m_lastChartUpdateMs = 0;
+    m_lastPanelUpdateMs = 0;
+    updatePaneData();
+}
+
+void MainWindow::stimulusPlanChanged(bool segmentedOff)
+{
+    const bool canceled = cancelSweepForPlanChange();
+    if (canceled || segmentedOff || m_data.isEmpty())
+        refreshGraphsNow();
+}
+
+void MainWindow::enforceSegmentedDeviceCal()
+{
+    if (!m_segmentedSweep || !m_deviceCal)
+        return;
+    m_deviceCal = false;
+    if (m_deviceCalCheck) {
+        const QSignalBlocker b(m_deviceCalCheck);
+        m_deviceCalCheck->setChecked(false);
+    }
+    if (m_dev && m_dev->isOpen())
+        m_dev->setDeviceCal(false);
+    syncCalApplyAvailability();
+    updatePaneData();
+    updateCalLabel();
+    logLine(LogLevel::Info, QStringLiteral("Device calibration disabled in segmented sweep mode"));
 }
 
 // Re-apply the device limits to the widgets (on connect / disconnect / device change).
@@ -6196,7 +6674,7 @@ void MainWindow::refreshStimulusLimits()
     }
     if (m_spanSpin)
         m_spanSpin->setRange(0.0, std::max(1e-6, hiMHz - loMHz));  // 0 = zero span (CW)
-    m_pointsSpin->setRange(2, stimMaxPoints());
+    m_pointsSpin->setRange(2, normalSweepPointLimit());
     // Bands above the device's tuning range are hidden, exactly like WebVNA's BANDS.filter().
     const double maxHz = stimMaxHz();
     for (const StimBand &b : m_stimBands) {
@@ -6210,6 +6688,19 @@ void MainWindow::refreshStimulusLimits()
     updateStimulusHints();
     // Keep the current stimulus inside the new limits without moving the user's favourites.
     setStimulusRange(m_startSpin->value(), m_stopSpin->value());
+    if (m_segmentBox) {
+        const double segLo = stimMinHz() / 1e6;
+        const double segHi = std::max(segLo + 1e-6, stimMaxHz() / 1e6);
+        const int segMaxPoints = std::max(2, stimMaxPoints());
+        for (FrequencySegment &g : m_segments) {
+            g.startMHz = qBound(segLo, g.startMHz, segHi);
+            g.stopMHz = qBound(segLo, g.stopMHz, segHi);
+            g.points = qBound(2, g.points, segMaxPoints);
+        }
+        if (!m_segments.isEmpty())
+            rebuildSegmentRows();
+        updateSegmentStatus();
+    }
 }
 
 QVector<SweepPoint> MainWindow::sweepRaw(QString *error)
@@ -6221,7 +6712,14 @@ QVector<SweepPoint> MainWindow::sweepRaw(QString *error)
     }
     // One-shot sweeps (measure/calibration/…) use the blocking path: they need the result right
     // away, and the device service does the transfer in its worker thread anyway.
-    return m_dev->sweep(makeSweepRequest(), error);
+    QString requestError;
+    const SweepRequest request = makeSweepRequest(&requestError);
+    if (!requestError.isEmpty()) {
+        if (error)
+            *error = requestError;
+        return {};
+    }
+    return m_dev->sweep(request, error);
 }
 
 QVector<SweepPoint> MainWindow::displayData() const
@@ -6338,10 +6836,20 @@ void MainWindow::runSweep()
 // Queue one sweep on the worker. The caller has already checked that a sweep may start.
 void MainWindow::startSweep()
 {
+    QString requestError;
+    const SweepRequest request = makeSweepRequest(&requestError);
+    if (!requestError.isEmpty()) {
+        if (m_deviceLabel)
+            m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {trx(requestError)}));
+        logLine(LogLevel::Warn, requestError);
+        if (m_continuous && m_timer)
+            toggleContinuous(false);
+        return;
+    }
     const quint64 id = m_dev->reserveSweepId();
     m_activeSweepId = id;
+    m_activeRequest = request;
     m_sweepPending = true;
-    const SweepRequest request = makeSweepRequest();
     m_dev->requestSweep(request, id);
     if (m_continuous) {
         const double previousMs = std::max(0.0, m_dev->stats().lastSweepMs);
@@ -6351,7 +6859,7 @@ void MainWindow::startSweep()
 }
 
 // Build the request from the Stimulus widgets (mode/points/averaging/CW).
-SweepRequest MainWindow::makeSweepRequest() const
+SweepRequest MainWindow::makeSweepRequest(QString *error) const
 {
     SweepRequest r;
     r.mode = m_modeCombo ? m_modeCombo->currentData().toInt() : 0;
@@ -6361,6 +6869,22 @@ SweepRequest MainWindow::makeSweepRequest() const
     r.avg = m_averageCombo ? std::max(1, m_averageCombo->currentData().toInt()) : 1;
     r.cwHz = m_cwSpin ? m_cwSpin->value() * 1e6 : 0.0;
     r.continuous = m_continuous;   // only the continuous loop may reuse a free-running sweep
+    if (m_segmentedSweep) {
+        SweepSegmentPlan plan;
+        QString planError;
+        if (!segmentedSweepPlan(&plan, &planError)) {
+            if (error)
+                *error = planError;
+            return r;
+        }
+        r.mode = 3;   // custom segments; start/stop/points describe the combined sweep
+        r.segments = plan.segments;
+        r.startHz = plan.startHz;
+        r.stopHz = plan.stopHz;
+        r.points = plan.totalPoints;
+        r.cwHz = 0.0;
+        return r;
+    }
     if (r.mode == 2) {  // CW: zero span, still `points` samples at one frequency
         r.startHz = r.stopHz = r.cwHz;
     }
@@ -6370,6 +6894,8 @@ SweepRequest MainWindow::makeSweepRequest() const
 // The sweep finished in the worker thread: publish the data and re-arm the timer.
 void MainWindow::onSweepFinished(const QVector<SweepPoint> &points, const QString &error)
 {
+    // Save it before startSweep() below can overwrite m_activeRequest for the chained pass.
+    const SweepRequest completedRequest = m_activeRequest;
     if (timingEnabled())
         std::fprintf(stderr, "TIMING finished: %d pts error=%s at=%lld\n", int(points.size()),
                      error.toUtf8().constData(),
@@ -6394,12 +6920,18 @@ void MainWindow::onSweepFinished(const QVector<SweepPoint> &points, const QStrin
     if (m_pendingCapture) {
         const SweepRequest &request = m_pendingCapture->request;
         double endToleranceHz = 1.0;
-        if (m_dev->isLiteVna() && request.startHz != request.stopHz) {
-            // The device rounds the start and the step to whole Hz. In a log sweep,
-            // rounding in the final linear segment determines the end-point error.
-            const int segments = request.mode == 1 && request.startHz > 0
-                ? std::clamp(request.points / 10, 1, 32) : 1;
-            endToleranceHz += 0.5 * ((request.points - 1) / segments);
+        if (m_dev->isLiteVna()) {
+            if (request.mode == 3 && !request.segments.isEmpty()) {
+                // The last custom segment determines the final endpoint; its integer-Hz start/step
+                // rounding can accumulate over that segment's own point count.
+                endToleranceHz += 0.5 * (request.segments.last().points - 1);
+            } else if (request.startHz != request.stopHz) {
+                // The device rounds the start and the step to whole Hz. In a log sweep,
+                // rounding in the final linear segment determines the end-point error.
+                const int segments = request.mode == 1 && request.startHz > 0
+                    ? std::clamp(request.points / 10, 1, 32) : 1;
+                endToleranceHz += 0.5 * ((request.points - 1) / segments);
+            }
         }
         if (m_pendingCaptureId != m_captureSweepId) {
             cancelPendingCapture(trx(QStringLiteral("Capture sweep identity did not match.")));
@@ -6425,6 +6957,7 @@ void MainWindow::onSweepFinished(const QVector<SweepPoint> &points, const QStrin
         updatePaneData();
     } else {
         m_data = points;
+        m_dataSegments = completedRequest.mode == 3 ? completedRequest.segments : QVector<SweepSegment>{};
         ++m_dataSerial;
         m_dataHasReverse = m_dev && m_dev->supportsReverseParameters();
         m_dataMetadata.clear();
@@ -6565,12 +7098,28 @@ void MainWindow::publishPartial(const QVector<SweepPoint> &pts)
     // Points that have not arrived yet keep the previous sweep's value, so the curve stays whole
     // while it is being refreshed.
     QVector<SweepPoint> preview = pts;
-    const int points = m_pointsSpin ? m_pointsSpin->value() : 0;
-    const double startHz = m_startSpin ? m_startSpin->value() * 1e6 : 0.0;
-    const double stopHz = m_stopSpin ? m_stopSpin->value() * 1e6 : 0.0;
+    // The partially received samples belong to the request that is in flight, not necessarily to
+    // the current segment editor contents (a plan edit cancels the sweep, but keeping the request
+    // here also makes the axis/mapping consistent during a running capture).
+    const int points = m_activeRequest.points;
+    const double startHz = m_activeRequest.startHz;
+    const double stopHz = m_activeRequest.stopHz;
+    const double loMHz = startHz / 1e6;
+    const double hiMHz = stopHz / 1e6;
+    const QVector<SweepSegment> xSegments =
+        m_activeRequest.mode == 3 ? m_activeRequest.segments : QVector<SweepSegment>{};
+    auto sameSegments = [](const QVector<SweepSegment> &a, const QVector<SweepSegment> &b) {
+        if (a.size() != b.size())
+            return false;
+        for (int i = 0; i < a.size(); ++i)
+            if (a[i].startHz != b[i].startHz || a[i].stopHz != b[i].stopHz || a[i].points != b[i].points)
+                return false;
+        return true;
+    };
     const bool sameGrid = points > 1 && m_prevSweep.size() == points
                           && std::abs(m_prevSweep.first().freqHz - startHz) < 1.0
-                          && std::abs(m_prevSweep.last().freqHz - stopHz) < 1.0;
+                          && std::abs(m_prevSweep.last().freqHz - stopHz) < 1.0
+                          && (xSegments.isEmpty() || sameSegments(xSegments, m_dataSegments));
     if (sameGrid) {
         preview = m_prevSweep;
         for (const SweepPoint &point : pts) {
@@ -6597,15 +7146,14 @@ void MainWindow::publishPartial(const QVector<SweepPoint> &pts)
     QElapsedTimer paintTimer;
     if (logTiming)
         paintTimer.start();
-    const double lo = m_startSpin ? m_startSpin->value() : 0.0;
-    const double hi = m_stopSpin ? m_stopSpin->value() : 0.0;
     // Calibrated data, exactly like the finished sweep below: publishing the raw m_data here made
     // the curve alternate between calibrated (finished frame) and raw (partial frames).
     const QVector<SweepPoint> shown = displayData(preview);
     for (ChartPane *p : m_panes) {
         if (!p->isVisible())
             continue;
-        p->setXSpan(lo, hi);
+        p->setXSegments(xSegments);
+        p->setXSpan(loMHz, hiMHz);
         p->setData(shown);
     }
     if (logTiming)
@@ -6625,6 +7173,31 @@ void MainWindow::measureStandard(int which)
     if (!m_dev || !m_dev->isOpen() || m_dev->isBootloader() || m_dev->isFlashing() || which < 0
         || which > ((m_dev->isLibreVna() || m_dev->isTwoPortDemo()) ? 7 : 4))
         return;
+    if (m_segmentedSweep) {
+        SweepSegmentPlan plan;
+        QString segmentError;
+        if (!segmentedSweepPlan(&plan, &segmentError)) {
+            if (m_deviceLabel)
+                m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {trx(segmentError)}));
+            logLine(LogLevel::Warn, segmentError);
+            return;
+        }
+        // A calibration captured with a gap would interpolate its error terms across frequencies
+        // that were never measured. Refuse the capture; the user can close the gaps or calibrate
+        // with a normal sweep (a calibration captured on a full sweep is still valid here).
+        bool gapped = false;
+        for (int i = 1; i < plan.segments.size(); ++i)
+            if (plan.segments[i].startHz > plan.segments[i - 1].stopHz + 1.0)
+                gapped = true;
+        if (gapped) {
+            const QString message = trx(QStringLiteral(
+                "Calibration cannot be captured across a gap between sweep segments. Close the gaps or use a normal sweep to calibrate."));
+            if (m_deviceLabel)
+                m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {message}));
+            logLine(LogLevel::Warn, message);
+            return;
+        }
+    }
     // A sweep that is already running is superseded, not refused. Continuous mode chains the next
     // pass immediately, so a sweep is almost always in flight and refusing made every calibration
     // button look dead. Reserving a new id makes the worker drop the running sweep without
@@ -6644,13 +7217,21 @@ void MainWindow::measureStandard(int which)
     m_captureSweepId = m_dev->reserveSweepId();
     m_activeSweepId = m_captureSweepId;
     m_captureBaseline = m_data;  // Only a trace from before the button press is valid as a comparison baseline.
-    SweepRequest request = makeSweepRequest();
+    QString requestError;
+    SweepRequest request = makeSweepRequest(&requestError);
+    if (!requestError.isEmpty()) {
+        if (m_deviceLabel)
+            m_deviceLabel->setText(trArgs(QStringLiteral("Error: {0}"), {trx(requestError)}));
+        logLine(LogLevel::Warn, requestError);
+        return;
+    }
     // A standard was just connected: the capture must start from a fresh stimulus, never from a
     // sample carried over from the pass that was running before the click.
     request.continuous = false;
     // The solver needs the device's uncalibrated data, whatever the display is set to.
     request.rawData = true;
     m_pendingCapture = PendingCapture{which, request};
+    m_activeRequest = request;
     m_sweepPending = true;
     updateCalButtonsEnabled();   // nothing else may be pressed while the standard is measured
     logLine(LogLevel::Info, QStringLiteral("Queued standard capture sweep %1").arg(m_captureSweepId));

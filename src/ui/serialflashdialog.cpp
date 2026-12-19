@@ -13,6 +13,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QStyle>
 #include <QVBoxLayout>
 
 SerialFlashDialog::SerialFlashDialog(DeviceService *service, QWidget *parent)
@@ -69,6 +70,10 @@ SerialFlashDialog::SerialFlashDialog(DeviceService *service, QWidget *parent)
 
     m_status = new QLabel(this);
     m_status->setObjectName(QStringLiteral("dimLabel"));
+    m_status->setWordWrap(true);
+    // Reserve room for the success/failure line and the close-window hint, so neither is clipped
+    // when the result is shown.
+    m_status->setMinimumHeight(2 * m_status->fontMetrics().height() + 6);
     root->addWidget(m_status);
 
     m_log = new QPlainTextEdit(this);
@@ -80,13 +85,20 @@ SerialFlashDialog::SerialFlashDialog(DeviceService *service, QWidget *parent)
     connect(m_flashBtn, &QPushButton::clicked, this, &SerialFlashDialog::flash);
 
     installDialogChrome(this);
-    resize(620, 520);   // room for the title bar and the two hint lines
+    resize(620, 560);   // room for the title bar, hint lines and the two-line result status
     connect(closeBtn, &QPushButton::clicked, this, &QDialog::close);
     if (m_service) {
         connect(m_service, &DeviceService::flashProgress, this, &SerialFlashDialog::onProgress,
                 Qt::QueuedConnection);
         connect(m_service, &DeviceService::flashFinished, this, &SerialFlashDialog::onFinished,
                 Qt::QueuedConnection);
+        // After (or while) an upload the link can disappear. The dialog has no way to reconnect it,
+        // so record the loss and turn the result line into a coloured "close this window" hint.
+        connect(m_service, &DeviceService::deviceLost, this,
+                [this](const QString &, const QString &, bool) { onDeviceGone(); },
+                Qt::QueuedConnection);
+        connect(m_service, &DeviceService::deviceRestarting, this,
+                [this](const QString &) { onDeviceGone(); }, Qt::QueuedConnection);
     }
 }
 
@@ -104,7 +116,11 @@ void SerialFlashDialog::setDeviceText(const QString &model)
     m_hint->setText(trx(libre ? QStringLiteral("Choose a LibreVNA firmware image (.vnafw).")
                               : QStringLiteral("The device is in bootloader (DFU) mode. Choose the LiteVNA firmware (.bin) and flash it.")));
     m_modelLabel->setText(trx(model));
-    m_flashBtn->setEnabled(!m_image.isEmpty() && !m_busy);
+    // A hidden window is being opened for a fresh update session: discard a stale result banner.
+    // While the window is visible the outcome stays on screen until the user closes it.
+    if (!m_busy && !isVisible())
+        resetOutcome();
+    updateButtons();
 }
 
 void SerialFlashDialog::browse()
@@ -143,7 +159,7 @@ void SerialFlashDialog::browse()
     m_fileEdit->setText(path);
     m_log->appendPlainText(trArgs(QStringLiteral("{0} ({1} bytes)"),
                                   {QFileInfo(path).fileName(), QString::number(m_image.size())}));
-    m_flashBtn->setEnabled(!m_image.isEmpty() && !m_busy);
+    updateButtons();
 }
 
 void SerialFlashDialog::flash()
@@ -156,9 +172,16 @@ void SerialFlashDialog::flash()
                                         trx(QStringLiteral("Flash this firmware to the connected LibreVNA?"))) != QMessageBox::Yes)
         return;
     m_busy = true;
-    m_flashBtn->setEnabled(false);
-    m_browseBtn->setEnabled(false);
+    m_resultKnown = false;
+    m_resultOk = false;
+    m_resultError.clear();
+    m_deviceGone = false;
     m_progress->setValue(0);
+    if (m_status) {
+        setStatusResult(QString());
+        m_status->clear();
+    }
+    updateButtons();
     m_log->appendPlainText(trArgs(QStringLiteral("Flashing {0} ({1} bytes)..."),
                                   {QFileInfo(m_fileEdit->text()).fileName(), QString::number(m_image.size())}));
     m_service->requestFlash(m_image);
@@ -173,23 +196,108 @@ void SerialFlashDialog::reject()
 void SerialFlashDialog::onProgress(int percent)
 {
     m_progress->setValue(percent);
-    if (m_status)
+    if (m_status) {
+        setStatusResult(QString());
         m_status->setText(QStringLiteral("%1  %2%").arg(trx(QStringLiteral("Flashing"))).arg(percent));
+    }
 }
 
 void SerialFlashDialog::onFinished(bool ok, const QString &error)
 {
     m_busy = false;
-    m_browseBtn->setEnabled(true);
-    m_flashBtn->setEnabled(!m_image.isEmpty());
-    if (ok) {
+    m_resultKnown = true;
+    m_resultOk = ok;
+    m_resultError = error;
+    if (m_service && !m_service->isOpen())
+        m_deviceGone = true;
+    if (ok)
         m_progress->setValue(100);
-        if (m_status)
-            m_status->setText(trx(QStringLiteral("Firmware flashed. The device is restarting...")));
-        m_log->appendPlainText(trx(QStringLiteral("Firmware flashed. The device is restarting...")));
-    } else {
-        if (m_status)
-            m_status->setText(trArgs(QStringLiteral("Flash failed: {0}"), {error}));
-        m_log->appendPlainText(trArgs(QStringLiteral("Flash failed: {0}"), {error}));
+    updateResultLabel();
+    if (m_status && !m_status->text().isEmpty())
+        m_log->appendPlainText(m_status->text());
+    updateButtons();
+}
+
+void SerialFlashDialog::resetOutcome()
+{
+    m_resultKnown = false;
+    m_resultOk = false;
+    m_resultError.clear();
+    m_deviceGone = false;
+    if (m_progress)
+        m_progress->setValue(0);
+    if (m_status) {
+        setStatusResult(QString());
+        m_status->clear();
     }
+    updateButtons();
+}
+
+// The result line uses a dynamic style-sheet property (see theme.cpp): green for success, red for
+// failure. Repolish because changing a property does not re-run the style rules by itself.
+void SerialFlashDialog::setStatusResult(const QString &result)
+{
+    if (!m_status)
+        return;
+    const QVariant current = m_status->property("flashResult");
+    const bool matches = result.isEmpty() ? (!current.isValid() || current.toString().isEmpty())
+                                          : current.toString() == result;
+    if (matches)
+        return;
+    if (result.isEmpty())
+        m_status->setProperty("flashResult", QVariant());
+    else
+        m_status->setProperty("flashResult", result);
+    m_status->style()->unpolish(m_status);
+    m_status->style()->polish(m_status);
+    m_status->update();
+}
+
+void SerialFlashDialog::updateResultLabel()
+{
+    if (!m_status || !m_resultKnown)
+        return;
+    if (m_resultOk) {
+        setStatusResult(QStringLiteral("ok"));
+        m_status->setText(trx(QStringLiteral(
+            "Firmware flashed successfully. Close this window and reconnect the device.")));
+        return;
+    }
+    setStatusResult(QStringLiteral("fail"));
+    QString text = trArgs(QStringLiteral("Flash failed: {0}"), {m_resultError});
+    if (m_deviceGone)
+        text += QLatin1Char('\n')
+                + trx(QStringLiteral("The device disconnected. Close this window and reconnect it."));
+    m_status->setText(text);
+}
+
+void SerialFlashDialog::onDeviceGone()
+{
+    if (!isVisible() || m_deviceGone)
+        return;
+    m_deviceGone = true;
+    if (m_resultKnown) {
+        updateResultLabel();
+    } else if (!m_busy) {
+        // The device vanished before an upload: there is nothing this window can do any more.
+        setStatusResult(QStringLiteral("fail"));
+        if (m_status)
+            m_status->setText(trx(QStringLiteral(
+                "The device disconnected. Close this window and reconnect it.")));
+        m_log->appendPlainText(trx(QStringLiteral(
+            "The device disconnected. Close this window and reconnect it.")));
+    }
+    updateButtons();
+}
+
+// A finished upload that succeeded always reboots the device; a failed one may or may not lose it.
+// In both cases the window cannot reconnect, so disable its upload controls once the link is gone
+// and let the status line tell the user to close it.
+void SerialFlashDialog::updateButtons()
+{
+    const bool closeNeeded = (m_resultKnown && m_resultOk) || m_deviceGone;
+    if (m_flashBtn)
+        m_flashBtn->setEnabled(!m_image.isEmpty() && !m_busy && !closeNeeded);
+    if (m_browseBtn)
+        m_browseBtn->setEnabled(!m_busy && !closeNeeded);
 }

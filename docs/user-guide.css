@@ -1,0 +1,8 @@
+@page { size: A4; margin: 16mm 14mm; }
+body { font-family: "Noto Sans CJK SC", "DejaVu Sans", sans-serif; font-size: 10pt; line-height: 1.45; color: #111; }
+h1 { font-size: 18pt; } h2 { font-size: 14pt; border-bottom: 1px solid #ccc; padding-bottom: 2px; } h3 { font-size: 12pt; }
+code, pre { font-family: "DejaVu Sans Mono", monospace; font-size: 8.5pt; }
+pre { background: #f4f4f4; padding: 6px; white-space: pre-wrap; word-wrap: break-word; }
+table { border-collapse: collapse; width: 100%; font-size: 8.5pt; }
+th, td { border: 1px solid #bbb; padding: 3px 5px; vertical-align: top; }
+img { max-width: 100%; }

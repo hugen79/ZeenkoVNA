@@ -114,14 +114,26 @@ private:
     double stimMinHz() const;
     double stimMaxHz() const;       // hand-entry limit (LiteVNA 9 GHz, nanoVNA 2 GHz)
     double stimSweepMaxHz() const;  // rated width used by "Full range"
-    int stimMaxPoints() const;
+    int stimMaxPoints() const;       // the instrument's per-pass limit
+    int normalSweepPointLimit() const;  // normal mode may ask for more and splice passes
     void refreshStimulusLimits();
     void updateStimulusHints();
+    bool segmentedSweepPlan(SweepSegmentPlan *plan, QString *error) const;
+    FrequencySegment defaultSegment() const;
+    void addSegment();
+    void removeSegment(int index);
+    void rebuildSegmentRows();
+    void updateSegmentStatus();
+    void syncStimulusModeUI();
+    void enforceSegmentedDeviceCal();
+    bool cancelSweepForPlanChange();
+    void refreshGraphsNow();
+    void stimulusPlanChanged(bool segmentedOff);
     void syncPointsPreset();
     void syncZeroSpanMode(double startMHz, double stopMHz);  // CW when start == stop
     void syncMemoryCombo();
     void installPartialSink();
-    SweepRequest makeSweepRequest() const;
+    SweepRequest makeSweepRequest(QString *error = nullptr) const;
     void publishPartial(const QVector<SweepPoint> &pts);
     void onSweepFinished(const QVector<SweepPoint> &points, const QString &error);
     void onDeviceLost(const QString &reason, const QString &port, bool simulated);
@@ -308,6 +320,7 @@ private:
     // device
     QComboBox *m_portCombo = nullptr;
     QPushButton *m_connectButton = nullptr;
+    QCheckBox *m_startContinuousCheck = nullptr;   // Device panel: run after connecting
     QLabel *m_deviceLabel = nullptr;
     QLabel *m_simFileLabel = nullptr;   // name of the Touchstone file the simulator replays
     QPushButton *m_libreFlashButton = nullptr;
@@ -408,7 +421,23 @@ private:
     QComboBox *m_modeCombo = nullptr;
     QComboBox *m_averageCombo = nullptr;
     QLabel *m_stimHint = nullptr;    // "Type MHz values … Step … Range …"
+    QLabel *m_spliceHint = nullptr;  // normal mode exceeds the device's per-pass point limit
     QLabel *m_logHint = nullptr;     // log-mode note
+    // Segmented sweep (up to 9 bands, each with its own start/stop/points). The title-bar check
+    // swaps the normal Frequency/Sweep controls for the segment editor while keeping the
+    // continuous/Sweep buttons and the software averaging row.
+    QCheckBox *m_segmentedCheck = nullptr;
+    QWidget *m_stimFreqBox = nullptr;
+    QWidget *m_segmentBox = nullptr;
+    QGridLayout *m_segmentGrid = nullptr;
+    QPushButton *m_addSegmentBtn = nullptr;
+    QLabel *m_segmentInfo = nullptr;
+    QLabel *m_segmentStatus = nullptr;
+    QWidget *m_stimBandBox = nullptr;
+    QVector<QWidget *> m_normalStimulusOnly;   // points/mode rows hidden in segmented mode
+    QVector<QWidget *> m_segmentRowWidgets;    // row widgets removed when the list is rebuilt
+    QVector<FrequencySegment> m_segments;
+    bool m_segmentedSweep = false;
     // Band presets (WebVNA StimulusPanel BANDS); visibility follows the device's max frequency.
     struct StimBand {
         QPushButton *button = nullptr;
@@ -576,11 +605,14 @@ private:
     QByteArray m_lastSessionJson;       // settings JSON last written
     QByteArray m_lastSnapshot;          // settings + geometry + layout last written
     bool m_continuous = false;
+    bool m_startContinuous = false;      // profile setting: start continuous as soon as the link is up
     bool m_channelsShowReverse = true;   // channel lists currently offer S12/S22
     quint64 m_dataSerial = 0;        // bumped whenever m_data is replaced by a finished sweep
     quint64 m_paintedSerial = 0;     // serial the charts last painted
     bool m_pendingContinuous = false;   // --run fired before the link came up
     QVector<SweepPoint> m_prevSweep;       // last complete sweep: fills the not-yet-received part
+    QVector<SweepSegment> m_dataSegments;  // segment plan that produced m_data (empty for normal sweeps)
+    SweepRequest m_activeRequest;          // request producing the in-flight sweep
     qint64 m_lastPanelUpdateMs = 0;  // throttles the side-panel refresh during continuous sweeps
     qint64 m_lastChartUpdateMs = 0;  // throttles the chart repaint during continuous sweeps
     qint64 m_lastStatLogMs = 0;      // periodic "sweep took X ms" log while continuous

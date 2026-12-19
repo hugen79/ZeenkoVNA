@@ -3,14 +3,28 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  preflight:
+    name: Release tag check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check tag matches the CMake project version
+        run: |
+          version="$(sed -n 's/^project(ZeenkoVNA VERSION \([^ ]*\) .*/\1/p' CMakeLists.txt | head -1)"
+          test -n "$version" || { echo "cannot read project version" >&2; exit 1; }
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match CMake project version ${version}" >&2
+            exit 1
+          fi
+
   linux:
     name: Linux x86_64 (Ubuntu 22.04, glibc 2.35)
+    needs: preflight
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +51,7 @@ jobs:
 
   windows:
     name: Windows x64 (MSVC 2022, Qt 6.10.3)
+    needs: preflight
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -67,6 +82,7 @@ jobs:
 
   macos:
     name: macOS x86_64 (runs on Apple Silicon through Rosetta)
+    needs: preflight
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -86,7 +102,28 @@ jobs:
           ./build/tst_core
       - name: Deploy application bundle
         run: |
-          "$HOME/Qt/6.10.3/macos/bin/macdeployqt" build/ZeenkoVNA.app -dmg -always-overwrite
+          APP="build/ZeenkoVNA.app"
+          QT_BIN="$HOME/Qt/6.10.3/macos/bin"
+          # macdeployqt handles Qt, but it does not copy a third-party dylib linked directly by the
+          # executable (the Homebrew libusb used by the LibreVNA/DFU USB transports).
+          "$QT_BIN/macdeployqt" "$APP" -always-overwrite
+          LIBUSB="$(otool -L "$APP/Contents/MacOS/ZeenkoVNA" | awk '/libusb-1\.0/{print $1; exit}')"
+          test -n "$LIBUSB" || { echo "libusb dylib was not linked into the app" >&2; exit 1; }
+          LIBUSB_NAME="$(basename "$LIBUSB")"
+          cp "$LIBUSB" "$APP/Contents/Frameworks/$LIBUSB_NAME"
+          install_name_tool -id "@executable_path/../Frameworks/$LIBUSB_NAME" "$APP/Contents/Frameworks/$LIBUSB_NAME"
+          install_name_tool -change "$LIBUSB" "@executable_path/../Frameworks/$LIBUSB_NAME" "$APP/Contents/MacOS/ZeenkoVNA"
+          # A clean Mac has no /usr/local or /opt/homebrew. Fail the release if any such
+          # reference remains in the executable or the bundled library.
+          for f in "$APP/Contents/MacOS/ZeenkoVNA" "$APP/Contents/Frameworks/$LIBUSB_NAME"; do
+            if otool -L "$f" | grep -E '/usr/local|/opt/homebrew'; then
+              echo "unbundled Homebrew dependency remains in $f" >&2
+              exit 1
+            fi
+          done
+          # install_name_tool invalidates a signature; ad-hoc sign the finished bundle before the DMG.
+          codesign --force --deep --sign - "$APP"
+          "$QT_BIN/macdeployqt" "$APP" -dmg -always-overwrite
           VERSION="${GITHUB_REF_NAME#v}"
           mv build/ZeenkoVNA.dmg "ZeenkoVNA-${VERSION}-macos.dmg"
       - uses: actions/upload-artifact@v4
@@ -97,7 +134,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [linux, windows, macos]
+    needs: [preflight, linux, windows, macos]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -108,28 +145,41 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.2 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.3 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
-            - **DFU**: the bootloader is polled the way dfu-util's fast mode does — the reported
-              bwPollTimeout is not slept and a stalled status request is retried — and an erase/write
-              that is still in progress is never ABORTed (which could wedge an STM32F072 in
-              dfuDNBUSY). After the leave request the update stops polling at dfuMANIFEST and closes
-              the interface before checking for the restart, matching dfu-util. With NanoVNA-H
-              firmware 1.2.52 or later (which restores the F0 main-flash mapping after a DFU leave),
-              an H now starts directly after the update.
-            - **Fixed** nanoVNA/STM32 DFU firmware updates crashing on Linux and macOS. The libusb
-              context was destroyed after opening the bootloader, so the first status request ran on a
-              freed context (segfault in libusb_control_transfer).
-            - **Linux AppImage**: the asset is named `ZeenkoVNA-<version>-x86_64.AppImage` (no
-              "linux", as required by the AppImage catalog) and contains the `.DirIcon` icon at the
-              AppDir root. It is built on Ubuntu 22.04 (glibc 2.35), the oldest supported LTS, so it
-              starts on older distributions too.
-            - Includes everything from 1.2: connection fallback after a lost device (serial or USB
-              LibreVNA), "Use device's own calibration" restored for LiteVNA/nanoVNA, LibreVNA on
-              Linux/macOS through libusb-1.0, and the Linux AppImage.
-            - Documentation: `docs/LINUX.md` / `docs/LINUX-EN.md`, manuals regenerated.
+            - **Custom segmented sweeps**: define up to 9 frequency bands, each with its own
+              start/stop and point count. Unscanned gaps between bands are compressed out of the
+              X axis, the complete planned layout stays visible, boundaries are drawn as vertical
+              separators and labelled with both frequencies, and traces are broken across a real
+              gap. Markers, hover, memory/reference overlays and limit lines use real frequencies;
+              gap samples are not clamped onto a segment edge. Calibration capture and TDR are
+              disabled while the plan has gaps, because both would interpolate unmeasured bands.
+            - **Automatic splicing**: normal linear, logarithmic and CW sweeps that ask for more
+              points than one device pass can transfer are split into contiguous passes and joined
+              transparently. The partial trace is repainted while the passes arrive, including on
+              serial nanoVNA models whose drivers have no in-pass partial reports.
+            - **Device limits**: the firmware's reported per-pass limit (`[p:NNN, ...]`) is used, so
+              a DipStick H4 reports 201 points instead of the stock 401; existing firmware without
+              that field keeps the board fallback.
+            - **After connect**: a per-profile setting starts the continuous sweep automatically
+              when a device connects (on for LibreVNA, off for nanoVNA/LiteVNA).
+            - **DFU**: the legacy STTub30 driver's transient appIDLE status is retried for the
+              128 KB nanoVNA-H as well as the paced 256 KB F303 path. A finished upload is reported
+              as restarted only after the DFU device has actually disappeared from the bus, and a
+              rejected leave request is no longer treated as a successful restart. Linux DFU was
+              verified on both nanoVNA-H and nanoVNA-H4.
+            - **macOS**: the DMG now bundles libusb, so LibreVNA and DFU USB access work without a
+              Homebrew installation.
+            - **Fixes**: zero-span sweeps whose final pass would have been a single point, shared
+              boundaries on frequency-rounding drivers (LiteVNA), excessive pass counts for large
+              logarithmic sweeps, segmented-plan edits racing an in-flight sweep, chart tick labels
+              that now start exactly at the configured start/stop frequencies on wide rectangular
+              charts, and the chart legend's line spacing at different window sizes.
+            - Includes everything from 1.2.2 (DFU polling fixes, Linux/macOS firmware-update crash
+              fix, connection fallback, device calibration support, AppImage packaging).
+            - Documentation: the Chinese and English user guides were updated for 1.2.3.
 
             Assets:
 

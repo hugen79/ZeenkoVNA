@@ -18,6 +18,9 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$versionLine = Select-String -Path (Join-Path $projectRoot "CMakeLists.txt") -Pattern '^project\(ZeenkoVNA VERSION ([^ ]+)' | Select-Object -First 1
+if (-not $versionLine) { Write-Host "cannot read the project version from CMakeLists.txt" -ForegroundColor Red; exit 1 }
+$version = $versionLine.Matches[0].Groups[1].Value
 $workspaceRoot = Split-Path $projectRoot -Parent
 
 $cmake = Join-Path $workspaceRoot "tools\Tools\CMake_64\bin\cmake.exe"
@@ -102,13 +105,15 @@ if (-not (Test-Path $exe)) {
 Write-Host "binary: $exe"
 
 $testExe = Join-Path $build "Release\tst_core.exe"
-if (Test-Path $testExe) {
-    # The test binary is linked against the shared Qt DLLs; unlike the MinGW build there is no copy
-    # of them next to the exe yet, so put the kit's bin directory on PATH for this run.
-    $env:PATH = (Join-Path $qt "bin") + ";" + $env:PATH
-    & $testExe | Select-Object -Last 2
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not (Test-Path $testExe)) {
+    Write-Host "build finished but tst_core.exe was not found under $build" -ForegroundColor Red
+    exit 1
 }
+# The test binary is linked against the shared Qt DLLs; unlike the MinGW build there is no copy
+# of them next to the exe yet, so put the kit's bin directory on PATH for this run.
+$env:PATH = (Join-Path $qt "bin") + ";" + $env:PATH
+& $testExe | Select-Object -Last 2
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Package) {
     $stage = Join-Path $projectRoot "dist-msvc"
@@ -132,7 +137,7 @@ if ($Package) {
             if (Test-Path $src) { Copy-Item $src $stage }
         }
     }
-    $zip = Join-Path $projectRoot "ZeenkoVNA-1.2.2-win64.zip"
+    $zip = Join-Path $projectRoot "ZeenkoVNA-$version-win64.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
     Write-Host "package: $zip"

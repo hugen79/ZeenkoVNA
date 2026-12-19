@@ -19,6 +19,9 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$versionLine = Select-String -Path (Join-Path $projectRoot "CMakeLists.txt") -Pattern '^project\(ZeenkoVNA VERSION ([^ ]+)' | Select-Object -First 1
+if (-not $versionLine) { Write-Host "cannot read the project version from CMakeLists.txt" -ForegroundColor Red; exit 1 }
+$version = $versionLine.Matches[0].Groups[1].Value
 $workspaceRoot = Split-Path $projectRoot -Parent
 
 # cmake may not be on PATH (the Windows build normally gets it from build.bat); find the workspace
@@ -160,7 +163,7 @@ if ($Package) {
             if (Test-Path $src) { Copy-Item $src $stage }
         }
     }
-    $zip = Join-Path $projectRoot "ZeenkoVNA-1.2.2-win-arm64.zip"
+    $zip = Join-Path $projectRoot "ZeenkoVNA-$version-win-arm64.zip"
     if (Test-Path $zip) { Remove-Item $zip -Force }
     Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
     Write-Host "package: $zip"

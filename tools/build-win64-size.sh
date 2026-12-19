@@ -3,12 +3,14 @@
 # compiled with -Os, function/data sections and thin LTO, linked with /OPT:REF /OPT:ICF.
 #
 #   ./tools/build-win64-size.sh            # configure + build
-#   ./tools/build-win64-size.sh --package  # ... and ship dist-msvc-cross-size as ZeenkoVNA-1.2.2-win64.7z
+#   ./tools/build-win64-size.sh --package  # ... and ship dist-msvc-cross-size as ZeenkoVNA-<version>-win64.7z
 #
 # Needs tools/setup-msvc-cross.sh + tools/setup-mingw-cross.sh to have been run once.
 # Size result on this tree (2026-12-14): exe 2,840,064 bytes vs 3,181,568 plain Release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+version="$(sed -n 's/^project(ZeenkoVNA VERSION \([^ ]*\) .*/\1/p' CMakeLists.txt | head -1)"
+[ -n "$version" ] || { echo "cannot read the project version from CMakeLists.txt" >&2; exit 1; }
 
 QT_HOST_PATH="${QT_HOST_PATH:-/opt/Qt/6.10.3/mingw_64}"
 BUILD=build-msvc-abix64-size
@@ -51,7 +53,7 @@ if [ "${1:-}" = "--package" ]; then
         cp "$VCRT_DIR/$f" "$OUT/"
     done
     # 7z instead of zip: 8.5 MB vs 13 MB for the same files (Qt DLLs compress much better with LZMA2).
-    rm -f ZeenkoVNA-1.2.2-win64.7z
-    (cd "$OUT" && 7z a -t7z -mx=9 -m0=lzma2 ../ZeenkoVNA-1.2.2-win64.7z . >/dev/null)
-    echo "7z: ZeenkoVNA-1.2.2-win64.7z ($(stat -c%s ZeenkoVNA-1.2.2-win64.7z) bytes)"
+    rm -f "ZeenkoVNA-${version}-win64.7z"
+    (cd "$OUT" && 7z a -t7z -mx=9 -m0=lzma2 "../ZeenkoVNA-${version}-win64.7z" . >/dev/null)
+    echo "7z: ZeenkoVNA-${version}-win64.7z ($(stat -c%s "ZeenkoVNA-${version}-win64.7z") bytes)"
 fi

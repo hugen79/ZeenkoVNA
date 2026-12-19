@@ -55,6 +55,23 @@ bool NanoVna::isH4(const QString &banner) const
     return banner.contains(QRegularExpression(QStringLiteral("NanoVNA-?H\\s*4"), QRegularExpression::CaseInsensitiveOption));
 }
 
+int nanoVnaReportedMaxPoints(const QString &infoText, int fallback)
+{
+    const QRegularExpression re(QStringLiteral("\\bp:(\\d+)\\b"));
+    const QRegularExpressionMatch m = re.match(infoText);
+    if (!m.hasMatch())
+        return fallback;
+    const int points = m.captured(1).toInt();
+    // A device sweep needs at least two points and the app's largest supported trace is 65535.
+    return points >= 2 && points <= 65535 ? points : fallback;
+}
+
+bool nanoVnaIsDipStick(const QString &infoText)
+{
+    return infoText.contains(QStringLiteral("DipStick"), Qt::CaseInsensitive)
+           || infoText.contains(QStringLiteral("Dude Tested edition"), Qt::CaseInsensitive);
+}
+
 bool NanoVna::open(const QString &port, QString *error)
 {
     if (!m_link.open(port, error))
@@ -76,6 +93,10 @@ bool NanoVna::open(const QString &port, QString *error)
         fwMinor = m.captured(2).toInt();
         fwPatch = m.captured(3).toInt();
     }
+    const QString firmwareText = text + QLatin1Char('\n') + v.join(QLatin1Char('\n'));
+    const int fallbackMaxPoints = model == QLatin1String("NanoVNA-H4") ? 401 : 101;
+    const bool dipstick = nanoVnaIsDipStick(firmwareText);
+    const int maxPoints = nanoVnaReportedMaxPoints(firmwareText, fallbackMaxPoints);
     const int ver = fwMajor * 1000000 + fwMinor * 1000 + fwPatch;
     m_method = ver >= 7001 ? ScanMask : ver >= 2000 ? Scan : Sweep;
 
@@ -91,17 +112,17 @@ bool NanoVna::open(const QString &port, QString *error)
         m_ifbw = hz;
     }
 
-    m_info.model = model;
+    m_info.model = dipstick ? model + QStringLiteral(" (DipStick)") : model;
     m_info.fwMajor = fwMajor;
     m_info.fwMinor = fwMinor;
-    m_info.maxPoints = model == QLatin1String("NanoVNA-H4") ? 401 : 101;
+    m_info.maxPoints = maxPoints;
     m_info.minHz = 10e3;
     m_info.maxHz = 2e9;
     m_info.sweepMaxHz = 1.5e9;  // rated to 1.5 GHz; hand entry tolerates 2 GHz
     m_info.binary = false;
     m_kind = VnaKind::NanoVNA;
     logLine(LogLevel::Info, QStringLiteral("%1 (fw %2.%3.%4, max %5 points, IF bandwidth %6 Hz, method %7)")
-                                .arg(model).arg(fwMajor).arg(fwMinor).arg(fwPatch).arg(m_info.maxPoints)
+                                .arg(m_info.model).arg(fwMajor).arg(fwMinor).arg(fwPatch).arg(m_info.maxPoints)
                                 .arg(m_maxBandwidth)
                                 .arg(m_method == ScanMask ? QStringLiteral("scan mask")
                                                           : m_method == Scan ? QStringLiteral("scan")

@@ -402,10 +402,47 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
     double start = req.startHz;
     double stop = req.stopHz;
     int points = req.points;
-    if (req.mode == 2) {  // CW: zero span — keep `points`: the trace is the level over the samples
+    const int maxPoints = std::max(2, m_device->maxSweepPoints());
+    SweepSegmentPlan segmentPlan;
+    bool segmented = req.mode == 3 || !req.segments.isEmpty();
+    if (!segmented && points > kMaxSweepPoints) {
+        if (error)
+            *error = QStringLiteral("A sweep cannot exceed %1 points.").arg(kMaxSweepPoints);
+        return out;
+    }
+    bool autoLog = false;
+    bool autoCw = false;
+    if (segmented) {
+        if (!planSweepSegments(req.segments, m_device->maxSweepPoints(), &segmentPlan, error))
+            return out;
+        start = segmentPlan.startHz;
+        stop = segmentPlan.stopHz;
+        points = segmentPlan.totalPoints;
+    } else if (req.mode == 2) {  // CW: zero span — keep `points`: the trace is the level over the samples
         start = stop = req.cwHz;
+        autoCw = points > maxPoints;
+    } else if (req.mode == 1 && start > 0) {
+        autoLog = points > maxPoints;
+        if (!autoLog)
+            points = std::clamp(points, 2, maxPoints);
+    } else if (start == stop) {
+        autoCw = points > maxPoints;
+        if (!autoCw)
+            points = std::clamp(points, 2, maxPoints);
+    } else if (points > maxPoints) {
+        // The normal sweep asks for more points than the instrument can transfer in one pass.
+        // Split the single range into contiguous automatic passes, just like the custom segment
+        // mode, but keep the request in mode 0/1 so the UI still calls it a normal sweep.
+        SweepSegmentPlan autoPlan;
+        if (!planAutoSplice(start, stop, points, maxPoints, &autoPlan, error))
+            return out;
+        segmentPlan = autoPlan;
+        start = autoPlan.startHz;
+        stop = autoPlan.stopHz;
+        points = autoPlan.totalPoints;
+        segmented = true;
     } else {
-        points = std::clamp(points, 2, std::max(2, m_device->maxSweepPoints()));
+        points = std::clamp(points, 2, maxPoints);
     }
     // Take the instrument over for a sweep. A LibreVNA that is already free-running must be left
     // alone: pausing it would restart the hardware on every pass.
@@ -459,20 +496,32 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
     };
     const int requestedPoints = points;
     static const bool partialEnabled = !qEnvironmentVariableIsSet("ZEENKOVNA_NO_PARTIAL");
-    if (sweepId != 0 && partialEnabled && avg == 1) {
+    const bool progressEnabled = sweepId != 0 && partialEnabled && avg == 1;
+    // Segment boundaries and the driver's own in-segment partial reports share one throttle.
+    // Without this, a slow segmented or automatically spliced sweep on a NanoVNA (whose driver
+    // has no in-segment partial support) shows nothing until the complete trace arrives.
+    const auto publishProgress = [this, &partialTimer, &lastPartialCount, requestedPoints, sweepId,
+                                  progressEnabled](const QVector<SweepPoint> &merged) {
+        if (!progressEnabled || merged.isEmpty() || merged.size() >= requestedPoints)
+            return;
+        if (merged.size() <= lastPartialCount || partialTimer.elapsed() < 120)
+            return;
+        lastPartialCount = merged.size();
+        partialTimer.restart();
+        emit sweepPartial(sweepId, merged);
+    };
+    if (progressEnabled) {
         m_device->setPartialSink(
-            [this, &done, &segmentStart, &partialTimer, &lastPartialCount, requestedPoints, sweepId](
+            [this, &done, &segmentStart, &publishProgress, requestedPoints](
                 const QVector<SweepPoint> &pts) {
                 const qsizetype fresh = pts.size() - segmentStart;
                 if (fresh <= 0 || done.size() + fresh >= requestedPoints)
                     return;
-                partialTimer.restart();
                 QVector<SweepPoint> merged = done;
                 merged.reserve(done.size() + fresh);
                 for (qsizetype i = segmentStart; i < pts.size(); ++i)
                     merged.append(pts[i]);
-                lastPartialCount = merged.size();
-                emit sweepPartial(sweepId, merged);
+                publishProgress(merged);
             },
             [this, &done, &segmentStart, &partialTimer, &lastPartialCount, requestedPoints, sweepId](int count) {
                 const qsizetype total = done.size() + std::max<qsizetype>(0, count - segmentStart);
@@ -495,12 +544,73 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
         QVector<SweepPoint> d;
         done.clear();
         segmentStart = 0;
-        if (req.mode == 1 && start > 0) {
-            // Logarithmic sweep built from linear segments. Clamp the total to the device capability,
-            // then allocate exactly `points` samples among the segments (including the final endpoint).
-            const int maxPoints = std::max(2, m_device->maxSweepPoints());
-            points = std::clamp(points, 2, maxPoints);
-            const int segs = std::max(1, std::min(points / 10, 32));
+        if (segmented) {
+            // Custom segmented sweep: run each band as its own linear sweep and join the results.
+            // A shared boundary sample is measured by both bands; skip the duplicate.
+            double previousStop = 0.0;
+            for (int s = 0; s < segmentPlan.segments.size(); ++s) {
+                if (cancelled())
+                    return finish({});
+                const SweepSegment &segment = segmentPlan.segments.at(s);
+                const bool shared = s > 0 && segment.startHz == previousStop;
+                // Devices such as the LiteVNA round the start/step to whole Hz, so the last sample
+                // of a pass can be a few Hz away from its nominal stop. Start the next contiguous
+                // pass from that actual endpoint instead of the nominal one; otherwise its first
+                // samples can be below the previous sample and the joined grid is rejected.
+                const double passStart = shared && !d.isEmpty() ? d.last().freqHz : segment.startHz;
+                if (lite && !lite->validateSweep(passStart, segment.stopHz, segment.points, error))
+                    return finish({}, true);
+                segmentStart = shared ? 1 : 0;
+                const QVector<SweepPoint> part =
+                    m_device->sweep(passStart, segment.stopHz, segment.points, error);
+                if (error && !error->isEmpty())
+                    return finish({});
+                if (incomplete(part.size(), segment.points))
+                    return finish({}, !part.isEmpty());
+                for (qsizetype i = segmentStart; i < part.size(); ++i)
+                    d.append(part[i]);
+                previousStop = segment.stopHz;
+                done = d;
+                publishProgress(d);
+            }
+        } else if (autoCw) {
+            // Zero-span trace larger than one device pass: repeat the same frequency in groups.
+            // The trace is a sequence of samples, so duplicate frequencies are intentional.
+            // Distribute the samples so the final pass is never a single sample (the drivers
+            // clamp a request to at least two points); when the final count would be 1, request 2
+            // and keep the first sample.
+            const qint64 groupCount = (qint64(points) + maxPoints - 1) / maxPoints;
+            const int groups = int(std::max<qint64>(1, groupCount));
+            const int base = points / groups;
+            const int extra = points % groups;
+            for (int g = 0; g < groups; ++g) {
+                if (cancelled())
+                    return finish({});
+                const int count = base + (g < extra ? 1 : 0);
+                const int requestCount = std::max(2, count);
+                segmentStart = 0;
+                const QVector<SweepPoint> part = m_device->sweep(start, stop, requestCount, error);
+                if (error && !error->isEmpty())
+                    return finish({});
+                if (incomplete(part.size(), requestCount))
+                    return finish({}, !part.isEmpty());
+                for (int i = 0; i < count; ++i)
+                    d.append(part[i]);
+                done = d;
+                publishProgress(d);
+            }
+        } else if (req.mode == 1 && start > 0) {
+            // Logarithmic sweep built from linear segments. The normal path clamps the total to the
+            // device capability; an oversized normal sweep instead allocates as many short linear
+            // segments as the requested point count needs and joins them at their shared boundaries.
+            int segs = std::max(1, std::min(points / 10, 32));
+            if (autoLog) {
+                // Use the fewest passes whose per-pass sample count fits. The old points/10
+                // heuristic turned a 2001-point log sweep on a 401-point H4 into 200 tiny passes.
+                const qint64 intervals = qint64(points) - 1;
+                const qint64 maxIntervals = qint64(maxPoints) - 1;
+                segs = int(std::max<qint64>(1, (intervals + maxIntervals - 1) / maxIntervals));
+            }
             const int base = (points - 1) / segs;
             const int extra = (points - 1) % segs;
             const double ratio = stop / start;
@@ -509,7 +619,11 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
                 if (cancelled())
                     return finish({});
                 const int per = base + (s < extra ? 1 : 0) + 1;
-                const double a = start * std::pow(ratio, double(pointOffset) / (points - 1));
+                double a = start * std::pow(ratio, double(pointOffset) / (points - 1));
+                // As in the segmented branch, continue from the previous pass's actual last
+                // sample: LiteVNA rounds the start and step to whole Hz.
+                if (s > 0 && !d.isEmpty())
+                    a = d.last().freqHz;
                 pointOffset += per - 1;
                 const double b = start * std::pow(ratio, double(pointOffset) / (points - 1));
                 if (lite && !lite->validateSweep(a, b, per, error))
@@ -525,6 +639,7 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
                 for (qsizetype i = segmentStart; i < seg.size(); ++i)
                     d.append(seg[i]);
                 done = d;
+                publishProgress(d);
             }
         } else {
             if (lite && !lite->validateSweep(start, stop, points, error))
@@ -610,6 +725,10 @@ void DeviceService::requestFlash(const QByteArray &image)
         const bool ok = lite->flashFirmware(image, [this](int percent) { emit flashProgress(percent); }, &err);
         m_flashing = false;
         emit flashFinished(ok, err);
+        // Mirror the LibreVNA path: if the bootloader dropped off the bus while flashing, let the
+        // normal link-loss handling arm reconnect and tell the firmware window the device is gone.
+        if (!lite->isOpen())
+            checkLink(false, ok);
     }, Qt::QueuedConnection);
 }
 

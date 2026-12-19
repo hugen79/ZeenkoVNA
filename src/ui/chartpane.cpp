@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <cstdio>
 #include <QFileDialog>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QEvent>
@@ -182,6 +183,24 @@ ChartPane::ChartPane(Kind kind, const QString &title, QWidget *parent) : QWidget
             *ref = it;
         }
         m_plot->legend->setVisible(false);
+        // Trace lines sit in the top-left at a fixed pixel step. Their position is recomputed after
+        // every layout so a larger window gets more plot, not a taller stack of legend rows.
+        connect(m_plot, &QCustomPlot::afterLayout, this, [this] { layoutLegend(); });
+        // Custom segmented sweeps get one full-height separator per internal band boundary.
+        for (int i = 0; i < kMaxSweepSegments - 1; ++i) {
+            auto *line = new QCPItemLine(m_plot);
+            line->start->setTypeX(QCPItemPosition::ptPlotCoords);
+            line->start->setTypeY(QCPItemPosition::ptAxisRectRatio);
+            line->end->setTypeX(QCPItemPosition::ptPlotCoords);
+            line->end->setTypeY(QCPItemPosition::ptAxisRectRatio);
+            line->start->setAxisRect(m_plot->axisRect());
+            line->end->setAxisRect(m_plot->axisRect());
+            line->start->setAxes(m_plot->xAxis, m_plot->yAxis);
+            line->end->setAxes(m_plot->xAxis, m_plot->yAxis);
+            line->setClipToAxisRect(true);
+            line->setVisible(false);
+            m_segmentLines << line;
+        }
         m_plot->setInteractions(QCP::iRangeZoom);
 
         for (int k = 0; k < 64; ++k) {  // 8 markers × 8 traces (one triangle per trace)
@@ -660,7 +679,7 @@ double ChartPane::xAt(const QVector<SweepPoint> &data, int index) const
 {
     if (m_zeroSpan)
         return index + 1;
-    return (index >= 0 && index < data.size()) ? data[index].freqHz / 1e6 : 0.0;
+    return (index >= 0 && index < data.size()) ? displayXForFreq(data[index].freqHz) : 0.0;
 }
 
 int ChartPane::indexAtPixel(const QPointF &pos) const
@@ -672,7 +691,7 @@ int ChartPane::indexAtPixel(const QPointF &pos) const
     const double xv = m_plot->xAxis->pixelToCoord(pos.x());
     if (m_zeroSpan)
         return std::clamp(int(std::lround(xv)) - 1, 0, int(m_data.size()) - 1);
-    return nearestIndex(m_data, xv * 1e6);
+    return nearestIndex(m_data, freqForDisplayX(xv));
 }
 
 int ChartPane::markerNumberAt(const QPointF &pos) const
@@ -719,6 +738,8 @@ int ChartPane::traceAtPixel(const QPointF &pos) const
             continue;
         const auto data = g->data();
         for (auto it = data->constBegin(); it != data->constEnd(); ++it) {
+            if (!std::isfinite(it->value))
+                continue;
             const double px = kx->coordToPixel(it->key);
             const double py = vy->coordToPixel(it->value);
             const double d = std::hypot(pos.x() - px, pos.y() - py);
@@ -751,6 +772,160 @@ void ChartPane::stylePlot()
     m_plot->legend->setBrush(themeColors().legendBg);
     m_plot->legend->setBorderPen(QPen(themeColors().border));
     m_plot->legend->setTextColor(themeColors().text);
+    for (QCPItemLine *line : m_segmentLines)
+        line->setPen(QPen(themeColors().gridStrong, 1.0, Qt::DashLine));
+}
+
+// Keep the rectangular trace legend compact and independent of the plot size. QCPItemText rows
+// used to be placed with axis-rect ratios, so their line pitch grew whenever the window was
+// enlarged. Use a fixed pixel top-left margin and a single font-height step instead.
+void ChartPane::layoutLegend()
+{
+    if (!m_plot || m_legend.isEmpty())
+        return;
+    const QRect ar = m_plot->axisRect()->rect();
+    if (ar.width() <= 0 || ar.height() <= 0)
+        return;
+    static constexpr int kLeftPx = 6;
+    static constexpr int kTopPx = 4;
+    int lineHeight = 0;
+    for (QCPItemText *it : m_legend)
+        if (it->visible())
+            lineHeight = std::max(lineHeight, QFontMetrics(it->font()).height());
+    if (lineHeight <= 0)
+        lineHeight = QFontMetrics(m_legend.first()->font()).height();
+    const int step = std::max(1, lineHeight + 1);
+    int row = 0;
+    for (QCPItemText *it : m_legend) {
+        if (!it->visible())
+            continue;
+        it->position->setCoords(double(kLeftPx) / double(ar.width()),
+                                double(kTopPx + row * step) / double(ar.height()));
+        ++row;
+    }
+}
+
+// Custom segmented sweeps hide the unswept between-band gaps. Each band keeps its own MHz width;
+// the display coordinate subtracts the gaps before it. A 100-200 + 300-400 MHz plan therefore
+// spans 100-300 on the chart, with a separator at 200. The full plan is shown from the start (the
+// user chose this), so not-yet-scanned segments occupy their configured place.
+void ChartPane::setXSegments(const QVector<SweepSegment> &segments)
+{
+    bool same = segments.size() == m_xSegments.size();
+    for (int i = 0; same && i < segments.size(); ++i)
+        same = segments[i].startHz == m_xSegments[i].startHz
+               && segments[i].stopHz == m_xSegments[i].stopHz
+               && segments[i].points == m_xSegments[i].points;
+    if (same)
+        return;
+    m_xSegments = segments;
+    m_xCompress = false;
+    for (int i = 1; i < m_xSegments.size(); ++i)
+        if (m_xSegments[i].startHz > m_xSegments[i - 1].stopHz + 1.0)
+            m_xCompress = true;
+    ++m_xSegmentSerial;
+    m_xSpanValid = false;       // the display span changes when the segment layout changes
+    m_lastTickerLo = qQNaN();   // force a ticker rebuild
+    m_refsDirty = true;         // reference curves follow the same mapping
+    updateSegmentLines();
+    if (m_plot)
+        replot();
+}
+
+void ChartPane::updateSegmentLines()
+{
+    if (!m_plot)
+        return;
+    const bool show = !m_tdr.enabled && !m_zeroSpan && m_xSegments.size() > 1;
+    for (int i = 0; i < m_segmentLines.size(); ++i) {
+        QCPItemLine *line = m_segmentLines[i];
+        const bool on = show && i < m_xSegments.size() - 1;
+        line->setVisible(on);
+        if (!on)
+            continue;
+        const double x = displayXForFreq(m_xSegments[i].stopHz);
+        line->start->setCoords(x, 0.0);
+        line->end->setCoords(x, 1.0);
+    }
+}
+
+double ChartPane::displayXForFreq(double hz) const
+{
+    if (!m_xCompress || m_xSegments.isEmpty())
+        return hz / 1e6;
+    double removed = 0.0;
+    for (int i = 0; i < m_xSegments.size(); ++i) {
+        const SweepSegment &seg = m_xSegments.at(i);
+        if (i > 0)
+            removed += std::max(0.0, seg.startHz - m_xSegments.at(i - 1).stopHz);
+        if (hz <= seg.stopHz) {
+            if (hz < seg.startHz)
+                return (seg.startHz - removed) / 1e6;
+            return (hz - removed) / 1e6;
+        }
+    }
+    return (m_xSegments.last().stopHz - removed) / 1e6;
+}
+
+double ChartPane::freqForDisplayX(double xMHz) const
+{
+    if (!m_xCompress || m_xSegments.isEmpty())
+        return xMHz * 1e6;
+    double removed = 0.0;
+    for (int i = 0; i < m_xSegments.size(); ++i) {
+        const SweepSegment &seg = m_xSegments.at(i);
+        if (i > 0)
+            removed += std::max(0.0, seg.startHz - m_xSegments.at(i - 1).stopHz);
+        const double lo = (seg.startHz - removed) / 1e6;
+        const double hi = (seg.stopHz - removed) / 1e6;
+        if (xMHz <= hi + 1e-12) {
+            if (xMHz < lo)
+                return seg.startHz;
+            return xMHz * 1e6 + removed;
+        }
+    }
+    return m_xSegments.last().stopHz;
+}
+
+QVector<char> ChartPane::segmentBreakFlags(const QVector<SweepPoint> &data) const
+{
+    QVector<double> freqs;
+    freqs.reserve(data.size());
+    for (const SweepPoint &p : data)
+        freqs.append(p.freqHz);
+    return segmentBreakFlagsForFrequencies(freqs);
+}
+
+QVector<char> ChartPane::segmentBreakFlagsForFrequencies(const QVector<double> &freqs) const
+{
+    QVector<char> flags(freqs.size(), 0);
+    if (!m_xCompress || freqs.isEmpty())
+        return flags;
+    for (int i = 1; i < m_xSegments.size(); ++i) {
+        const SweepSegment &prev = m_xSegments.at(i - 1);
+        const SweepSegment &cur = m_xSegments.at(i);
+        if (cur.startHz <= prev.stopHz + 1.0)
+            continue;
+        const auto it = std::lower_bound(freqs.cbegin(), freqs.cend(), cur.startHz - 1.0);
+        if (it == freqs.cbegin() || it == freqs.cend())
+            continue;
+        flags[int(it - freqs.cbegin())] = 1;
+    }
+    return flags;
+}
+
+// True for a sample that lies in an unswept gap between custom segments (or outside the whole
+// configured plan). Live sweep samples are always covered; imported reference curves, memories and
+// limit tables may not be. Mapping such a sample with displayXForFreq() would clamp it onto the
+// nearest segment edge and produce a vertical smear, so those curves filter them out.
+bool ChartPane::frequencyInGap(double hz) const
+{
+    if (!m_xCompress || m_xSegments.isEmpty())
+        return false;
+    for (const SweepSegment &seg : m_xSegments)
+        if (hz >= seg.startHz - 1.0 && hz <= seg.stopHz + 1.0)
+            return false;
+    return true;
 }
 
 // Re-colour the chart for a new theme: QCustomPlot keeps pens in its own objects, and the Smith
@@ -1022,12 +1197,27 @@ void ChartPane::updateLimitOverlay()
             gr->setVisible(false);
             return;
         }
+        QVector<double> freqs;
+        freqs.reserve(pts.size());
+        for (const LimitPoint &p : pts)
+            freqs.append(p.f);
+        const QVector<char> breaks = segmentBreakFlagsForFrequencies(freqs);
         QVector<double> xs, ys;
         xs.reserve(pts.size());
         ys.reserve(pts.size());
-        for (const LimitPoint &p : pts) {
-            xs << p.f / 1e6;
-            ys << p.value;
+        for (int k = 0; k < pts.size(); ++k) {
+            if (frequencyInGap(pts.at(k).f))
+                continue;
+            if (breaks.at(k) && !xs.isEmpty()) {
+                xs << displayXForFreq(pts.at(k).f);
+                ys << qQNaN();
+            }
+            xs << displayXForFreq(pts.at(k).f);
+            ys << pts.at(k).value;
+        }
+        if (xs.isEmpty()) {
+            gr->setVisible(false);
+            return;
         }
         gr->setPen(QPen(color, 1.4, Qt::DashLine));
         gr->setValueAxis(ax);
@@ -1055,15 +1245,19 @@ void ChartPane::setXSpan(double lo, double hi)
 {
     if (hi <= lo)
         return;
-    const bool same = m_xSpanValid && qFuzzyCompare(lo, m_xSpanLo) && qFuzzyCompare(hi, m_xSpanHi);
-    m_xSpanLo = lo;
-    m_xSpanHi = hi;
+    const double xlo = displayXForFreq(lo * 1e6);
+    const double xhi = displayXForFreq(hi * 1e6);
+    if (xhi <= xlo)
+        return;
+    const bool same = m_xSpanValid && qFuzzyCompare(xlo, m_xSpanLo) && qFuzzyCompare(xhi, m_xSpanHi);
+    m_xSpanLo = xlo;
+    m_xSpanHi = xhi;
     m_xSpanValid = true;
     if (same)
         return;  // unchanged during a continuous sweep: don't touch the range or rebuild the ticker
     if (m_plot && m_plot->xAxis) {
-        m_plot->xAxis->setRange(lo, hi);
-        updateXTicker(lo, hi);
+        m_plot->xAxis->setRange(xlo, xhi);
+        updateXTicker(xlo, xhi);
     }
 }
 
@@ -1077,6 +1271,51 @@ void ChartPane::updateXTicker(double x0, double x1)
         m_defaultXTicker = m_plot->xAxis->ticker();
     const int w = m_plot->axisRect() ? m_plot->axisRect()->width() : width();
     const bool narrow = (w < 460 && x1 > x0);
+    if (m_xCompress && !m_xSegments.isEmpty()) {
+        if (m_tickerSegmented && m_lastTickerNarrow == narrow && m_lastTickerSegmentSerial == m_xSegmentSerial
+            && qFuzzyCompare(x0, m_lastTickerLo) && qFuzzyCompare(x1, m_lastTickerHi))
+            return;
+        m_lastTickerNarrow = narrow;
+        m_lastTickerLo = x0;
+        m_lastTickerHi = x1;
+        m_lastTickerSegmentSerial = m_xSegmentSerial;
+        m_tickerSegmented = true;
+        auto *t = new QCPAxisTickerText;
+        const auto fmt = [](double hz) { return QString::number(hz / 1e6, 'g', 6); };
+        struct Tick { double x; QString label; };
+        QVector<Tick> ticks;
+        ticks.reserve(m_xSegments.size() + 1);
+        double removed = 0.0;
+        double prevStop = 0.0;
+        for (int i = 0; i < m_xSegments.size(); ++i) {
+            const SweepSegment &seg = m_xSegments.at(i);
+            if (i > 0)
+                removed += std::max(0.0, seg.startHz - prevStop);
+            QString label = fmt(seg.startHz);
+            if (i > 0 && seg.startHz > prevStop + 1.0)
+                label = fmt(prevStop) + QStringLiteral(" | ") + fmt(seg.startHz);
+            ticks.append({(seg.startHz - removed) / 1e6, label});
+            if (i == m_xSegments.size() - 1)
+                ticks.append({(seg.stopHz - removed) / 1e6, fmt(seg.stopHz)});
+            prevStop = seg.stopHz;
+        }
+        const bool hideInterior = narrow && ticks.size() > 4;
+        for (int i = 0; i < ticks.size(); ++i) {
+            if (ticks[i].x < x0 - 1e-9 || ticks[i].x > x1 + 1e-9)
+                continue;
+            const bool hideLabel = hideInterior && i > 0 && i + 1 < ticks.size();
+            t->addTick(ticks[i].x, hideLabel ? QString() : ticks[i].label);
+        }
+        m_plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>(t));
+        return;
+    }
+    if (m_tickerSegmented) {
+        m_tickerSegmented = false;
+        m_lastTickerSegmentSerial = -1;
+        if (!m_defaultXTicker.isNull())
+            m_plot->xAxis->setTicker(m_defaultXTicker);
+        m_lastTickerLo = qQNaN();
+    }
     if (narrow == m_lastTickerNarrow && qFuzzyCompare(x0, m_lastTickerLo) && qFuzzyCompare(x1, m_lastTickerHi))
         return;  // nothing changed since the last call
     m_lastTickerNarrow = narrow;
@@ -1105,6 +1344,10 @@ void ChartPane::resizeEvent(QResizeEvent *e)
         const QPoint topLeft = m_plot->mapTo(this, ar.center());
         m_limitBadge->move(topLeft.x() - m_limitBadge->width() / 2, topLeft.y() - m_limitBadge->height() / 2);
     }
+    // The custom segmented ticker hides interior labels in narrow panes. Re-evaluate that after a
+    // resize so maximizing/restoring the pane does not keep the label density of the old width.
+    if (m_plot && m_xCompress && m_xSpanValid)
+        updateXTicker(m_xSpanLo, m_xSpanHi);
 }
 
 // Repaint just the hover layer. On a buffered layer this redraws one small buffer instead of
@@ -1403,6 +1646,14 @@ void ChartPane::replot()
                                                                         : QStringLiteral("TDR"))));
         for (QCPItemText *it : m_legend)
             it->setVisible(false);
+        updateSegmentLines();  // hides the F303 segmented separators in TDR mode
+        if (m_tickerSegmented) {
+            if (!m_defaultXTicker.isNull())
+                m_plot->xAxis->setTicker(m_defaultXTicker);
+            m_tickerSegmented = false;
+            m_lastTickerSegmentSerial = -1;
+            m_lastTickerLo = qQNaN();
+        }
         m_plot->rescaleAxes();
         if (m_tdr.xAxis == 1 && m_tdr.maxDist > 0)
             m_plot->xAxis->setRange(0.0, m_tdr.maxDist);
@@ -1416,12 +1667,59 @@ void ChartPane::replot()
                                        : trx(QStringLiteral("Frequency (MHz)")));
 
     const Format fmt = m_format;
+    // Unscanned gaps between custom segments are inserted as NaN breaks so the trace does not
+    // connect the last sample of one band to the first sample of the next one.
+    const QVector<char> dataBreaks = segmentBreakFlags(m_data);
+    int breakCount = 0;
+    for (char b : dataBreaks)
+        breakCount += b ? 1 : 0;
     QVector<double> x;
-    x.reserve(m_data.size());
-    for (int i = 0; i < m_data.size(); ++i)
+    x.reserve(m_data.size() + breakCount);
+    for (int i = 0; i < m_data.size(); ++i) {
+        if (dataBreaks[i])
+            x << xAt(m_data, i);
         x << xAt(m_data, i);
+    }
+    const auto expandY = [](const QVector<double> &v, const QVector<char> &breaks) {
+        bool any = false;
+        for (char b : breaks)
+            if (b) { any = true; break; }
+        if (!any)
+            return v;
+        QVector<double> out;
+        out.reserve(v.size() + breaks.size());
+        for (int i = 0; i < v.size(); ++i) {
+            if (i < breaks.size() && breaks[i])
+                out << qQNaN();
+            out << v.at(i);
+        }
+        return out;
+    };
+    // Memory and reference curves can carry frequencies that are not part of the current custom
+    // segment plan. Drop those points instead of clamping them onto a segment edge; keep a NaN
+    // break at the first covered sample after each unseen gap.
+    const auto buildFilteredSeries = [this](const QVector<SweepPoint> &src,
+                                            const QVector<double> &values,
+                                            const QVector<char> &breaks,
+                                            QVector<double> *xs, QVector<double> *ys) {
+        xs->clear();
+        ys->clear();
+        xs->reserve(src.size());
+        ys->reserve(src.size());
+        for (int k = 0; k < src.size(); ++k) {
+            if (frequencyInGap(src.at(k).freqHz))
+                continue;
+            if (k < breaks.size() && breaks.at(k) && !xs->isEmpty()) {
+                xs->append(displayXForFreq(src.at(k).freqHz));
+                ys->append(qQNaN());
+            }
+            xs->append(displayXForFreq(src.at(k).freqHz));
+            ys->append(values.value(k, qQNaN()));
+        }
+    };
 
-    m_plot->xAxis->setScaleType(m_logX ? QCPAxis::stLogarithmic : QCPAxis::stLinear);
+    updateSegmentLines();
+    m_plot->xAxis->setScaleType((m_logX && !m_xCompress) ? QCPAxis::stLogarithmic : QCPAxis::stLinear);
     for (int g = 0; g < m_plot->graphCount(); ++g)
         m_plot->graph(g)->setVisible(false);
 
@@ -1472,7 +1770,7 @@ void ChartPane::replot()
             m_plot->graph(i)->setPen(QPen(t.color, 1.4));
             m_plot->graph(i)->setName(QStringLiteral("TR%1 %2").arg(t.trNumber ? t.trNumber : i + 1).arg(channelName(t.channel)));
             m_plot->graph(i)->setValueAxis(traceAxis(i));
-            m_plot->graph(i)->setData(x, v);
+            m_plot->graph(i)->setData(x, expandY(v, dataBreaks));
             m_plot->graph(i)->setVisible(true);
             if (i == 0) yFmt = t.fmt;
             // WebVNA display.ts: auto scale is per trace; manual uses perDiv/ref/refPos.
@@ -1486,16 +1784,19 @@ void ChartPane::replot()
             }
             traceAxis(i)->setRange(traceBottom[i], traceBottom[i] + 12.0 * tracePerDiv[i]);
             if (hasMem && t.math != 1 && 8 + i < m_plot->graphCount()) {
-                QVector<double> xm;
-                xm.reserve(m_memories[t.memory].size());
-                for (int k = 0; k < m_memories[t.memory].size(); ++k) xm << xAt(m_memories[t.memory], k);
+                const QVector<SweepPoint> &mem = m_memories[t.memory];
+                const QVector<char> memBreaks = segmentBreakFlags(mem);
                 for (double &vv : mv) vv = finiteOrNaN(vv);
-                QCPGraph *g = m_plot->graph(8 + i);
-                g->setAdaptiveSampling(true);
-                g->setPen(QPen(t.color.lighter(115), 1.0, Qt::DashLine));
-                g->setValueAxis(traceAxis(i));
-                g->setData(xm, mv);
-                g->setVisible(true);
+                QVector<double> xm, ym;
+                buildFilteredSeries(mem, mv, memBreaks, &xm, &ym);
+                if (!xm.isEmpty()) {
+                    QCPGraph *g = m_plot->graph(8 + i);
+                    g->setAdaptiveSampling(true);
+                    g->setPen(QPen(t.color.lighter(115), 1.0, Qt::DashLine));
+                    g->setValueAxis(traceAxis(i));
+                    g->setData(xm, ym);
+                    g->setVisible(true);
+                }
             }
         }
         // Reference curves are imported data: rebuilding their graphs on every sweep frame was pure
@@ -1509,10 +1810,7 @@ void ChartPane::replot()
             const QVector<SweepPoint> &ref = m_refs[r];
             if (ref.size() < 2)
                 continue;
-            QVector<double> xr;
-            xr.reserve(ref.size());
-            for (int k = 0; k < ref.size(); ++k)
-                xr << xAt(ref, k);
+            const QVector<char> refBreaks = segmentBreakFlags(ref);
             const QColor c = (r < m_refColors.size()) ? m_refColors[r] : QColor(0x80, 0x80, 0x80);
             if (mask & 1) {
                 const QVector<double> v11 = traceValues(ref, true, yFmt);
@@ -1520,12 +1818,14 @@ void ChartPane::replot()
                     QVector<double> vv;
                     vv.reserve(v11.size());
                     for (double v : v11) vv << finiteOrNaN(v);
+                    QVector<double> xr, yr;
+                    buildFilteredSeries(ref, vv, refBreaks, &xr, &yr);
                     QCPGraph *g = m_plot->graph(16 + 2 * r);
                     g->setAdaptiveSampling(true);
                     g->setPen(QPen(c, 1.0, Qt::DotLine));
                     g->setValueAxis(traceAxis(0));
-                    g->setData(xr, vv);
-                    g->setVisible(true);
+                    g->setData(xr, yr);
+                    g->setVisible(!xr.isEmpty());
                 }
             }
             if (mask & 2) {
@@ -1534,12 +1834,14 @@ void ChartPane::replot()
                     QVector<double> vv;
                     vv.reserve(v21.size());
                     for (double v : v21) vv << finiteOrNaN(v);
+                    QVector<double> xr, yr;
+                    buildFilteredSeries(ref, vv, refBreaks, &xr, &yr);
                     QCPGraph *g = m_plot->graph(17 + 2 * r);
                     g->setAdaptiveSampling(true);
                     g->setPen(QPen(c, 1.0, Qt::DashDotLine));
                     g->setValueAxis(traceAxis(0));
-                    g->setData(xr, vv);
-                    g->setVisible(true);
+                    g->setData(xr, yr);
+                    g->setVisible(!xr.isEmpty());
                 }
             }
         }
@@ -1597,7 +1899,6 @@ void ChartPane::replot()
     }
     if (leftIdx >= 0) {
         const TraceSpec &t = m_traces[leftIdx];
-        const FormatDef &ldef = formatDef(t.fmt);
         m_plot->yAxis->setLabel(QString());  // no unit text: the trace legend already says what it is
         m_plot->yAxis->setRange(traceAxis(leftIdx)->range());
         m_shownPerDiv = tracePerDiv[leftIdx];
@@ -1613,11 +1914,10 @@ void ChartPane::replot()
     }
     if (rightIdx >= 0) {
         const TraceSpec &rt = m_traces[rightIdx];
-        const FormatDef &rdef = formatDef(rt.fmt);
         m_plot->yAxis2->setRange(traceAxis(rightIdx)->range());
         m_plot->yAxis2->setVisible(true);
         m_plot->yAxis2->setTickLabels(true);
-    m_plot->yAxis2->setLabel(QString());  // no unit text on the right axis either
+        m_plot->yAxis2->setLabel(QString());  // no unit text on the right axis either
         m_plot->yAxis2->setTicks(true);
         m_plot->yAxis2->setSubTicks(true);
         m_plot->yAxis2->setBasePen(QPen(themeColors().axis));
@@ -1640,6 +1940,8 @@ void ChartPane::replot()
             m_plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>(tx));
             m_plot->xAxis->setNumberFormat("f");
             m_plot->xAxis->setNumberPrecision(0);
+        } else if (m_xCompress) {
+            // Keep the boundary-labelled ticker installed by updateXTicker().
         } else if (narrow) {
             // Same 10 grid divisions as the wide pane, but only the end ticks carry a label.
             const QCPRange r = m_plot->xAxis->range();
@@ -1652,6 +1954,11 @@ void ChartPane::replot()
         } else {
             auto *tx = new QCPAxisTickerFixed;
             tx->setTickStep(qMax(1e-9, m_plot->xAxis->range().size() / 10.0));
+            // Start the 10 divisions at the real span start instead of at 0. With an origin of 0
+            // QCP places the ticks on multiples of the step (e.g. 110, 120 ... 200 for a
+            // 100.5-200.5 MHz span), so the first/last labels are not the configured start/stop
+            // frequencies once the chart is wide enough to label more than just the endpoints.
+            tx->setTickOrigin(m_plot->xAxis->range().lower);
             tx->setScaleStrategy(QCPAxisTickerFixed::ssNone);
             m_plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>(tx));
         }

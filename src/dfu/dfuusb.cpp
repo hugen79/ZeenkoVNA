@@ -75,6 +75,14 @@ QList<DfuDevice> findDfuDevices()
     return out;
 }
 
+bool dfuDevicePresent(const DfuDevice &d)
+{
+    for (const DfuDevice &x : findDfuDevices())
+        if (x.instanceId == d.instanceId)
+            return true;
+    return false;
+}
+
 // Device path of an interface of the given class on this device instance.
 static QString interfacePath(const QString &instance, const GUID &guid)
 {
@@ -351,6 +359,7 @@ public:
         QByteArray d;
         return str && ioctl(kGetStringDescriptor, QByteArray(id, 3), 255, &d) ? stringDescriptor(d) : QString();
     }
+    bool pacedStatusPolling() const override { return true; }
 
 private:
     // CNTRPIPE_RQ of the STTub30 driver (natural alignment, 20 bytes)

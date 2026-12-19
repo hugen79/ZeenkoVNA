@@ -31,6 +31,12 @@ private slots:
     void onFinished(bool ok, const QString &error);
 
 private:
+    void resetOutcome();
+    void setStatusResult(const QString &result);
+    void updateResultLabel();
+    void updateButtons();
+    void onDeviceGone();
+
     DeviceService *m_service = nullptr;
     QLabel *m_modelLabel = nullptr;
     QLabel *m_hint = nullptr;
@@ -43,4 +49,11 @@ private:
     QByteArray m_image;
     bool m_busy = false;
     bool m_libre = false;
+    // Outcome of the last upload: the status label keeps a success/failure colour and a hint to
+    // close the window once the device has disconnected. The window cannot reconnect the device
+    // itself; the main window does that after the dialog is closed.
+    bool m_resultKnown = false;
+    bool m_resultOk = false;
+    QString m_resultError;
+    bool m_deviceGone = false;
 };

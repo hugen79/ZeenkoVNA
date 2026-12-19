@@ -12,6 +12,11 @@ public:
     virtual bool out(quint8 request, quint16 value, const QByteArray &data) = 0;
     virtual bool in(quint8 request, quint16 value, int length, QByteArray *data) = 0;
     virtual QString layout() = 0;  // interface string = DfuSe memory layout, "" if unknown
+    // Legacy STTub30 can return a transient appIDLE (0) when GETSTATUS is polled again
+    // immediately after dfuDNBUSY. The DfuSe loops retry that state for these transports; F303
+    // (256 KB) additionally paces busy polls by the reported bwPollTimeout like tinySA-app.
+    // Other transports keep dfu-util's fast polling.
+    virtual bool pacedStatusPolling() const { return false; }
     QString error;
     // True when the last transfer failed with a protocol STALL (Linux: LIBUSB_ERROR_PIPE, WinUSB:
     // ERROR_GEN_FAILURE). Some bootloaders stall the status request while they are busy; the
@@ -54,4 +59,5 @@ private:
     FlashLayout m_flash;
     QString m_error;
     bool m_restarted = false;
+    bool m_paced = false;
 };

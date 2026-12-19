@@ -187,6 +187,10 @@ QWidget#sectionContent { background: transparent; }
 QLabel#subHeader { color: @headerText@; font-weight: bold; }
 QLabel#groupHead { color: @headerText@; font-weight: bold; padding-top: 6px; }
 QLabel#dimLabel { color: @textDim@; }
+QLabel#warnLabel { color: @warn@; }
+/* Firmware-update result in the serial bootloader window: green success / red failure. */
+QLabel#dimLabel[flashResult="ok"] { color: @pass@; font-weight: bold; }
+QLabel#dimLabel[flashResult="fail"] { color: @fail@; font-weight: bold; }
 QLabel#markerSummary {
     background-color: @fieldBg@;
     border: 1px solid @border@;
@@ -269,7 +273,8 @@ QComboBox#headerCombo QAbstractItemView { background-color: @fieldBg@; color: @t
         {"@fieldBg@", c.fieldBg},   {"@buttonBg@", c.buttonBg}, {"@hoverBg@", c.hoverBg},
         {"@border@", c.border},     {"@text@", c.text},         {"@textBright@", c.textBright},
         {"@textDim@", c.textDim},   {"@accent@", c.accent},     {"@accentText@", c.accentText},
-        {"@headerText@", c.headerText},
+        {"@headerText@", c.headerText}, {"@chartBg@", c.chartBg}, {"@chartText@", c.chartText},
+        {"@warn@", c.warn},         {"@pass@", c.pass},         {"@fail@", c.fail},
     };
     for (const auto &m : map)
         out.replace(QLatin1String(m.token), m.color.name());

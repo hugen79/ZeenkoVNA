@@ -20,6 +20,12 @@ QVector<IfbwChoice> ifbwChoices(int maxBandwidth);
 // `time <field> <value>` command fields for an RTC timestamp (year is two digits, local time).
 QVector<QPair<QString, int>> clockFields(const QDateTime &when);
 
+// Maximum sweep points reported by the firmware's info banner, e.g. `[p:401, ...]`.
+// The value is authoritative: an H4 running DipStick reports `p:201`, while stock reports 401.
+// Older firmware without the field falls back to the board's rated maximum.
+int nanoVnaReportedMaxPoints(const QString &infoText, int fallback);
+bool nanoVnaIsDipStick(const QString &infoText);
+
 class NanoVna : public VnaDevice {
 public:
     bool open(const QString &port, QString *error) override;   // open + identify

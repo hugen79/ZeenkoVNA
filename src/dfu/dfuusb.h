@@ -13,4 +13,8 @@ struct DfuDevice {
 };
 
 QList<DfuDevice> findDfuDevices();
+// True while the same DFU device (by instanceId) is still enumerated. The libusb backends
+// enumerate without opening a handle, so a bootloader still in dfuMANIFEST is not disturbed while
+// waiting for it to jump; Windows already enumerates through SetupAPI without opening the device.
+bool dfuDevicePresent(const DfuDevice &d);
 std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error);

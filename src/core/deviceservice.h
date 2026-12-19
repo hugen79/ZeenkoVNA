@@ -29,9 +29,11 @@ struct SweepRequest {
     double startHz = 0.0;
     double stopHz = 0.0;
     int points = 101;
-    int mode = 0;   // 0 = linear, 1 = logarithmic (segmented), 2 = CW (zero span)
+    int mode = 0;   // 0 = linear, 1 = logarithmic, 2 = CW (zero span), 3 = custom segments
     int avg = 1;    // software averaging passes
     double cwHz = 0.0;
+    // mode 3 / segmented sweep: sorted by the planner; startHz/stopHz/points are derived from this.
+    QVector<SweepSegment> segments;
     // True for the continuous display loop: only there may a driver reuse the free-running sweep
     // and carry a sample over from the pass that already started. A capture (standard, e-cal) is
     // followed by a physical change, so it must start from a fresh stimulus.

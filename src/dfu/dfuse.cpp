@@ -14,6 +14,18 @@ enum State { dfuIDLE = 2, dfuDNLOAD_SYNC = 3, dfuDNBUSY = 4, dfuDNLOAD_IDLE = 5,
 // times, as dfu-util does. The time limit still prevents an endless loop on a wedged device.
 constexpr int kStatusTimeoutMs = 10000;
 constexpr int kStallRetries = 3;
+// The legacy STTub30 driver can answer GETSTATUS with a transient appIDLE (0) while the
+// bootloader is still executing a request. Wait briefly and poll again instead of treating that as
+// a fatal byte from the device; the DFU bootloader has no appIDLE state of its own.
+constexpr int kAppIdleRetryMs = 10;
+
+// The F072 bootloader often parks in dfuMANIFEST and only finishes manifestation / jumps while
+// the host keeps polling it; stopping at the first dfuMANIFEST can leave it in DFU until a
+// power cycle (RustVNA measured this while porting the DFU flow). Keep polling through MANIFEST
+// for at most two seconds, like dfu-util does not give up immediately either; the caller closes
+// the interface and checks for the device disappearing when this wait runs out.
+constexpr int kManifestTimeoutMs = 2000;
+constexpr int kManifestPollIntervalMs = 5;
 
 static QString statusText(int s)
 {
@@ -36,6 +48,13 @@ DfuSe::DfuSe(DfuTransport &t, Progress progress) : m_t(t), m_progress(std::move(
     m_flash = parseFlashLayout(t.layout(), &ok);
     if (!ok)
         m_flash.sectors = {{64, 2048}};  // unknown: assume a small 128 KB flash
+    // STTub30 + the F303 bootloader (256 KB) can misreport a status poll issued immediately while
+    // dfuDNBUSY as appIDLE (0). The working tinySA-app waits bwPollTimeout there. Keep the F072 H
+    // bootloader (128 KB) on the fast path: its timeouts are huge and waiting makes updates slow.
+    // It can still report the same transient 0; idle()/download() retry that for STTub30. When the
+    // layout string is unreadable we cannot know whether this is an F303, so take the safe paced
+    // path rather than the unpaced one that triggered the original error.
+    m_paced = t.pacedStatusPolling() && (!ok || m_flash.size() >= 256 * 1024);
 }
 
 bool DfuSe::fail(const QString &what)
@@ -75,6 +94,15 @@ bool DfuSe::idle()
             }
             return false;
         }
+        if (s.status != 0) {
+            if (s.state == dfuERROR) {
+                m_t.out(CLRSTATUS, 0, {});
+                continue;
+            }
+            // Some bootloaders report a rejected request in bStatus while already back in idle.
+            // Do not disguise that as a clean idle state.
+            return fail("bootloader: " + statusText(s.status));
+        }
         if (s.state == dfuIDLE) {
             // dfu-util's dfu_abort_to_idle() waits the bwPollTimeout reported by the status after
             // the abort before going on (e.g. into the leave sequence). Without that wait the
@@ -88,8 +116,17 @@ bool DfuSe::idle()
             m_t.out(CLRSTATUS, 0, {});
             continue;
         }
-        if (s.state == dfuDNBUSY || s.state == dfuDNLOAD_SYNC)
+        if (s.state == dfuDNBUSY || s.state == dfuDNLOAD_SYNC) {
+            if (m_paced)
+                QThread::msleep(std::clamp(s.pollMs, 1, 1000));
             continue;   // an operation from before is still finishing
+        }
+        if (s.state == 0 && m_t.pacedStatusPolling()) {
+            // STTub30 can report appIDLE on an immediate poll while the operation is still in
+            // progress. Never ABORT over a transient value: wait for the next status.
+            QThread::msleep(kAppIdleRetryMs);
+            continue;
+        }
         m_t.out(ABORT, 0, {});
         aborted = true;
     }
@@ -121,8 +158,15 @@ bool DfuSe::download(quint16 block, const QByteArray &data)
             m_error.clear();   // a retried stall is not an error of the operation
             return true;
         }
+        if (s.state == 0 && m_t.pacedStatusPolling()) {
+            // Same legacy STTub30 transient as in idle(): the write/erase is still running.
+            QThread::msleep(kAppIdleRetryMs);
+            continue;
+        }
         if (s.state != dfuDNBUSY && s.state != dfuDNLOAD_SYNC)
             return fail(QString("unexpected bootloader state %1").arg(s.state));
+        if (m_paced)
+            QThread::msleep(std::clamp(s.pollMs, 1, 1000));
     }
 }
 
@@ -257,16 +301,16 @@ bool DfuSe::leave(quint32 address)
         return false;
     if (!m_t.out(DNLOAD, 2, {}))  // zero-length download: manifest and start the firmware
         return fail("leave request failed");
-    // Match dfu-util's ":fast" leave loop: after the zero-length download, poll GETSTATUS
-    // without sleeping while the bootloader is busy, and stop as soon as it reports dfuMANIFEST
-    // (or the device is gone). A stalled status request is retried up to three times without a
-    // sleep, again like dfu-util's fast mode.
+    // Keep polling GETSTATUS through dfuMANIFEST until the device stops answering (it jumped to
+    // the new firmware) or the two second manifest timeout runs out. The F072 parks in
+    // dfuMANIFEST until the host keeps polling; stopping at the first answer can leave it there
+    // until a power cycle. The F303 resets immediately, so GETSTATUS fails at once.
     QElapsedTimer timer;
     timer.start();
     int stalls = 0;
     for (;;) {
-        if (timer.elapsed() > kStatusTimeoutMs)
-            return fail("the bootloader does not leave DFU mode");
+        if (timer.elapsed() > kManifestTimeoutMs)
+            break;   // still answering; the caller closes and waits for the device to disappear
         Status s;
         if (!status(&s)) {
             if (m_t.stall) {
@@ -279,13 +323,20 @@ bool DfuSe::leave(quint32 address)
             m_restarted = true;   // gone: the new firmware is running
             break;
         }
-        if (s.state == dfuMANIFEST || s.state == dfuMANIFEST_SYNC || s.state == dfuMANIFEST_WAIT_RESET)
-            break;
+        stalls = 0;
+        if (s.status != 0)
+            return fail("bootloader: " + statusText(s.status));
+        if (s.state == dfuMANIFEST || s.state == dfuMANIFEST_SYNC || s.state == dfuMANIFEST_WAIT_RESET) {
+            QThread::msleep(kManifestPollIntervalMs);
+            continue;
+        }
         if (s.state == dfuIDLE || s.state == dfuDNLOAD_IDLE)
             break;
         if (s.state == dfuERROR)
             return fail("bootloader: " + statusText(s.status));
-        // busy: poll again immediately (dfu-util ":fast" does not wait the reported timeout)
+        if (s.state == 0 && m_t.pacedStatusPolling())
+            QThread::msleep(kAppIdleRetryMs);   // transient STTub30 appIDLE while busy
+        // busy: poll again (dfu-util ":fast" does not wait the reported timeout)
     }
     return true;
 }

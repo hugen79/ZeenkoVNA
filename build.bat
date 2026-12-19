@@ -42,8 +42,9 @@ rem Qt6Network. Skipping both keeps the package at roughly half the size.
 "%QTDIR%\bin\windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --no-system-dxc-compiler --skip-plugin-types iconengines,networkinformation,tls,generic,imageformats dist\ZeenkoVNA.exe >nul
 if errorlevel 1 exit /b 1
 
-rem keep in sync with project(VERSION) in CMakeLists.txt
-set "APPVER=1.2.2"
+rem Keep in sync with project(VERSION) in CMakeLists.txt; default only if the line is missing.
+set "APPVER=1.2.3"
+for /f "tokens=3" %%v in ('findstr /b /c:"project(ZeenkoVNA VERSION" CMakeLists.txt') do set "APPVER=%%v"
 powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; Compress-Archive -Path dist\* -DestinationPath ZeenkoVNA-%APPVER%-win64-mingw.zip -Force"
 if errorlevel 1 exit /b 1
 echo ZeenkoVNA-%APPVER%-win64-mingw.zip

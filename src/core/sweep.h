@@ -16,6 +16,40 @@ struct SweepPoint {
     Complex s22{0, 0};
 };
 
+// One custom band of a segmented sweep. The planner sorts the bands by frequency and validates
+// them; contiguous bands share their boundary sample, so it is measured only once.
+struct SweepSegment {
+    double startHz = 0.0;
+    double stopHz = 0.0;
+    int points = 101;
+};
+
+constexpr int kMaxSweepSegments = 9;
+constexpr int kDefaultSweepSegmentPoints = 101;
+// The app's displays, markers and exports are bounded by this trace size (the sweep panel's
+// maximum point field and nanoVnaReportedMaxPoints assume the same limit).
+constexpr int kMaxSweepPoints = 65535;
+
+struct SweepSegmentPlan {
+    QVector<SweepSegment> segments;   // sorted by start frequency
+    int totalPoints = 0;
+    double startHz = 0.0;
+    double stopHz = 0.0;
+};
+
+// Validate and prepare a segmented sweep. maxPointsPerSegment is the device's per-sweep limit.
+// Bands may be entered in any order; they are sorted here. Overlapping bands are rejected (shared
+// endpoints are allowed and their duplicate boundary sample is counted once).
+bool planSweepSegments(const QVector<SweepSegment> &segments, int maxPointsPerSegment,
+                       SweepSegmentPlan *plan, QString *error);
+
+// Automatic normal-mode splicing: split one linear start/stop range into contiguous passes no
+// larger than the device's per-pass limit. The passes share their boundary frequencies (skipped
+// once when joining), so the result has exactly totalPoints. Unlike the custom segment list this
+// has no nine-band limit; it is internal and the UI only shows a "spliced sweep" hint.
+bool planAutoSplice(double startHz, double stopHz, int totalPoints, int maxPointsPerSegment,
+                    SweepSegmentPlan *plan, QString *error);
+
 struct DeviceInfo {
     QString model;        // "NanoVNA-H", "NanoVNA-H4", "LiteVNA", ...
     int fwMajor = 0, fwMinor = 0;

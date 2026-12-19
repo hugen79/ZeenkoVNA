@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.0 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.2.3 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -14,23 +14,23 @@ Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 
 ## Contents
 
-1. [Overview](#1-overview)
-2. [Supported hardware and capability matrix](#2-supported-hardware-and-capability-matrix)
-3. [Installing and first start](#3-installing-and-first-start)
-4. [Connecting a device](#4-connecting-a-device)
-5. [Window overview](#5-window-overview)
-6. [Stimulus: sweep settings](#6-stimulus-sweep-settings)
-7. [Display: traces, scales, memory, TDR](#7-display-traces-scales-memory-tdr)
-8. [Markers](#8-markers)
-9. [Measure: analyses and limit test](#9-measure-analyses-and-limit-test)
-10. [Calibrate](#10-calibrate)
-11. [Device panel](#11-device-panel)
-12. [Firmware update](#12-firmware-update)
-13. [Files: export, import, settings, language](#13-files-export-import-settings-language)
-14. [Built-in simulator](#14-built-in-simulator)
-15. [Keyboard and mouse](#15-keyboard-and-mouse)
-16. [Troubleshooting](#16-troubleshooting)
-17. [Appendix](#17-appendix)
+1. [Overview](#overview)
+2. [Supported hardware and capability matrix](#supported-hardware-and-capability-matrix)
+3. [Installing and first start](#installing-and-first-start)
+4. [Connecting a device](#connecting-a-device)
+5. [Window overview](#window-overview)
+6. [Stimulus: sweep settings](#stimulus-sweep-settings)
+7. [Display: traces, scales, memory, TDR](#display-traces-scales-memory-tdr)
+8. [Markers](#markers)
+9. [Measure: analyses and limit test](#measure-analyses-and-limit-test)
+10. [Calibrate](#calibrate)
+11. [Device panel](#device-panel)
+12. [Firmware update](#firmware-update)
+13. [Files: export, import, settings, language](#files-export-import-settings-language)
+14. [Built-in simulator](#built-in-simulator)
+15. [Keyboard and mouse](#keyboard-and-mouse)
+16. [Troubleshooting](#troubleshooting)
+17. [Appendix](#appendix)
 
 ---
 
@@ -77,7 +77,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.2-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.2.3-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -161,6 +161,19 @@ Before a sweep the settings are validated: positive span, a frequency step that 
 0 Hz, a point count inside the device limit, and so on. Invalid values are reported instead of being
 sent to the instrument.
 
+**Segmented sweep**: tick the option in the Stimulus title bar to define up to nine bands, each with
+its own start/stop and point count. A shared boundary between adjacent bands is measured once. Real
+unswept gaps are compressed out of the X axis; the complete configured plan is always shown, segment
+boundaries are drawn as vertical separators, and the tick label gives the frequencies on both sides
+(e.g. `200 | 300`). Traces are broken across real gaps. Reference, memory and limit samples that fall
+inside an unswept gap are filtered out instead of being clamped onto a segment edge. While the plan
+has a gap, TDR and standard-capture calibration are disabled because both would interpolate
+unmeasured bands; close the gaps or use a normal sweep first.
+
+**Automatic splicing**: a normal linear, logarithmic or CW sweep that asks for more points than one
+device transfer can carry is split into contiguous passes and joined into one complete trace. Partial
+traces refresh as the passes arrive.
+
 ---
 
 ## 7. Display: traces, scales, memory, TDR
@@ -197,6 +210,8 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - Window: minimum (rectangular), normal (Kaiser 6), maximum (Kaiser 13).
 - The X axis can be time or distance; set the **velocity factor**. A maximum distance of 0 means all.
 - The low-pass modes need a sweep that starts near 0 Hz with even spacing; the app warns otherwise.
+- TDR is disabled while a custom segmented plan has gaps; it cannot meaningfully interpolate
+  unmeasured bands.
 
 ### 7.5 Misc
 
@@ -267,6 +282,8 @@ saved with the settings.
 - Slots are kept **per device family** (nanoVNA / LiteVNA / LibreVNA), so switching devices never
   mixes calibrations.
 - Every view that shows data uses the calibration (charts, Smith chart, exports, analyses).
+- Standard capture is refused while a custom segmented plan has gaps. Close the gaps, or calibrate
+  first with a normal sweep; a calibration captured on a full sweep still applies to segmented data.
 
 ### 10.2 One-port SOL / SOLT (nanoVNA, LiteVNA, and each LibreVNA port group)
 
@@ -362,7 +379,7 @@ Rows appear only for the connected instrument:
 ### 12.1 nanoVNA (STM32 DFU)
 
 1. Put the device into **DFU mode**: power off, hold the jog/button while powering on, or send the
-   `dfu` command over the serial console.
+   `reset dfu` command over the serial console (firmware 1.2.52 or newer).
 2. Click **Firmware update (DFU)…** in the Device panel (visible while disconnected too).
 3. Choose the device in the **DFU device** list (the window rescans every few seconds, or click
    **Refresh**).

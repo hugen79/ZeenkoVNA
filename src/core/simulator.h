@@ -56,6 +56,7 @@ private:
     Dut m_dut = Dut::Antenna;
     int m_average = 1;
     int m_ifbw = 8000;   // Hz: the default of a 16 kHz-max nanoVNA-H
+    bool m_roundHz = false;   // test hook: round start/step to whole Hz like LiteVNA
     QVector<SweepPoint> m_fileData;
     bool m_fileHasReverse = false;
     qint64 m_clock = 0;

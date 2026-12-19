@@ -23,6 +23,7 @@ class SmithOverlayLayer;
 class QLabel;
 class QMouseEvent;
 class QCPItemPixmap;
+class QCPItemLine;
 class QComboBox;
 class QToolButton;
 
@@ -107,6 +108,9 @@ public:
 
     // Pin the x axis to the configured start/stop span (stable between sweeps).
     void setXSpan(double lo, double hi);
+    // Custom segmented sweep: gaps between bands are removed from the display x axis and the
+    // bands are separated by vertical lines. The configured plan is shown in full while scanning.
+    void setXSegments(const QVector<SweepSegment> &segments);
 
 signals:
     void markerRequested(int index);                                        // double-click: place active marker
@@ -124,6 +128,11 @@ signals:
 private:
     void stylePlot();
     void replot();
+    void layoutLegend();
+    void updateSegmentLines();
+    QVector<char> segmentBreakFlags(const QVector<SweepPoint> &data) const;
+    QVector<char> segmentBreakFlagsForFrequencies(const QVector<double> &freqs) const;
+    bool frequencyInGap(double hz) const;
     int indexAtPixel(const QPointF &pos) const;
     int markerNumberAt(const QPointF &pos) const;
     int traceAtPixel(const QPointF &pos) const;   // 1-based TR number of the nearest curve
@@ -136,6 +145,8 @@ private:
     void pushSmith();
     // X coordinate of a sample: MHz, or the sweep point number for a zero span (CW) sweep.
     double xAt(const QVector<SweepPoint> &data, int index) const;
+    double displayXForFreq(double hz) const;
+    double freqForDisplayX(double xMHz) const;
     QVector<SmithReadoutLine> smithReadoutLines() const;   // active-marker readout text
     void rebuildScaleCombo();
     void syncToolState();
@@ -155,6 +166,8 @@ protected:
     bool m_lastTickerNarrow = false;   // last ticker state, so a sweep does not rebuild it
     double m_lastTickerLo = 0.0;
     double m_lastTickerHi = 0.0;
+    bool m_tickerSegmented = false;
+    int m_lastTickerSegmentSerial = -1;
     bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
@@ -202,6 +215,10 @@ private:
     QCPItemText *m_refLeft = nullptr;    // ▶ in the left tick strip: the trace's ref
     QCPItemText *m_refRight = nullptr;   // ▶ in the right tick strip
     QLabel *m_chartNo = nullptr;
+    QVector<SweepSegment> m_xSegments;
+    QVector<QCPItemLine *> m_segmentLines;
+    bool m_xCompress = false;
+    int m_xSegmentSerial = 0;
     QCPItemStraightLine *m_hoverLine = nullptr;
     QCPItemRect *m_hoverBg = nullptr;
     QVector<QCPItemText *> m_hoverLines;

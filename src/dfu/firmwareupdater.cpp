@@ -9,14 +9,7 @@ static bool waitForDfuGone(const DfuDevice &dev)
     // moment to re-enumerate as the VCP.
     for (int i = 0; i < 20; ++i) {
         QThread::msleep(100);
-        bool still = false;
-        for (const DfuDevice &d : findDfuDevices()) {
-            if (d.instanceId == dev.instanceId) {
-                still = true;
-                break;
-            }
-        }
-        if (!still)
+        if (!dfuDevicePresent(dev))
             return true;
     }
     return false;
@@ -50,12 +43,11 @@ void FirmwareUpdater::write(const DfuDevice &dev, const QString &file, bool veri
         emit log(QString("Flash: %1 KB at 0x%2").arg(dfu.flash().size() / 1024).arg(dfu.flash().base, 8, 16, QChar('0')));
         if (!dfu.write(img, verify))
             return emit finished(false, "Upload failed: " + dfu.error());
-        restarted = dfu.restarted();
     }
-    // write() asked the bootloader to start the new firmware; the transport is closed now. If the
-    // bootloader did not already reset (F303), its DFU interface disappears once it jumps (F072).
-    if (!restarted)
-        restarted = waitForDfuGone(dev);
+    // write() asked the bootloader to start the new firmware; the transport is closed now. Always
+    // verify by enumeration: a lost/timed-out GETSTATUS is not proof that the bootloader jumped,
+    // and the DFU interface can disappear only after it really leaves the bootloader.
+    restarted = waitForDfuGone(dev);
     if (restarted)
         emit log("The device restarted into the new firmware");
     else
@@ -92,8 +84,12 @@ void FirmwareUpdater::leave(const DfuDevice &dev)
             return emit finished(false, "Leaving DFU failed: " + dfu.error());
         restarted = dfu.restarted();
     }
-    if (!restarted)
-        restarted = waitForDfuGone(dev);
+    // As in write(), only a device that actually disappears from the DFU bus counts as restarted.
+    restarted = waitForDfuGone(dev);
     emit log(restarted ? "The device restarted" : "The device did not respond to the restart");
+    if (!restarted) {
+        emit finished(false, "The device did not restart; power-cycle it if it stays in DFU mode");
+        return;
+    }
     emit finished(true, "The device starts its firmware");
 }

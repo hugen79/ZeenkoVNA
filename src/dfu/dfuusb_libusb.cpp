@@ -191,6 +191,32 @@ QList<DfuDevice> findDfuDevices()
     return out;
 }
 
+bool dfuDevicePresent(const DfuDevice &d)
+{
+    libusb_context *ctx = nullptr;
+    if (libusb_init(&ctx) != 0)
+        return false;
+    libusb_device **list = nullptr;
+    const ssize_t count = libusb_get_device_list(ctx, &list);
+    bool present = false;
+    for (ssize_t i = 0; i < count; ++i) {
+        libusb_device *dev = list[i];
+        libusb_device_descriptor dd{};
+        if (libusb_get_device_descriptor(dev, &dd) != 0)
+            continue;
+        if (dd.idVendor != kDfuVid || dd.idProduct != kDfuPid)
+            continue;
+        if (deviceId(dev) == d.instanceId) {
+            present = true;
+            break;
+        }
+    }
+    if (count >= 0)
+        libusb_free_device_list(list, 1);
+    libusb_exit(ctx);
+    return present;
+}
+
 std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error)
 {
     QString ignored;

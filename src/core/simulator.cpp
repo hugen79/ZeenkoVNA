@@ -170,6 +170,9 @@ bool SimulatorVna::open(const QString &, QString *error)
     // ZEENKOVNA_SIM_DROP_AFTER=N: pretend the cable is pulled after N sweeps (tests the disconnect path).
     m_dropAfter = qEnvironmentVariableIsSet("ZEENKOVNA_SIM_DROP_AFTER") ? qEnvironmentVariableIntValue("ZEENKOVNA_SIM_DROP_AFTER")
                                                                   : -1;
+    // ZEENKOVNA_SIM_ROUND_HZ=1 makes the simulator round start/step to whole Hz like the LiteVNA
+    // driver, so segmented join/rounding regressions can be exercised without that hardware.
+    m_roundHz = qEnvironmentVariableIsSet("ZEENKOVNA_SIM_ROUND_HZ");
     return true;
 }
 
@@ -195,13 +198,18 @@ QVector<SweepPoint> SimulatorVna::sweep(double startHz, double stopHz, int point
         m_stats.lastSweepMs = 1.0 + 0.02 * points;
         return m_fileData;
     }
+    const int n = std::clamp(points, 2, m_info.maxPoints);
     QVector<SweepPoint> out;
-    out.reserve(points);
-    const double step = (points > 1) ? (stopHz - startHz) / (points - 1) : 0.0;
+    out.reserve(n);
+    const double startF = m_roundHz ? double(std::llround(startHz)) : startHz;
+    const double stopF = m_roundHz ? double(std::llround(stopHz)) : stopHz;
+    const double step = (n > 1)
+        ? (m_roundHz ? double(std::llround((stopF - startF) / (n - 1))) : (stopF - startF) / (n - 1))
+        : 0.0;
     // Effective S-parameter noise, matching WebVNA's fwd/rev ratio noise model.
     const double noiseAmp = (30.0 / std::sqrt(double(std::max(1, m_average)))) / 2e5;
-    for (int i = 0; i < points; ++i) {
-        const double f = startHz + i * step;
+    for (int i = 0; i < n; ++i) {
+        const double f = startF + i * step;
         const double ph = -2.0 * kPi * f * 1.2e-9;
         const SP d = fileMode ? fileS(m_fileData, f) : m_twoPort ? twoPortDemo(m_dut, f) : dutS(m_dut, f);
         if (fileMode || m_twoPort) {
