@@ -2,7 +2,7 @@
 #include <QUuid>
 
 // The DFU upload path talks to the STM32 bootloader through whichever Windows USB driver is bound
-// (WinUSB / libusb-win32 / STTub30) using SetupAPI + WinUSB. Everything else in the app is plain
+// (WinUSB / libusb-win32 / libusbK / STTub30) using SetupAPI + WinUSB. Everything else in the app is plain
 // Qt, so on other platforms this file compiles to a stub and the firmware dialog simply reports
 // that the update path is not available (a libusb implementation would go here).
 #ifdef Q_OS_WIN
@@ -227,6 +227,7 @@ struct Lib0Request {
         struct { unsigned int type, index, language_id, recipient; } descriptor;
         struct { unsigned int configuration; } configuration;
         struct { unsigned int interface_number, altsetting_number; } intf;
+        struct { unsigned char request_type, request; unsigned short value, index, length; } control;
         unsigned int raw[5];
     };
 };
@@ -235,6 +236,11 @@ static_assert(sizeof(Lib0Request) == 24);
 
 class Lib0Transport : public DfuTransport {
 public:
+    // libusbK is a generic driver like libusb-win32, but H4/F303 with libusbK has not been
+    // validated on hardware. Use the safe F303 polling path for it; libusb0 keeps the fast path.
+    explicit Lib0Transport(bool paced = false, bool nativeControl = false)
+        : m_paced(paced), m_nativeControl(nativeControl) {}
+    bool pacedStatusPolling() const override { return m_paced; }
     ~Lib0Transport() override
     {
         if (m_h != INVALID_HANDLE_VALUE)
@@ -242,22 +248,25 @@ public:
     }
     bool open(const QString &path)
     {
-        m_h = CreateFileW(wide(path), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                          OPEN_EXISTING, 0, nullptr);
+        // Match libusb0.dll: IOCTLs carry their own access mode, so the device handle itself does
+        // not need read/write permission. This is the form libusb-win32/libusbK expect.
+        m_h = CreateFileW(wide(path), 0, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (m_h == INVALID_HANDLE_VALUE) {
             error = winError();
             return false;
         }
         return true;
     }
-    void claim()  // only once we know it is our device
+    bool claim()  // only once we know it is our device
     {
         Lib0Request r{5000};
         r.configuration.configuration = 1;  // as usb_set_configuration(1) + usb_claim_interface(0)
-        ioctl(kSetConfiguration, raw(r), 0, nullptr);
+        ioctl(kSetConfiguration, raw(r), 0, nullptr);  // may already be configured
         r = Lib0Request{5000};
-        ioctl(kClaimInterface, raw(r), 0, nullptr);
+        if (!ioctl(kClaimInterface, raw(r), 0, nullptr))
+            return false;
         error.clear();
+        return true;
     }
     // vendor/product ID from the device descriptor (to find our device among \\.\libusb0-NNNN)
     quint32 ids()
@@ -267,11 +276,52 @@ public:
     }
     bool out(quint8 request, quint16 value, const QByteArray &data) override
     {
-        return ioctl(kVendorWrite, raw(classRequest(request, value)) + data, 0, nullptr);
+        if (m_nativeControl) {
+            // libusbK's legacy LIBUSB_IOCTL_VENDOR_WRITE path maps to a vendor-type setup
+            // packet and ignores request->vendor.type. DFU needs class/interface requests, so
+            // use the native control IOCTL and put the setup packet in request->control.
+            Lib0Request r{5000};
+            r.control.request_type = 0x21;  // host-to-device, class, interface
+            r.control.request = request;
+            r.control.value = value;
+            r.control.index = 0;
+            r.control.length = quint16(data.size());
+            const QByteArray req = raw(r);
+            QByteArray payload = data;
+            DWORD got = 0;
+            if (!DeviceIoControl(m_h, kControlWrite,
+                                 const_cast<char *>(req.constData()), DWORD(req.size()),
+                                 payload.isEmpty() ? nullptr : payload.data(), DWORD(payload.size()),
+                                 &got, nullptr)) {
+                m_lastError = GetLastError();
+                error = winError(m_lastError);
+                stall = m_lastError == ERROR_GEN_FAILURE;
+                return false;
+            }
+            m_lastError = 0;
+            stall = false;
+            return true;
+        }
+        const bool ok = ioctl(kVendorWrite, raw(classRequest(request, value)) + data, 0, nullptr);
+        stall = !ok && m_lastError == ERROR_GEN_FAILURE;
+        return ok;
     }
     bool in(quint8 request, quint16 value, int length, QByteArray *data) override
     {
-        return ioctl(kVendorRead, raw(classRequest(request, value)), length, data);
+        if (m_nativeControl) {
+            Lib0Request r{5000};
+            r.control.request_type = 0xA1;  // device-to-host, class, interface
+            r.control.request = request;
+            r.control.value = value;
+            r.control.index = 0;
+            r.control.length = quint16(length);
+            const bool ok = ioctl(kControlRead, raw(r), length, data);
+            stall = !ok && m_lastError == ERROR_GEN_FAILURE;
+            return ok;
+        }
+        const bool ok = ioctl(kVendorRead, raw(classRequest(request, value)), length, data);
+        stall = !ok && m_lastError == ERROR_GEN_FAILURE;
+        return ok;
     }
     QString layout() override
     {
@@ -282,6 +332,9 @@ public:
 private:
     static constexpr DWORD kSetConfiguration = code(0x801), kGetDescriptor = code(0x809),
                            kVendorWrite = code(0x80C), kVendorRead = code(0x80D), kClaimInterface = code(0x815);
+    // Native control IOCTLs exported by libusbK (and newer libusb-win32 drivers).
+    static constexpr DWORD kControlWrite = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x90A, METHOD_IN_DIRECT, FILE_ANY_ACCESS),
+                           kControlRead = CTL_CODE(FILE_DEVICE_UNKNOWN, 0x90B, METHOD_OUT_DIRECT, FILE_ANY_ACCESS);
     static QByteArray raw(const Lib0Request &r) { return QByteArray(reinterpret_cast<const char *>(&r), sizeof(r)); }
     static Lib0Request classRequest(quint8 request, quint16 value)
     {
@@ -310,16 +363,42 @@ private:
         DWORD got = 0;
         if (!DeviceIoControl(m_h, code, const_cast<char *>(in.constData()), DWORD(in.size()),
                              outLen ? buf.data() : nullptr, DWORD(outLen), &got, nullptr)) {
-            error = winError();
+            m_lastError = GetLastError();
+            error = winError(m_lastError);
             return false;
         }
+        m_lastError = 0;
         if (out)
             *out = buf.left(int(got));
         return true;
     }
 
+    DWORD m_lastError = 0;
+    bool m_paced = false;
+    bool m_nativeControl = false;
     HANDLE m_h = INVALID_HANDLE_VALUE;
 };
+
+// libusbK.sys also exposes the libusb-win32 style \\.\libusb0-NNNN symbolic links, which are the
+// handles the libusb0-compatible API uses for control transfers. libusbK prefers these; libusb-win32
+// itself only has them.
+static std::unique_ptr<Lib0Transport> openLib0ByLink(bool paced, bool nativeControl,
+                                                     QString *claimError = nullptr)
+{
+    for (int i = 1; i <= 256; ++i) {
+        auto t = std::make_unique<Lib0Transport>(paced, nativeControl);
+        if (!t->open(QString("\\\\.\\libusb0-%1").arg(i, 4, 10, QChar('0')))
+            || t->ids() != 0x0483DF11u)
+            continue;
+        if (!t->claim()) {
+            if (claimError && claimError->isEmpty())
+                *claimError = t->error;
+            continue;
+        }
+        return t;
+    }
+    return nullptr;
+}
 
 // ---------------------------------------------------------------- STTub30 (ST DfuSe)
 
@@ -401,38 +480,61 @@ private:
 std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error)
 {
     const QString driver = d.service.toLower();
-    if (driver == "winusb" || driver == "libusbk") {
+    if (driver == "winusb") {
         for (const GUID &g : interfaceGuids(d.instanceId)) {
             const QString path = interfacePath(d.instanceId, g);
             if (path.isEmpty())
                 continue;
-            if (driver == "winusb") {
-                auto t = std::make_unique<WinUsbTransport>();
-                if (t->open(path))
-                    return t;
-                *error = t->error;
-            } else {
-                auto t = std::make_unique<Lib0Transport>();
-                if (t->open(path)) {
-                    t->claim();
-                    return t;
-                }
-                *error = t->error;
+            auto t = std::make_unique<WinUsbTransport>();
+            if (t->open(path)) {
+                t->transportInfo = "WinUSB";
+                return t;
             }
+            *error = t->error;
         }
         if (error->isEmpty())
             *error = "no device interface registered by the " + d.service + " driver";
         return nullptr;
     }
-    if (driver == "libusb0") {  // libusb-win32 names its devices \\.\libusb0-0001 ...
-        for (int i = 1; i <= 256; ++i) {
-            auto t = std::make_unique<Lib0Transport>();
-            if (t->open(QString("\\\\.\\libusb0-%1").arg(i, 4, 10, QChar('0'))) && t->ids() == 0x0483DF11u) {
-                t->claim();
-                return t;
-            }
+    if (driver == "libusbk") {
+        // The libusb0-compatible \\.\libusb0-NNNN links are the handles the libusb-win32 API
+        // (which libusbK also implements) uses for control transfers. Try them before the KMDF
+        // device-interface handle; the latter can answer GET_DESCRIPTOR but still reject class
+        // requests depending on the libusbK/libwdi installation.
+        QString linkError;
+        if (auto t = openLib0ByLink(true, true, &linkError)) {
+            t->transportInfo = "libusbK symbolic link";
+            return t;
         }
-        *error = "the libusb-win32 device was not found";
+        QString guidError;
+        for (const GUID &g : interfaceGuids(d.instanceId)) {
+            const QString path = interfacePath(d.instanceId, g);
+            if (path.isEmpty())
+                continue;
+            auto t = std::make_unique<Lib0Transport>(true, true);
+            if (t->open(path) && t->ids() == 0x0483DF11u) {
+                if (t->claim()) {
+                    t->transportInfo = "libusbK device interface";
+                    return t;
+                }
+                guidError = t->error;
+                continue;
+            }
+            guidError = t->error.isEmpty() ? "the libusbK interface did not answer as a DFU device" : t->error;
+        }
+        *error = !guidError.isEmpty() ? guidError
+                 : !linkError.isEmpty() ? linkError
+                     : "no libusbK device interface or \\.\libusb0-NNNN link matched";
+        return nullptr;
+    }
+    if (driver == "libusb0") {  // libusb-win32 names its devices \\.\libusb0-0001 ...
+        QString linkError;
+        if (auto t = openLib0ByLink(false, false, &linkError)) {
+            t->transportInfo = "libusb0 symbolic link";
+            return t;
+        }
+        if (error->isEmpty())
+            *error = linkError.isEmpty() ? "the libusb-win32 device was not found" : linkError;
         return nullptr;
     }
     if (driver == "sttub30") {
@@ -440,8 +542,10 @@ std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error)
         for (const GUID &g : {kDfuSe, GUID_DEVINTERFACE_USB_DEVICE}) {
             const QString path = interfacePath(d.instanceId, g);
             auto t = std::make_unique<StTubTransport>();
-            if (!path.isEmpty() && t->open(path))
+            if (!path.isEmpty() && t->open(path)) {
+                t->transportInfo = "STTub30";
                 return t;
+            }
             if (!path.isEmpty())
                 *error = t->error;
         }
@@ -450,7 +554,8 @@ std::unique_ptr<DfuTransport> openDfu(const DfuDevice &d, QString *error)
         return nullptr;
     }
     *error = QString("The DFU device uses the '%1' driver, which the app cannot talk to. "
-                     "Install the WinUSB driver for it, e.g. with STM32CubeProgrammer or Zadig.").arg(d.service);
+                     "Install WinUSB, libusbK or libusb-win32 for it, e.g. with STM32CubeProgrammer "
+                     "or Zadig.").arg(d.service);
     return nullptr;
 }
 

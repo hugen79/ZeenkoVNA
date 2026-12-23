@@ -382,7 +382,8 @@ Rows appear only for the connected instrument:
    `reset dfu` command over the serial console (firmware 1.2.52 or newer).
 2. Click **Firmware update (DFU)…** in the Device panel (visible while disconnected too).
 3. Choose the device in the **DFU device** list (the window rescans every few seconds, or click
-   **Refresh**).
+   **Refresh**). The active Windows driver is shown in parentheses: WinUSB, libusb-win32, libusbK
+   and ST's STTub30 are supported.
 4. **Browse…** to the firmware file (`.dfu` / `.hex` / `.bin`).
 5. Click **Upload**. The sequence is erase → write → verify, with a percentage and elapsed time plus
    a readable step line.

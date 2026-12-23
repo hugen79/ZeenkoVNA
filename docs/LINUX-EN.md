@@ -408,7 +408,7 @@ ls -l /dev/ttyACM*               # once it appears, add dialout access as in sec
 ## 9. Differences from the Windows build
 
 - **Firmware update (DFU) works on both platforms**: Windows uses SetupAPI +
-  WinUSB/libusb0/STTub30 (`src/dfu/dfuusb.cpp`), Linux uses libusb-1.0
+  WinUSB/libusb0/libusbK/STTub30 (`src/dfu/dfuusb.cpp`), Linux uses libusb-1.0
   (`src/dfu/dfuusb_libusb.cpp`); the DfuSe protocol (erase/write/verify) is shared in
   `src/dfu/dfuse.cpp`.
 - There is no Win32 `WM_NCHITTEST`/`WM_NCCALCSIZE` handling; dragging the title bar and the

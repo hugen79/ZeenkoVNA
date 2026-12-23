@@ -398,6 +398,8 @@ public:
     int busyReads = 0;
     int busyPollMs = 5000;
     int stallReads = 0;
+    // Status stalls once the given number of UPLOAD reads has completed (verify path coverage).
+    int stallOnStatusAfterUploads = 0;
     int manifestReads = 0;
     // Simulate the legacy STTub30 transient appIDLE (0) status.
     int appIdleReads = 0;            // consume at any GETSTATUS
@@ -464,6 +466,12 @@ public:
         stall = false;
         if (request == 0x03) {  // GETSTATUS
             ++statusReads;
+            if (stallOnStatusAfterUploads > 0 && uploads >= stallOnStatusAfterUploads) {
+                --stallOnStatusAfterUploads;
+                stall = true;
+                error = QStringLiteral("status pipe stalled during verify");
+                return false;
+            }
             if (manifested) {
                 if (leaveStatusError != 0) {
                     *data = QByteArray(6, '\0');
@@ -2028,6 +2036,23 @@ int main()
         check(timer.elapsed() < 1000,
               "dfu: the device-reported poll timeout is not slept (fast polling)");
         check(busy.aborts == 0, "dfu: a busy bootloader is waited for, not aborted");
+    }
+
+    // 25b1. Verification uses the UPLOAD path, which must have the same transient-stall tolerance
+    // as download(); otherwise a single stalled GETSTATUS makes a good write look like a failure.
+    {
+        MockDfuTransport stalledVerify;
+        stalledVerify.stallOnStatusAfterUploads = 1;
+        DfuSe dfu(stalledVerify);
+        FirmwareImage img;
+        FirmwareSegment seg;
+        seg.address = MockDfuTransport::kBase;
+        seg.data = QByteArray(4096, '\x5A');
+        img.segments << seg;
+        check(dfu.write(img, true, false),
+              qPrintable(QStringLiteral("dfu: verify retries a stalled status: ") + dfu.error()));
+        check(stalledVerify.uploads >= 2,
+              "dfu: the verify pass actually issued second UPLOAD after the stall");
     }
 
     // 25b2. The legacy STTub30 driver can report appIDLE when a 256 KB F303 bootloader is polled

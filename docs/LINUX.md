@@ -377,7 +377,7 @@ ls -l /dev/ttyACM*               # 出现后按第 5 节加 dialout 权限
 
 ## 9. 与 Windows 版的差异
 
-- **固件升级（DFU）两个平台都支持**：Windows 走 SetupAPI + WinUSB/libusb0/STTub30
+- **固件升级（DFU）两个平台都支持**：Windows 走 SetupAPI + WinUSB/libusb0/libusbK/STTub30
   （`src/dfu/dfuusb.cpp`），Linux 走 libusb-1.0（`src/dfu/dfuusb_libusb.cpp`），
   DfuSe 协议（擦除/写入/校验）两边共用 `src/dfu/dfuse.cpp`。
 - 无 Win32 的 `WM_NCHITTEST`/`WM_NCCALCSIZE` 处理；拖动标题栏与右下角缩放改为纯 Qt 实现，

@@ -192,12 +192,26 @@ bool DfuSe::upload(quint32 address, int length, QByteArray *data)
     while (data->size() < length) {
         const int n = std::min(kTransfer, length - int(data->size()));
         // One status read per block: it is what tells the bootloader the previous upload is
-        // consumed and lets the next block be requested.
+        // consumed and lets the next block be requested. Use the same stall/appIDLE tolerance as
+        // download(): verification must not fail just because the status pipe stalled once.
         Status s;
-        if (!status(&s))
-            return false;
-        if (s.status != 0)
-            return fail("bootloader: " + statusText(s.status));
+        int stalls = 0;
+        for (;;) {
+            if (!status(&s)) {
+                if (m_t.stall && stalls < kStallRetries) {
+                    ++stalls;
+                    continue;
+                }
+                return false;
+            }
+            if (s.status != 0)
+                return fail("bootloader: " + statusText(s.status));
+            if (s.state == 0 && m_t.pacedStatusPolling()) {
+                QThread::msleep(kAppIdleRetryMs);
+                continue;
+            }
+            break;
+        }
         QByteArray chunk;
         if (!m_t.in(UPLOAD, block, n, &chunk) || chunk.size() != n)
             return fail(QString("read failed at 0x%1").arg(address + data->size(), 8, 16, QChar('0')));

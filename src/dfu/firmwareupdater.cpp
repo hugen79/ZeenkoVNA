@@ -22,7 +22,8 @@ std::unique_ptr<DfuTransport> FirmwareUpdater::open(const DfuDevice &dev)
     if (!t)
         emit finished(false, "Cannot open " + dev.label() + ": " + error);
     else
-        emit log("Opened " + dev.label());
+        emit log("Opened " + dev.label()
+                 + (t->transportInfo.isEmpty() ? QString() : " via " + t->transportInfo));
     return t;
 }
 

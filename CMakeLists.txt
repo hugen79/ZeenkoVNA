@@ -81,7 +81,7 @@ endif()
 add_library(vna_dfu STATIC
     src/dfu/dfufile.cpp
     src/dfu/dfuse.cpp
-    src/dfu/dfuusb.cpp          # Windows: SetupAPI + WinUSB/libusb0/STTub30 (empty elsewhere)
+    src/dfu/dfuusb.cpp          # Windows: SetupAPI + WinUSB/libusb0/libusbK/STTub30 (empty elsewhere)
     src/dfu/dfuusb_libusb.cpp   # Linux/BSD: libusb-1.0 (empty on Windows)
     src/dfu/firmwareupdater.cpp
 )

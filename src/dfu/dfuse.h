@@ -18,6 +18,7 @@ public:
     // Other transports keep dfu-util's fast polling.
     virtual bool pacedStatusPolling() const { return false; }
     QString error;
+    QString transportInfo;  // which Windows handle/path opened the bootloader (diagnostic log)
     // True when the last transfer failed with a protocol STALL (Linux: LIBUSB_ERROR_PIPE, WinUSB:
     // ERROR_GEN_FAILURE). Some bootloaders stall the status request while they are busy; the
     // DfuSe poll loop retries a few times in that case, like dfu-util does.

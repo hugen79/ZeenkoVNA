@@ -79,7 +79,8 @@ controls disappear as soon as real hardware is connected.
   screen capture, RTC, IF bandwidth / averaging, output power, channel mode, MCU temperature
   (LibreVNA); simulator DUT — every row only where the connected instrument really has it.
 - **Firmware update**: STM32 **DFU** for nanoVNA-H/H4 (`.dfu` / `.hex` / `.bin`, with a
-  “Restart device” button), **serial bootloader** for a LiteVNA that booted into it, and **`.vnafw`**
+  “Restart device” button; on Windows it accepts WinUSB, libusb-win32, libusbK and STTub30 drivers),
+  **serial bootloader** for a LiteVNA that booted into it, and **`.vnafw`**
   for the LibreVNA (FPGA + CPU image, CRC-checked, with a protocol-mismatch warning). A finished
   update restarts the device into the new firmware automatically; the DFU path writes in 2 KB
   blocks with one address command per segment.
