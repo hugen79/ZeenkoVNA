@@ -159,41 +159,23 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.3 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.4 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
-            - **Custom segmented sweeps**: define up to 9 frequency bands, each with its own
-              start/stop and point count. Unscanned gaps between bands are compressed out of the
-              X axis, the complete planned layout stays visible, boundaries are drawn as vertical
-              separators and labelled with both frequencies, and traces are broken across a real
-              gap. Markers, hover, memory/reference overlays and limit lines use real frequencies;
-              gap samples are not clamped onto a segment edge. Calibration capture and TDR are
-              disabled while the plan has gaps, because both would interpolate unmeasured bands.
-            - **Automatic splicing**: normal linear, logarithmic and CW sweeps that ask for more
-              points than one device pass can transfer are split into contiguous passes and joined
-              transparently. The partial trace is repainted while the passes arrive, including on
-              serial nanoVNA models whose drivers have no in-pass partial reports.
-            - **Device limits**: the firmware's reported per-pass limit (`[p:NNN, ...]`) is used, so
-              a DipStick H4 reports 201 points instead of the stock 401; existing firmware without
-              that field keeps the board fallback.
-            - **After connect**: a per-profile setting starts the continuous sweep automatically
-              when a device connects (on for LibreVNA, off for nanoVNA/LiteVNA).
-            - **DFU**: the legacy STTub30 driver's transient appIDLE status is retried for the
-              128 KB nanoVNA-H as well as the paced 256 KB F303 path. A finished upload is reported
-              as restarted only after the DFU device has actually disappeared from the bus, and a
-              rejected leave request is no longer treated as a successful restart. Linux DFU was
-              verified on both nanoVNA-H and nanoVNA-H4.
-            - **macOS**: the DMG now bundles libusb, so LibreVNA and DFU USB access work without a
-              Homebrew installation.
-            - **Fixes**: zero-span sweeps whose final pass would have been a single point, shared
-              boundaries on frequency-rounding drivers (LiteVNA), excessive pass counts for large
-              logarithmic sweeps, segmented-plan edits racing an in-flight sweep, chart tick labels
-              that now start exactly at the configured start/stop frequencies on wide rectangular
-              charts, and the chart legend's line spacing at different window sizes.
-            - Includes everything from 1.2.2 (DFU polling fixes, Linux/macOS firmware-update crash
-              fix, connection fallback, device calibration support, AppImage packaging).
-            - Documentation: the Chinese and English user guides were updated for 1.2.3.
+            - **Windows STM32 DFU with libusbK**: libusbK's legacy vendor IOCTL always builds a
+              vendor-type control transfer and ignores the class/interface request type, so DFU
+              bootloaders rejected it. The updater now uses libusbK's native control IOCTLs with
+              the correct DFU class setup packets, prefers the libusb0-compatible symbolic-link
+              handle, validates interface claims, and retries transient status STALLs in the
+              verification read-back as well as during writes. Verified on a nanoVNA-H4 with
+              libusbK on Windows.
+            - **DFU diagnostics**: the log reports whether the bootloader was opened through the
+              WinUSB, libusbK symbolic link, libusbK device interface, libusb0 link or STTub30 path.
+            - Includes everything from 1.2.3: custom segmented sweeps with gap-compressed X axes,
+              automatic splicing, firmware-reported point limits, continuous-after-connect, the
+              macOS libusb bundle, and the wide-chart start/stop X-axis fix.
+            - Documentation: the Chinese and English user guides were updated for 1.2.4.
 
             Assets:
 
