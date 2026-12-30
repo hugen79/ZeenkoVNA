@@ -172,10 +172,36 @@ jobs:
               libusbK on Windows.
             - **DFU diagnostics**: the log reports whether the bootloader was opened through the
               WinUSB, libusbK symbolic link, libusbK device interface, libusb0 link or STTub30 path.
+            - **nanoVNA sweep counters**: the text protocol has no FIFO records, so the driver now
+              counts the points it received. The header/Device-panel record counter and last-sweep
+              time no longer stay at zero for nanoVNA, including with software sweep averaging.
+            - **Display panel width**: the Display panel opens wider (520 px) and the memory-slot
+              buttons wrap two per row. Long translated labels (e.g. French) no longer force the
+              Cx-switching controls off-screen behind a horizontal scroll bar.
+            - **Calibration capture feedback**: pressing a standard button now shows an indeterminate
+              "Measuring OPEN…" progress bar (with the standard name and sweep count) until the
+              capture finishes, so a press is acknowledged even with slow/averaged sweeps.
+            - **TDR axis and markers**: the TDR X axis is rescaled only from the transformed trace
+              and gets metric tick labels (distance/time) instead of inheriting frequency ticks.
+              Markers M1–M8 now draw on the TDR response; Search and Tracking use the transformed
+              curve, and the marker table shows distance/time, so max-peak distance works in
+              band-pass mode. Hover read-out also follows the TDR axis.
+            - **Sweep mode**: leaving Logarithmic for Linear now restores the linear frequency axis
+              (previously only the separate View → Logarithmic toggle could do it).
+            - **Simulator Touchstone replay**: imported .s1p/.s2p files keep their native point
+              count (up to 65,535 points); files with more than 1,001 points are no longer
+              interpolated down to the simulator's default 1,001-point ceiling.
+            - **LibreCAL port mapping**: the labels now read **VNA Port 1** and **VNA Port 2**, making
+              them unambiguous relative to the LibreCAL port numbers.
             - Includes everything from 1.2.3: custom segmented sweeps with gap-compressed X axes,
               automatic splicing, firmware-reported point limits, continuous-after-connect, the
               macOS libusb bundle, and the wide-chart start/stop X-axis fix.
-            - Documentation: the Chinese and English user guides were updated for 1.2.4.
+            - Documentation: the Chinese and English user guides were updated for the TDR marker
+              read-out, calibration busy bar, and simulator file replay.
+
+            Not included in this build (feature requests still open from the thread): per-segment
+            power/IFBW/averaging settings, START>STOP>STEP entry, frequency-list sweeps, automatic
+            LibreCAL port identification, and circular-arc interpolation on the Smith chart.
 
             Assets:
 
