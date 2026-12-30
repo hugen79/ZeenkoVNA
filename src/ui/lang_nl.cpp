@@ -106,7 +106,7 @@ const QHash<QString, QString> &dictNl()
         {"Electronic calibration applied", "Elektronische kalibratie toegepast"},
         {"Measure open", "Open meten"}, {"Measure short", "Kortsluiting meten"},
         {"Coefficients: Ideal", "Coëfficiënten: ideaal"}, {"No calibration range yet", "Nog geen kalibratiebereik"},
-        {"Refresh sets", "Sets vernieuwen"}, {"Port 1", "Poort 1"}, {"Port 2", "Poort 2"},
+        {"Refresh sets", "Sets vernieuwen"}, {"Port 1", "Poort 1"}, {"Port 2", "Poort 2"}, {"VNA Port 1", "VNA-poort 1"}, {"VNA Port 2", "VNA-poort 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "Dit paneel losmaken (sleep ook de titelbalk)"},
         {"Hide this panel", "Dit paneel verbergen"},
@@ -200,6 +200,7 @@ const QHash<QString, QString> &dictNl()
         {"Connection", "Verbinding"}, {"Status", "Status"}, {"Port mapping", "Poorttoewijzing"}, {"Calibration", "Kalibratie"}, {"Found {0} coefficient set(s).", "{0} coëfficiëntenset(s) gevonden."},
         {"Connected", "Verbonden"},
         {"Module", "Module"},
+        {"Measuring {0}...", "{0} meten..."}, {"Measuring {0}... ({1} sweeps)", "{0} meten... ({1} sweeps)"},
     };
     return d;
 }

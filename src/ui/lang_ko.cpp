@@ -106,7 +106,7 @@ const QHash<QString, QString> &dictKo()
         {"Electronic calibration applied", "전자 교정 적용됨"},
         {"Measure open", "오픈 측정"}, {"Measure short", "숏 측정"},
         {"Coefficients: Ideal", "계수: 이상적"}, {"No calibration range yet", "교정 범위 없음"},
-        {"Refresh sets", "세트 새로 고침"}, {"Port 1", "포트 1"}, {"Port 2", "포트 2"},
+        {"Refresh sets", "세트 새로 고침"}, {"Port 1", "포트 1"}, {"Port 2", "포트 2"}, {"VNA Port 1", "VNA 포트 1"}, {"VNA Port 2", "VNA 포트 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "이 패널을 띄우기 (제목 표시줄로도 이동)"},
         {"Hide this panel", "이 패널 숨기기"},
@@ -231,6 +231,7 @@ const QHash<QString, QString> &dictKo()
         {"Connection", "연결"}, {"Status", "상태"}, {"Port mapping", "포트 매핑"}, {"Calibration", "교정"}, {"Found {0} coefficient set(s).", "계수 세트 {0}개를 찾았습니다."},
         {"Connected", "연결됨"},
         {"Module", "모듈"},
+        {"Measuring {0}...", "{0} 측정 중..."}, {"Measuring {0}... ({1} sweeps)", "{0} 측정 중... ({1}회 스윕)"},
     };
     return d;
 }

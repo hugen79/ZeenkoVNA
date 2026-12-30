@@ -1,6 +1,7 @@
 #include "nanovna.h"
 #include "imaging.h"
 #include "log.h"
+#include <QElapsedTimer>
 #include <QRegularExpression>
 #include <cmath>
 
@@ -287,6 +288,8 @@ double NanoVna::readVbat()
 
 QVector<SweepPoint> NanoVna::sweep(double startHz, double stopHz, int points, QString *error)
 {
+    QElapsedTimer timer;
+    timer.start();
     const int n = std::clamp(points, 2, m_info.maxPoints);
     const qint64 start = qint64(std::llround(startHz));
     const qint64 stop = qint64(std::llround(stopHz));
@@ -335,6 +338,11 @@ QVector<SweepPoint> NanoVna::sweep(double startHz, double stopHz, int points, QS
     }
     logLine(LogLevel::Info, QStringLiteral("nanoVNA sweep: %1 freqs, %2 S11, %3 S21 samples")
                                 .arg(freqs.size()).arg(s11.size()).arg(s21.size()));
+    // The text protocol has no 32-byte FIFO records; count the points it handed us instead
+    // (WebVNA nanovna.ts does the same). Without this the header/Device-panel counters stayed
+    // at zero for every nanoVNA, regardless of the sweep average.
+    m_stats.records += out.size();
+    m_stats.lastSweepMs = timer.elapsed();
     if (out.isEmpty() && error && error->isEmpty())
         *error = QStringLiteral("The device returned no sweep data (check the serial protocol in the log).");
     // A prompt-parsing hiccup must not throw away a sweep we actually received.

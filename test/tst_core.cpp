@@ -1460,6 +1460,27 @@ int main()
         const QVector<SweepPoint> fs = sim.sweep(1e6, 100e6, 21, &err);
         check(fs.size() == 21, "file DUT sweep size");
         check(fs.first().freqHz == 1e6 && fs.last().freqHz == 100e6, "file DUT sweep range");
+
+        // A real .s1p/.s2p capture can have more than the simulator's default 1001 points. The
+        // imported file must keep its own point count so it is replayed verbatim, not interpolated
+        // down to the default simulator ceiling.
+        QVector<SweepPoint> big;
+        for (int i = 0; i < 2001; ++i) {
+            SweepPoint p;
+            p.freqHz = 1e6 + i * 5e3;
+            p.s11 = Complex(0.9 - i / 2500.0, 0.1);
+            p.s21 = Complex(0.2, 0.8 - i / 2500.0);
+            big << p;
+        }
+        sim.setFileData(big);
+        sim.setDut(Dut::File);
+        check(sim.info().maxPoints == 2001, "file DUT raises the simulator point limit");
+        const QVector<SweepPoint> bigOut = sim.sweep(big.first().freqHz, big.last().freqHz, 2001, &err);
+        check(bigOut.size() == 2001 && std::abs(bigOut.last().s11.real() - big.last().s11.real()) < 1e-12,
+              "file DUT replays all 2001 points without interpolating");
+        sim.setDut(Dut::Antenna);
+        check(sim.info().maxPoints == 1001, "leaving file DUT restores the 1001-point simulator limit");
+
         // Screenshot: synthetic RGB image from the simulator
         Screenshot shot;
         check(sim.screenshot(&shot, &err), "simulator screenshot");

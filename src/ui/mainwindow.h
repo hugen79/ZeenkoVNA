@@ -33,6 +33,7 @@ class QLineEdit;
 class QDialog;
 class QDockWidget;
 class QPlainTextEdit;
+class QProgressBar;
 class QSizeGrip;
 class QToolBar;
 class PanelHost;
@@ -196,6 +197,8 @@ private:
     void applyActiveScale();
     void syncScaleWidgets();
     void applyTdr();
+    TdrOptions currentTdrOptions() const;
+    bool tdrMarkersActive() const;
     void storeMemory(int slot);
     void clearMemory(int slot);
     void importReference();
@@ -302,6 +305,7 @@ private:
     CalKit m_kit;
     Correction m_correction;
     QMap<QString, QJsonObject> m_calSlotProfiles[3];
+    QProgressBar *m_calProgress = nullptr;       // busy bar while a standard capture is queued/running
     QLineEdit *m_calSlotName = nullptr;          // Save / recall: slot name
     QWidget *m_calSlotList = nullptr;            // one row per stored slot
     QVBoxLayout *m_calSlotListLayout = nullptr;

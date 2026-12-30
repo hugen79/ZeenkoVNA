@@ -106,7 +106,7 @@ const QHash<QString, QString> &dictPl()
         {"Electronic calibration applied", "Zastosowano kalibrację elektroniczną"},
         {"Measure open", "Zmierz otwarte"}, {"Measure short", "Zmierz zwarcie"},
         {"Coefficients: Ideal", "Współczynniki: idealne"}, {"No calibration range yet", "Brak zakresu kalibracji"},
-        {"Refresh sets", "Odśwież zestawy"}, {"Port 1", "Port 1"}, {"Port 2", "Port 2"},
+        {"Refresh sets", "Odśwież zestawy"}, {"Port 1", "Port 1"}, {"Port 2", "Port 2"}, {"VNA Port 1", "Port VNA 1"}, {"VNA Port 2", "Port VNA 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "Odłącz ten panel (możesz też przeciągnąć pasek tytułu)"},
         {"Hide this panel", "Ukryj ten panel"},
@@ -200,6 +200,7 @@ const QHash<QString, QString> &dictPl()
         {"Connection", "Połączenie"}, {"Status", "Stan"}, {"Port mapping", "Mapowanie portów"}, {"Calibration", "Kalibracja"}, {"Found {0} coefficient set(s).", "Znaleziono zestawów współczynników: {0}."},
         {"Connected", "Połączono"},
         {"Module", "Moduł"},
+        {"Measuring {0}...", "Pomiar {0}..."}, {"Measuring {0}... ({1} sweeps)", "Pomiar {0}... ({1} przemiatań)"},
     };
     return d;
 }

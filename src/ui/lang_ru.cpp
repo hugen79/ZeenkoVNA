@@ -106,7 +106,7 @@ const QHash<QString, QString> &dictRu()
         {"Electronic calibration applied", "Электронная калибровка применена"},
         {"Measure open", "Измерить холостой ход"}, {"Measure short", "Измерить КЗ"},
         {"Coefficients: Ideal", "Коэффициенты: идеальные"}, {"No calibration range yet", "Нет диапазона калибровки"},
-        {"Refresh sets", "Обновить наборы"}, {"Port 1", "Порт 1"}, {"Port 2", "Порт 2"},
+        {"Refresh sets", "Обновить наборы"}, {"Port 1", "Порт 1"}, {"Port 2", "Порт 2"}, {"VNA Port 1", "Порт VNA 1"}, {"VNA Port 2", "Порт VNA 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "Сделать панель плавающей (можно тянуть за заголовок)"},
         {"Hide this panel", "Скрыть панель"},
@@ -231,6 +231,7 @@ const QHash<QString, QString> &dictRu()
         {"Connection", "Подключение"}, {"Status", "Состояние"}, {"Port mapping", "Сопоставление портов"}, {"Calibration", "Калибровка"}, {"Found {0} coefficient set(s).", "Найдено наборов коэффициентов: {0}."},
         {"Connected", "Подключено"},
         {"Module", "Модуль"},
+        {"Measuring {0}...", "Измерение {0}..."}, {"Measuring {0}... ({1} sweeps)", "Измерение {0}... ({1} развёрток)"},
     };
     return d;
 }

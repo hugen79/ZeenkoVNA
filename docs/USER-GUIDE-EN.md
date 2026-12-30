@@ -212,6 +212,9 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - The low-pass modes need a sweep that starts near 0 Hz with even spacing; the app warns otherwise.
 - TDR is disabled while a custom segmented plan has gaps; it cannot meaningfully interpolate
   unmeasured bands.
+- In TDR mode the marker table's second column becomes **distance** or **time**, and
+  Search/Tracking operate on the transformed time-domain response. Markers are placed on the
+  positive-time curve (band-pass and both low-pass modes).
 
 ### 7.5 Misc
 
@@ -284,6 +287,9 @@ saved with the settings.
 - Every view that shows data uses the calibration (charts, Smith chart, exports, analyses).
 - Standard capture is refused while a custom segmented plan has gaps. Close the gaps, or calibrate
   first with a normal sweep; a calibration captured on a full sweep still applies to segmented data.
+- While a standard is being captured the Calibrate panel shows an indeterminate **Measuring …**
+  bar with the standard name (and the number of passed sweeps). It stays visible for all
+  software-averaged passes, so the button press is acknowledged even on a slow sweep.
 
 ### 10.2 One-port SOL / SOLT (nanoVNA, LiteVNA, and each LibreVNA port group)
 
@@ -435,8 +441,10 @@ No hardware needed:
   calibration standard) and click **Sweep**.
 - **LibreVNA demo** simulates a real two-port LibreVNA over the actual USB bulk protocol, so the
   12-term and electronic-calibration flows can be run end to end.
-- **Import .s1p/.s2p (simulator)** replays a measured file as the DUT (the sweep range follows the
-  file). Disconnect real hardware first.
+- **Import .s1p/.s2p (simulator)** replays a measured file as the DUT (the sweep range and native
+  point count follow the file). Files with more than 1,001 points are replayed verbatim (up to
+  65,535 points) instead of being interpolated down to the simulator's default 1,001-point
+  ceiling. Disconnect real hardware first.
 
 `ZeenkoVNA.exe --sim --run` starts straight into a continuously sweeping simulator, handy for demos
 and screenshots.

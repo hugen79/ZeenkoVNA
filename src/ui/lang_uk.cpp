@@ -106,7 +106,7 @@ const QHash<QString, QString> &dictUk()
         {"Electronic calibration applied", "Електронне калібрування застосовано"},
         {"Measure open", "Виміряти холостий хід"}, {"Measure short", "Виміряти КЗ"},
         {"Coefficients: Ideal", "Коефіцієнти: ідеальні"}, {"No calibration range yet", "Ще немає діапазону калібрування"},
-        {"Refresh sets", "Оновити набори"}, {"Port 1", "Порт 1"}, {"Port 2", "Порт 2"},
+        {"Refresh sets", "Оновити набори"}, {"Port 1", "Порт 1"}, {"Port 2", "Порт 2"}, {"VNA Port 1", "Порт VNA 1"}, {"VNA Port 2", "Порт VNA 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "Зробити панель плаваючою (можна тягнути за заголовок)"},
         {"Hide this panel", "Сховати панель"},
@@ -231,6 +231,7 @@ const QHash<QString, QString> &dictUk()
         {"Connection", "Підключення"}, {"Status", "Стан"}, {"Port mapping", "Зіставлення портів"}, {"Calibration", "Калібрування"}, {"Found {0} coefficient set(s).", "Знайдено наборів коефіцієнтів: {0}."},
         {"Connected", "Підключено"},
         {"Module", "Модуль"},
+        {"Measuring {0}...", "Вимірювання {0}..."}, {"Measuring {0}... ({1} sweeps)", "Вимірювання {0}... ({1} розгорток)"},
     };
     return d;
 }

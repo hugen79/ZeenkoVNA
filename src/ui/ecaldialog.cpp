@@ -86,9 +86,9 @@ ECalDialog::ECalDialog(DeviceService *device, double startHz, double stopHz, int
         m_port2Combo->addItem(QString::number(i), i);
     }
     m_port2Combo->setCurrentIndex(1);
-    mapRow->addWidget(new QLabel(QStringLiteral("Port 1"), this));
+    mapRow->addWidget(new QLabel(QStringLiteral("VNA Port 1"), this));
     mapRow->addWidget(m_port1Combo, 1);
-    auto *port2Label = new QLabel(QStringLiteral("Port 2"), this);
+    auto *port2Label = new QLabel(QStringLiteral("VNA Port 2"), this);
     mapRow->addWidget(port2Label);
     mapRow->addWidget(m_port2Combo, 1);
     calForm->addLayout(mapRow, 1, 1);

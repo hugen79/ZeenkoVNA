@@ -21,3 +21,6 @@ struct TdrPoint {
 };
 
 QVector<TdrPoint> computeTdr(const QVector<SweepPoint> &data, const TdrOptions &opts);
+
+// Transform a TDR point to the value shown on the selected Y axis (linear rho, dB, impedance).
+double tdrDisplayValue(const TdrPoint &p, const TdrOptions &opts);

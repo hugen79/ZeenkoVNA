@@ -161,6 +161,30 @@ SimulatorVna::SimulatorVna(bool twoPort)
     m_info.binary = true;
 }
 
+void SimulatorVna::setDut(Dut d)
+{
+    m_dut = d;
+    updateMaxPoints();
+}
+
+void SimulatorVna::setFileData(const QVector<SweepPoint> &data, bool reverseAvailable)
+{
+    m_fileData = data;
+    m_fileHasReverse = reverseAvailable;
+    updateMaxPoints();
+}
+
+// A Touchstone replay can carry more than the simulator's default 1001 points. Let the imported
+// file keep its native sample count (up to the UI-wide 65535-point ceiling) so >1001-point files
+// are not silently interpolated to 1001 points.
+void SimulatorVna::updateMaxPoints()
+{
+    int maxPoints = 1001;
+    if (m_dut == Dut::File && m_fileData.size() > maxPoints)
+        maxPoints = std::min<int>(65535, int(m_fileData.size()));
+    m_info.maxPoints = maxPoints;
+}
+
 bool SimulatorVna::open(const QString &, QString *error)
 {
     Q_UNUSED(error);

@@ -207,6 +207,8 @@ private:
     QVector<QColor> m_refColors;
     QVector<int> m_refMasks;
     TdrOptions m_tdr;
+    QVector<double> m_tdrX;   // current time/distance axis values, filled by the TDR replot
+    QVector<double> m_tdrY;   // current transformed values, for marker/hover read-out
     int m_slot = -1;
     bool m_smithOverlay = false;
     bool m_zeroSpan = false;         // the sweep is a zero span (CW): x = sweep point

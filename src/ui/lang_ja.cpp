@@ -106,7 +106,7 @@ const QHash<QString, QString> &dictJa()
         {"Electronic calibration applied", "電子校正を適用しました"},
         {"Measure open", "オープンを測定"}, {"Measure short", "ショートを測定"},
         {"Coefficients: Ideal", "係数: 理想"}, {"No calibration range yet", "校正範囲がまだありません"},
-        {"Refresh sets", "セットを更新"}, {"Port 1", "ポート 1"}, {"Port 2", "ポート 2"},
+        {"Refresh sets", "セットを更新"}, {"Port 1", "ポート 1"}, {"Port 2", "ポート 2"}, {"VNA Port 1", "VNAポート 1"}, {"VNA Port 2", "VNAポート 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "このパネルを浮動化（タイトルバーでも移動可）"},
         {"Hide this panel", "このパネルを隠す"},
@@ -231,6 +231,7 @@ const QHash<QString, QString> &dictJa()
         {"Connection", "接続"}, {"Status", "状態"}, {"Port mapping", "ポート割り当て"}, {"Calibration", "校正"}, {"Found {0} coefficient set(s).", "係数セットを {0} 個見つけました。"},
         {"Connected", "接続済み"},
         {"Module", "モジュール"},
+        {"Measuring {0}...", "{0} を測定中..."}, {"Measuring {0}... ({1} sweeps)", "{0} を測定中...（{1} 回掃引）"},
     };
     return d;
 }

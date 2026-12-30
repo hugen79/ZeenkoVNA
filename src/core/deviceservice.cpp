@@ -955,6 +955,9 @@ void DeviceService::setSimDut(int dut)
         if (auto *sim = dynamic_cast<SimulatorVna *>(m_device.get())) {
             sim->setDut(Dut(dut));
             m_reverse = sim->supportsReverseParameters();
+            const DeviceInfo info = sim->info();
+            QMutexLocker lock(&m_stateLock);
+            m_info = info;
         }
     });
 }
@@ -972,6 +975,9 @@ void DeviceService::setSimFileData(const QVector<SweepPoint> &data, bool reverse
             sim->setFileData(data, reverseAvailable);
             sim->setDut(Dut::File);
             m_reverse = sim->supportsReverseParameters();
+            const DeviceInfo info = sim->info();
+            QMutexLocker lock(&m_stateLock);
+            m_info = info;
         }
     });
 }

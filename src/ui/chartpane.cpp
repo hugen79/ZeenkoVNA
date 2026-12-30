@@ -677,6 +677,12 @@ void ChartPane::saveChartPng()
 // trace into a single vertical line.
 double ChartPane::xAt(const QVector<SweepPoint> &data, int index) const
 {
+    if (m_tdr.enabled && !m_tdrX.isEmpty()) {
+        const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrX.size() / 2) : 0;
+        const int ti = offset + index;
+        if (index >= 0 && ti >= 0 && ti < m_tdrX.size())
+            return m_tdrX[ti];
+    }
     if (m_zeroSpan)
         return index + 1;
     return (index >= 0 && index < data.size()) ? displayXForFreq(data[index].freqHz) : 0.0;
@@ -689,6 +695,21 @@ int ChartPane::indexAtPixel(const QPointF &pos) const
     // pixelToCoord() already works in the plot widget's pixel coordinates
     // (it subtracts the axis-rect margin internally), so pass pos.x() as-is.
     const double xv = m_plot->xAxis->pixelToCoord(pos.x());
+    if (m_tdr.enabled && !m_tdrX.isEmpty()) {
+        const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrX.size() / 2) : 0;
+        int lo = offset, hi = int(m_tdrX.size()) - 1;
+        if (hi < lo)
+            return 0;
+        while (hi - lo > 1) {
+            const int mid = (lo + hi) / 2;
+            if (m_tdrX[mid] <= xv)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        const int best = std::abs(m_tdrX[lo] - xv) <= std::abs(m_tdrX[hi] - xv) ? lo : hi;
+        return std::clamp(best - offset, 0, int(m_data.size()) - 1);
+    }
     if (m_zeroSpan)
         return std::clamp(int(std::lround(xv)) - 1, 0, int(m_data.size()) - 1);
     return nearestIndex(m_data, freqForDisplayX(xv));
@@ -702,6 +723,16 @@ int ChartPane::markerNumberAt(const QPointF &pos) const
         if (mm.index < 0 || mm.index >= m_data.size())
             continue;
         const double px = m_plot->xAxis->coordToPixel(xAt(m_data, mm.index));
+        if (m_tdr.enabled && !m_tdrY.isEmpty()) {
+            const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrY.size() / 2) : 0;
+            const int ti = offset + mm.index;
+            if (ti < 0 || ti >= m_tdrY.size())
+                continue;
+            const double py = m_plot->yAxis->coordToPixel(m_tdrY[ti]);
+            const double d = std::hypot(pos.x() - px, pos.y() - py);
+            if (d < bestD) { bestD = d; bestNumber = mm.number; }
+            continue;
+        }
         for (int i = 0; i < m_traces.size() && i < m_traceValues.size(); ++i) {
             if (!m_plot->graph(i)->visible())
                 continue;
@@ -1385,10 +1416,35 @@ bool ChartPane::placeHover(const QPointF &pos)
 
     QStringList lines;
     QVector<QColor> cols;
-    lines << (m_zeroSpan ? trArgs(QStringLiteral("Point {0}"), {QString::number(best + 1)})
-                         : QStringLiteral("%1 MHz").arg(f / 1e6, 0, 'g', 6));
-    cols << themeColors().textBright;
+    const bool tdrHover = m_tdr.enabled && !m_tdrX.isEmpty();
+    if (tdrHover) {
+        const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrX.size() / 2) : 0;
+        const int ti = offset + best;
+        if (ti >= 0 && ti < m_tdrX.size()) {
+            lines << (m_tdr.xAxis == 0 ? si(m_tdrX[ti], QStringLiteral("s"))
+                                       : si(m_tdrX[ti], QStringLiteral("m")));
+            cols << themeColors().textBright;
+            if (ti < m_tdrY.size()) {
+                const double yv = m_tdrY[ti];
+                QString num;
+                if (m_tdr.yAxis == 1)
+                    num = QStringLiteral("%1 dB").arg(yv, 0, 'f', 2);
+                else if (m_tdr.yAxis == 2)
+                    num = QStringLiteral("%1 Ω").arg(yv, 0, 'f', 1);
+                else
+                    num = QStringLiteral("%1").arg(yv, 0, 'g', 4);
+                lines << QStringLiteral("TDR %1").arg(num);
+                cols << QColor(0x66, 0xd0, 0xff);
+            }
+        }
+    } else {
+        lines << (m_zeroSpan ? trArgs(QStringLiteral("Point {0}"), {QString::number(best + 1)})
+                             : QStringLiteral("%1 MHz").arg(f / 1e6, 0, 'g', 6));
+        cols << themeColors().textBright;
+    }
     for (int i = 0; i < m_traces.size(); ++i) {
+        if (tdrHover)
+            break;
         const TraceSpec &t = m_traces[i];
         if (i >= m_traceValues.size())
             continue;
@@ -1610,8 +1666,15 @@ void ChartPane::replot()
     m_zeroSpan = m_zeroSpanWanted
                  || (m_data.size() >= 2 && std::abs(m_data.first().freqHz - m_data.last().freqHz) < 1.0);
     syncToolState();
-    if (!m_plot || m_data.isEmpty())
+    if (!m_plot || m_data.isEmpty()) {
+        m_tdrX.clear();
+        m_tdrY.clear();
         return;
+    }
+    if (!(m_tdr.enabled && m_kind == Kind::Cartesian)) {
+        m_tdrX.clear();
+        m_tdrY.clear();
+    }
 
     if (m_tdr.enabled && m_kind == Kind::Cartesian) {
         m_plot->xAxis->setScaleType(QCPAxis::stLinear);
@@ -1624,16 +1687,7 @@ void ChartPane::replot()
         vd.reserve(td.size());
         for (const TdrPoint &p : td) {
             xd << (m_tdr.xAxis == 0 ? p.t : p.dist);
-            double y = p.value;
-            if (m_tdr.yAxis == 1) {
-                y = 20.0 * std::log10(std::abs(p.value) + 1e-12);
-            } else if (m_tdr.yAxis == 2) {
-                double r = p.value;
-                if (r < -0.999) r = -0.999;
-                if (r > 0.999) r = 0.999;
-                y = 50.0 * (1.0 + r) / (1.0 - r);
-            }
-            vd << y;
+            vd << tdrDisplayValue(p, m_tdr);
         }
         // The time-domain transform is drawn on the plain left axis (one trace only).
         m_plot->graph(0)->setValueAxis(m_plot->yAxis);
@@ -1646,6 +1700,10 @@ void ChartPane::replot()
                                                                         : QStringLiteral("TDR"))));
         for (QCPItemText *it : m_legend)
             it->setVisible(false);
+        if (m_refLeft)
+            m_refLeft->setVisible(false);
+        if (m_refRight)
+            m_refRight->setVisible(false);
         updateSegmentLines();  // hides the F303 segmented separators in TDR mode
         if (m_tickerSegmented) {
             if (!m_defaultXTicker.isNull())
@@ -1654,9 +1712,58 @@ void ChartPane::replot()
             m_lastTickerSegmentSerial = -1;
             m_lastTickerLo = qQNaN();
         }
-        m_plot->rescaleAxes();
+        m_tdrX = xd;
+        m_tdrY = vd;
+        // Rescale only the transformed trace: the hidden frequency-domain graphs still carry
+        // old data and would otherwise stretch the distance/time axis back to Hz (0..6300 m).
+        m_plot->rescaleAxes(true);
         if (m_tdr.xAxis == 1 && m_tdr.maxDist > 0)
             m_plot->xAxis->setRange(0.0, m_tdr.maxDist);
+        // The frequency-domain fixed ticker carries an origin/step in MHz or points and produces no
+        // labels at all after the axis switches to metres or seconds. Install metric tickers for
+        // the transformed range (the normal replot rebuilds its own ticker when TDR is switched off).
+        {
+            const QCPRange xr = m_plot->xAxis->range();
+            auto *tx = new QCPAxisTickerFixed;
+            tx->setTickStep(qMax(1e-12, xr.size() / 10.0));
+            tx->setTickOrigin(xr.lower);
+            tx->setScaleStrategy(QCPAxisTickerFixed::ssNone);
+            m_plot->xAxis->setTicker(QSharedPointer<QCPAxisTicker>(tx));
+            m_plot->xAxis->setNumberFormat(QStringLiteral("g"));
+            m_plot->xAxis->setNumberPrecision(4);
+            const QCPRange yr = m_plot->yAxis->range();
+            auto *ty = new QCPAxisTickerFixed;
+            ty->setTickStep(qMax(1e-12, yr.size() / 12.0));
+            ty->setTickOrigin(yr.lower);
+            ty->setScaleStrategy(QCPAxisTickerFixed::ssNone);
+            m_plot->yAxis->setTicker(QSharedPointer<QCPAxisTicker>(ty));
+            m_plot->yAxis->setNumberFormat(QStringLiteral("g"));
+            m_plot->yAxis->setNumberPrecision(4);
+        }
+        // Markers are frequency-indexed, but in the time domain they belong on the transformed
+        // curve. The positive time half of a low-pass impulse/step maps to the same frequency
+        // indices; band-pass already has one time sample per frequency point.
+        const int tdrOffset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(xd.size() / 2) : 0;
+        for (int k = 0; k < 8; ++k)
+            for (int i = 0; i < 8; ++i)
+                m_markerPixmaps[k * 8 + i]->setVisible(false);
+        const QColor tdrColor(0x66, 0xd0, 0xff);
+        for (int k = 0; k < m_marks.size() && k < 8; ++k) {
+            const int idx = m_marks[k].index;
+            const int ti = tdrOffset + idx;
+            if (idx < 0 || idx >= m_data.size() || ti < 0 || ti >= xd.size())
+                continue;
+            QCPItemPixmap *pix = m_markerPixmaps[k * 8];
+            pix->setPixmap(markerTrianglePixmap(m_marks[k].number, tdrColor, themeColors().chartBg,
+                                                m_marks[k].number == m_activeNumber, m_marks[k].delta));
+            const double px = m_plot->xAxis->coordToPixel(xd[ti]);
+            const double py = m_plot->yAxis->coordToPixel(vd[ti]);
+            const QPointF topLeft = markerTriangleTopLeft(px, py);
+            pix->topLeft->setCoords(topLeft);
+            pix->bottomRight->setCoords(topLeft.x() + kMarkerPixmapWidth,
+                                        topLeft.y() + kMarkerPixmapHeight);
+            pix->setVisible(true);
+        }
         m_shownPerDiv = m_plot->yAxis->range().size() / 12.0;
         m_shownBottom = m_plot->yAxis->range().lower;
         updateLimitOverlay();  // hides the limit lines in TDR mode

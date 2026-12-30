@@ -76,6 +76,7 @@
 #include <windowsx.h>
 #endif
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSerialPortInfo>
@@ -145,6 +146,32 @@ double sweepDifference(const QVector<SweepPoint> &a, const QVector<SweepPoint> &
 bool sweepsDiffer(const QVector<SweepPoint> &a, const QVector<SweepPoint> &b, double threshold)
 {
     return sweepDifference(a, b) > threshold;
+}
+
+// Time-domain values prepared once for marker tracking, search and the marker table.
+struct TdrMarkerFrame {
+    TdrOptions options;
+    QVector<TdrPoint> points;
+    QVector<double> values;   // positive time half in display units (dB/impedance applied)
+    int offset = 0;           // index of t = 0 in points (positive half start for low-pass)
+    bool valid = false;
+};
+
+TdrMarkerFrame makeTdrMarkerFrame(const QVector<SweepPoint> &data, const TdrOptions &opts)
+{
+    TdrMarkerFrame frame;
+    frame.options = opts;
+    frame.points = computeTdr(data, opts);
+    if (frame.points.isEmpty())
+        return frame;
+    // A low-pass impulse/step has 2N samples from -T to +T; the positive half maps point-for-point
+    // onto the sweep. Band-pass already has one time sample per frequency point.
+    frame.offset = (opts.mode == 0 || opts.mode == 1) ? int(frame.points.size() / 2) : 0;
+    frame.values.reserve(frame.points.size() - frame.offset);
+    for (int i = frame.offset; i < frame.points.size(); ++i)
+        frame.values << tdrDisplayValue(frame.points.at(i), opts);
+    frame.valid = frame.values.size() == data.size();
+    return frame;
 }
 
 // Chart arrangements, in the WebVNA DisplayPanel LayoutIcon() order and geometry (22×16 box):
@@ -1589,14 +1616,14 @@ QWidget *MainWindow::buildSidePanel()
     v->setContentsMargins(6, 6, 6, 6);
     v->setSpacing(8);
 
-    auto addSection = [&](const QString &title, QWidget **titleBarOut = nullptr) -> QVBoxLayout * {
+    auto addSection = [&](const QString &title, QWidget **titleBarOut = nullptr, int initialWidth = 400) -> QVBoxLayout * {
         auto *dlg = new QDialog(this);
         dlg->setWindowTitle(title);
         dlg->setModal(false);
         dlg->setWindowFlag(Qt::Tool, true);
         dlg->setWindowFlag(Qt::FramelessWindowHint, true);  // our own title bar, like the header
         dlg->setAttribute(Qt::WA_DeleteOnClose, false);
-        dlg->resize(400, 560);
+        dlg->resize(initialWidth, 560);
         auto *dlgLayout = new QVBoxLayout(dlg);
         dlgLayout->setContentsMargins(0, 0, 0, 0);
         dlgLayout->setSpacing(0);
@@ -2239,8 +2266,10 @@ QWidget *MainWindow::buildSidePanel()
             const int mode = m_modeCombo->currentData().toInt();
             if (mode == 2)
                 setStimulusRange(m_cwSpin->value(), m_cwSpin->value());
-            if (mode == 1)
-                applyLogX(true);
+            // The log sweep mode is the one that puts the frequency axis into log scale; leaving
+            // it must undo that, otherwise switching back to Linear still looks logarithmic
+            // (only the separate View->Logarithmic toggle was able to recover).
+            applyLogX(mode == 1);
             if (mode == 0 && std::abs(m_stopSpin->value() - m_startSpin->value()) < 1e-9) {
                 // Leaving zero span: re-open a span around the current frequency.
                 const double c = m_startSpin->value();
@@ -2264,7 +2293,7 @@ QWidget *MainWindow::buildSidePanel()
 
     // --- Display ---
     {
-        auto *g = addSection(QStringLiteral("Display"));
+        auto *g = addSection(QStringLiteral("Display"), nullptr, 520);
 
         // Display layout picker first, like the reference implementation: the layout decides how many charts are on
         // screen and how they are arranged; the chart kinds follow from the traces.
@@ -2436,8 +2465,11 @@ QWidget *MainWindow::buildSidePanel()
         for (int s = 0; s < 4; ++s) {
             auto *storeBtn = new QPushButton(trArgs(QStringLiteral("Store {0}"), {QString(QChar('A' + s))}), panel);
             auto *clearBtn = new QPushButton(trArgs(QStringLiteral("Clear {0}"), {QString(QChar('A' + s))}), panel);
-            memGrid->addWidget(storeBtn, 0, s);
-            memGrid->addWidget(clearBtn, 1, s);
+            // Two slots per row (store/clear pairs) instead of four long translated buttons across.
+            // "Mémoriser dans A" and similar translations made the whole Display panel wider than
+            // the other side panels and forced a horizontal scroll bar.
+            memGrid->addWidget(storeBtn, s / 2, (s % 2) * 2);
+            memGrid->addWidget(clearBtn, s / 2, (s % 2) * 2 + 1);
             connect(storeBtn, &QPushButton::clicked, this, [this, s] { storeMemory(s); });
             connect(clearBtn, &QPushButton::clicked, this, [this, s] { clearMemory(s); });
         }
@@ -2446,7 +2478,11 @@ QWidget *MainWindow::buildSidePanel()
         m_memShowLabel = new QLabel(QStringLiteral("TR1 shows"), panel);
         showRow->addWidget(m_memShowLabel);
         m_memShowCombo = new QComboBox(panel);
+        m_memShowCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_memShowCombo->setMinimumContentsLength(8);
         m_memMathCombo = new QComboBox(panel);
+        m_memMathCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        m_memMathCombo->setMinimumContentsLength(8);
         m_memMathCombo->addItem(QStringLiteral("Data"), 0);
         m_memMathCombo->addItem(QStringLiteral("Data / memory"), 1);
         m_memMathCombo->addItem(QStringLiteral("Data + memory"), 2);
@@ -2930,6 +2966,13 @@ QWidget *MainWindow::buildSidePanel()
         stdRow2->addWidget(m_calIsoBtn, 1);
         stdRow2->addWidget(m_calThruBtn, 1);
         g->addLayout(stdRow2);
+
+        m_calProgress = new QProgressBar(panel);
+        m_calProgress->setRange(0, 0);   // indefinite: a software-averaged capture has no mid-sweep progress
+        m_calProgress->setTextVisible(true);
+        m_calProgress->setAlignment(Qt::AlignCenter);
+        m_calProgress->setVisible(false);
+        g->addWidget(m_calProgress);
 
         auto *calRow = new QHBoxLayout();
         m_calLabel = new QLabel(QStringLiteral("CAL: none"), panel);
@@ -4915,6 +4958,9 @@ bool MainWindow::importSimulatorFile(const QString &path)
     const int idx = m_dutCombo->findData(QVariant::fromValue(int(Dut::File)));
     if (idx >= 0)
         m_dutCombo->setCurrentIndex(idx);
+    // The file may raise the simulator's point ceiling (above the default 1001); refresh the
+    // spin-box limit before applying the imported point count.
+    refreshStimulusLimits();
     // Use the imported range and point count where the simulator supports them.
     if (data.size() >= 2) {
         const double loMHz = data.first().freqHz / 1e6;
@@ -4943,6 +4989,7 @@ bool MainWindow::importSimulatorFile(const QString &path)
         m_simFileLabel->setVisible(true);
     }
     m_deviceLabel->setText(trArgs(QStringLiteral("Simulator replaying {0}"), {name}));
+    updateDeviceInfo();  // the Device panel reports the new point ceiling after a large file import
     logLine(LogLevel::Info, trArgs(QStringLiteral("Simulator replays the imported file {0} ({1} points)"),
                                   {name, QString::number(data.size())}));
     return true;
@@ -5192,6 +5239,30 @@ void MainWindow::pushRefs()
         p->setRefFiles(vis, cols, masks);
 }
 
+TdrOptions MainWindow::currentTdrOptions() const
+{
+    TdrOptions o;
+    o.enabled = m_tdrEnable && m_tdrEnable->isChecked();
+    if (m_tdrMode)
+        o.mode = m_tdrMode->currentData().toInt();
+    if (m_tdrWindow)
+        o.window = m_tdrWindow->currentData().toInt();
+    if (m_tdrXAxis)
+        o.xAxis = m_tdrXAxis->currentData().toInt();
+    if (m_tdrYAxis)
+        o.yAxis = m_tdrYAxis->currentData().toInt();
+    if (m_tdrMaxDist)
+        o.maxDist = m_tdrMaxDist->value();
+    if (m_tdrVf)
+        o.vf = m_tdrVf->value();
+    return o;
+}
+
+bool MainWindow::tdrMarkersActive() const
+{
+    return m_tdrEnable && m_tdrEnable->isChecked();
+}
+
 void MainWindow::applyTdr()
 {
     if (!m_tdrEnable)
@@ -5214,17 +5285,14 @@ void MainWindow::applyTdr()
     } else {
         m_tdrEnable->setEnabled(true);
     }
-    TdrOptions o;
+    TdrOptions o = currentTdrOptions();
     o.enabled = m_tdrEnable->isChecked() && !gappedSegmented;
-    o.mode = m_tdrMode->currentData().toInt();
-    o.window = m_tdrWindow->currentData().toInt();
-    o.xAxis = m_tdrXAxis->currentData().toInt();
-    o.yAxis = m_tdrYAxis->currentData().toInt();
-    o.maxDist = m_tdrMaxDist->value();
-    o.vf = m_tdrVf->value();
     for (ChartPane *p : m_panes)
         if (p->kind() == ChartPane::Kind::Cartesian)
             p->setTdr(o);
+    // Markers in TDR mode live on the time/distance axis; refresh their positions and the
+    // read-out table as soon as the transform options change, not only after the next sweep.
+    updateMarkers();
 }
 
 void MainWindow::storeMemory(int slot)
@@ -6235,6 +6303,7 @@ void MainWindow::setSimDut(int idx)
     if (!m_dev || idx < 0)
         return;
     m_dev->setSimDut(m_dutCombo->itemData(idx).toInt());
+    refreshStimulusLimits();
     if (m_dev->isOpen())
         runSweep();
 }
@@ -7168,6 +7237,21 @@ void MainWindow::measureLoad()   { measureStandard(2); }
 void MainWindow::measureThru()   { measureStandard(3); }
 void MainWindow::measureIsolation() { measureStandard(4); }
 
+static QString calibrationStandardName(int which)
+{
+    switch (which) {
+    case 0: return QStringLiteral("OPEN");
+    case 1: return QStringLiteral("SHORT");
+    case 2: return QStringLiteral("LOAD");
+    case 3: return QStringLiteral("THRU");
+    case 4: return QStringLiteral("ISOLATION");
+    case 5: return QStringLiteral("OPEN (port 2)");
+    case 6: return QStringLiteral("SHORT (port 2)");
+    case 7: return QStringLiteral("LOAD (port 2)");
+    default: return QString();
+    }
+}
+
 void MainWindow::measureStandard(int which)
 {
     if (!m_dev || !m_dev->isOpen() || m_dev->isBootloader() || m_dev->isFlashing() || which < 0
@@ -7234,6 +7318,15 @@ void MainWindow::measureStandard(int which)
     m_activeRequest = request;
     m_sweepPending = true;
     updateCalButtonsEnabled();   // nothing else may be pressed while the standard is measured
+    if (m_calProgress) {
+        const QString name = calibrationStandardName(which);
+        const int avg = std::max(1, request.avg);
+        m_calProgress->setFormat(avg > 1
+            ? trArgs(QStringLiteral("Measuring {0}... ({1} sweeps)"), {name, QString::number(avg)})
+            : trArgs(QStringLiteral("Measuring {0}..."), {name}));
+        m_calProgress->setRange(0, 0);
+        m_calProgress->setVisible(true);
+    }
     logLine(LogLevel::Info, QStringLiteral("Queued standard capture sweep %1").arg(m_captureSweepId));
     m_dev->requestSweep(request, m_captureSweepId);
 }
@@ -7290,6 +7383,8 @@ void MainWindow::cancelPendingCapture(const QString &reason)
         return;
     m_pendingCapture.reset();
     m_captureBaseline.clear();
+    if (m_calProgress)
+        m_calProgress->setVisible(false);
     updateCalButtonsEnabled();
     if (!reason.isEmpty()) {
         if (m_deviceLabel)
@@ -7305,6 +7400,8 @@ void MainWindow::applyPendingCapture(const QVector<SweepPoint> &points)
     const int which = m_pendingCapture->standard;
     m_pendingCapture.reset();
     m_captureBaseline.clear();
+    if (m_calProgress)
+        m_calProgress->setVisible(false);
     if (m_dev && (m_dev->isLibreVna() || m_dev->isTwoPortDemo())) {
         m_fullStandards.insert(which, points);
         m_calDirty = true;
@@ -8264,13 +8361,22 @@ void MainWindow::searchMarker()
     if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
         m_activeMarker = 0;
     MarkerState &m = m_markers[m_activeMarker];
-    const int ti = markerTraceIndex(m_traces, m);
-    Format fmt = m_traces[ti].fmt;
-    if (formatDef(fmt).circular)
-        fmt = Format::LogMag;
-    const QVector<double> v = traceValues(data, m_traces[ti].channel, fmt);
     const SearchMode mode = SearchMode(m_searchCombo->currentData().toInt());
-    const int found = searchIndex(v, mode, trackingStartIndex(data, m.freqHz, mode));
+    int found = -1;
+    if (tdrMarkersActive()) {
+        const TdrMarkerFrame tdr = makeTdrMarkerFrame(data, currentTdrOptions());
+        if (tdr.valid) {
+            found = searchIndex(tdr.values, mode, trackingStartIndex(data, m.freqHz, mode));
+        }
+    }
+    if (found < 0) {
+        const int ti = markerTraceIndex(m_traces, m);
+        Format fmt = m_traces[ti].fmt;
+        if (formatDef(fmt).circular)
+            fmt = Format::LogMag;
+        const QVector<double> v = traceValues(data, m_traces[ti].channel, fmt);
+        found = searchIndex(v, mode, trackingStartIndex(data, m.freqHz, mode));
+    }
     m.enabled = true;
     m.freqHz = data[found].freqHz;
     updateMarkerTable();
@@ -8411,6 +8517,14 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
     if (!data.isEmpty()) {
         const double f0 = data.first().freqHz;
         const double f1 = data.last().freqHz;
+        // In TDR mode markers track/search the transformed positive-time response, not the
+        // frequency-domain trace. One transform per sweep is shared by all tracked markers; if
+        // none is tracking, the table's own transform is the only one needed.
+        bool anyTracking = false;
+        for (const MarkerState &m : m_markers)
+            if (m.enabled && m.tracking >= 0) { anyTracking = true; break; }
+        const TdrMarkerFrame tdr = (tdrMarkersActive() && anyTracking)
+            ? makeTdrMarkerFrame(data, currentTdrOptions()) : TdrMarkerFrame();
         // Per-trace value arrays are built lazily, once per sweep.
         QVector<QVector<double>> cache(m_traces.size());
         QVector<bool> cached(m_traces.size(), false);
@@ -8422,17 +8536,22 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
             if (m.tracking < 0)
                 continue;
             // Tracked marker: re-run the search after every sweep (WebVNA controller.updateMarkers).
-            const int ti = markerTraceIndex(m_traces, m);
-            if (!cached[ti]) {
-                Format fmt = m_traces[ti].fmt;
-                if (formatDef(fmt).circular)
-                    fmt = Format::LogMag;
-                cache[ti] = traceValues(data, m_traces[ti].channel, fmt);
-                cached[ti] = true;
-            }
             const SearchMode mode = SearchMode(m.tracking);
             const int from = trackingStartIndex(data, m.freqHz, mode);
-            const int i = searchIndex(cache[ti], mode, from);
+            int i = -1;
+            if (tdr.valid) {
+                i = searchIndex(tdr.values, mode, from);
+            } else {
+                const int ti = markerTraceIndex(m_traces, m);
+                if (!cached[ti]) {
+                    Format fmt = m_traces[ti].fmt;
+                    if (formatDef(fmt).circular)
+                        fmt = Format::LogMag;
+                    cache[ti] = traceValues(data, m_traces[ti].channel, fmt);
+                    cached[ti] = true;
+                }
+                i = searchIndex(cache[ti], mode, from);
+            }
             if (i >= 0 && i < data.size())
                 m.freqHz = data[i].freqHz;
         }
@@ -8489,13 +8608,19 @@ void MainWindow::updateMarkerTable(const QVector<SweepPoint> &data)
             m_markerPanel->setTitle(title);
     }
 
+    const TdrMarkerFrame tdr = tdrMarkersActive()
+        ? makeTdrMarkerFrame(data, currentTdrOptions()) : TdrMarkerFrame();
+    const bool tdrColumns = tdr.valid;
+
     // One value column per trace that is assigned to a chart (WebVNA MarkerTable).
     QVector<int> cols;
     for (int ti = 0; ti < m_traces.size(); ++ti)
         if (m_traces[ti].chart >= 0)
             cols << ti;
     QStringList headers;
-    headers << QStringLiteral("#") << trx(QStringLiteral("Frequency"));
+    headers << QStringLiteral("#")
+            << trx(tdrColumns ? (tdr.options.xAxis == 0 ? QStringLiteral("Time") : QStringLiteral("Distance"))
+                              : QStringLiteral("Frequency"));
     for (int ti : cols)
         headers << QStringLiteral("TR%1 %2").arg(ti + 1).arg(channelLabel(m_traces[ti].channel));
     const bool columnsChanged = m_markerTable->columnCount() != headers.size();
@@ -8562,9 +8687,22 @@ void MainWindow::updateMarkerTable(const QVector<SweepPoint> &data)
         const bool isRef = (i == m_deltaRef);
         const bool delta = (refIdx >= 0 && !isRef);
 
-        const QString freqText = delta
-            ? QStringLiteral("Δ %1").arg(si(data[idx].freqHz - data[refIdx].freqHz, QStringLiteral("Hz")))
-            : fmtHz(data[idx].freqHz);
+        QString freqText;
+        if (tdrColumns && idx >= 0 && idx < data.size()
+            && tdr.offset + idx < tdr.points.size() && (!delta || (refIdx >= 0 && tdr.offset + refIdx < tdr.points.size()))) {
+            const QString unit = tdr.options.xAxis == 0 ? QStringLiteral("s") : QStringLiteral("m");
+            const auto tdrXAt = [&](int dataIndex) {
+                const TdrPoint &p = tdr.points.at(tdr.offset + dataIndex);
+                return tdr.options.xAxis == 0 ? p.t : p.dist;
+            };
+            freqText = delta
+                ? QStringLiteral("Δ %1").arg(si(tdrXAt(idx) - tdrXAt(refIdx), unit))
+                : si(tdrXAt(idx), unit);
+        } else {
+            freqText = delta
+                ? QStringLiteral("Δ %1").arg(si(data[idx].freqHz - data[refIdx].freqHz, QStringLiteral("Hz")))
+                : fmtHz(data[idx].freqHz);
+        }
 
         QString id = QStringLiteral("M%1").arg(i + 1);
         if (isRef)

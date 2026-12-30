@@ -38,13 +38,9 @@ public:
     QString readSerial() override;
     qint64 clock() const { return m_clock; }
 
-    void setDut(Dut d) { m_dut = d; }
+    void setDut(Dut d);
     Dut dut() const { return m_dut; }
-    void setFileData(const QVector<SweepPoint> &data, bool reverseAvailable = false)
-    {
-        m_fileData = data;
-        m_fileHasReverse = reverseAvailable;
-    }
+    void setFileData(const QVector<SweepPoint> &data, bool reverseAvailable = false);
     bool supportsReverseParameters() const override { return m_dut == Dut::File ? m_fileHasReverse : m_twoPort; }
 
 private:
@@ -61,4 +57,5 @@ private:
     bool m_fileHasReverse = false;
     qint64 m_clock = 0;
     DeviceInfo m_info;
+    void updateMaxPoints();
 };

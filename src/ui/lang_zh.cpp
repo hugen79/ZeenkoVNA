@@ -163,7 +163,7 @@ const QHash<QString, QString> &dictZh()
         {"Electronic calibration applied", "电子校准已应用"},
         {"Measure open", "测量开路"}, {"Measure short", "测量短路"},
         {"Coefficients: Ideal", "校准件系数：理想"}, {"No calibration range yet", "尚无校准范围"},
-        {"Refresh sets", "刷新清单"}, {"Port 1", "端口 1"}, {"Port 2", "端口 2"},
+        {"Refresh sets", "刷新清单"}, {"Port 1", "端口 1"}, {"Port 2", "端口 2"}, {"VNA Port 1", "VNA 端口 1"}, {"VNA Port 2", "VNA 端口 2"},
         // floating panels + chart tooltips
         {"Float this panel (drag the title bar too)", "浮动此面板（也可拖动标题栏）"},
         {"Hide this panel", "隐藏此面板"},
@@ -354,6 +354,7 @@ const QHash<QString, QString> &dictZh()
         {"The VNA disconnected during the calibration.", "校准过程中 VNA 断开了。"},
         {"Calibration failed", "校准失败"},
         {"Error: {0} - {1}", "错误：{0} - {1}"},
+        {"Measuring {0}...", "正在测量 {0}..."}, {"Measuring {0}... ({1} sweeps)", "正在测量 {0}...（{1} 次扫描）"},
     };
     return d;
 }
