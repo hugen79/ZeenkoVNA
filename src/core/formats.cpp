@@ -34,6 +34,16 @@ static const QVector<FormatDef> kFormats = {
     {Format::ReturnLoss,   QStringLiteral("RETURN LOSS"),    QStringLiteral("dB"), false},
     {Format::MismatchLoss, QStringLiteral("MISMATCH LOSS"),  QStringLiteral("dB"), false},
     {Format::S21Gain,      QStringLiteral("GAIN"),           QStringLiteral("dB"), false},
+    {Format::TxSeriesR,    QStringLiteral("TX SERIES R"),    QStringLiteral("Ω"), false},
+    {Format::TxSeriesX,    QStringLiteral("TX SERIES X"),    QStringLiteral("Ω"), false},
+    {Format::TxSeriesAbsZ, QStringLiteral("TX SERIES |Z|"),  QStringLiteral("Ω"), false},
+    {Format::TxSeriesL,    QStringLiteral("TX SERIES L"),    QStringLiteral("H"), false},
+    {Format::TxSeriesC,    QStringLiteral("TX SERIES C"),    QStringLiteral("F"), false},
+    {Format::TxShuntR,     QStringLiteral("TX SHUNT R"),     QStringLiteral("Ω"), false},
+    {Format::TxShuntX,     QStringLiteral("TX SHUNT X"),     QStringLiteral("Ω"), false},
+    {Format::TxShuntAbsZ,  QStringLiteral("TX SHUNT |Z|"),   QStringLiteral("Ω"), false},
+    {Format::TxShuntL,     QStringLiteral("TX SHUNT L"),     QStringLiteral("H"), false},
+    {Format::TxShuntC,     QStringLiteral("TX SHUNT C"),     QStringLiteral("F"), false},
 };
 
 const QVector<FormatDef> &formats() { return kFormats; }
@@ -108,6 +118,32 @@ double formatValue(Format fmt, const Complex &s, double fHz, bool isS11)
     case Format::Real: return s.real();
     case Format::Imag: return s.imag();
     default: break;
+    }
+    if (fmt == Format::TxSeriesR || fmt == Format::TxSeriesX || fmt == Format::TxSeriesAbsZ
+        || fmt == Format::TxSeriesL || fmt == Format::TxSeriesC
+        || fmt == Format::TxShuntR || fmt == Format::TxShuntX || fmt == Format::TxShuntAbsZ
+        || fmt == Format::TxShuntL || fmt == Format::TxShuntC) {
+        // The S21/S12 transmission measurement models a series impedance Z = 2*Z0*(1-S)/S
+        // or a shunt impedance Z = 0.5*Z0*S/(1-S). These are the companion values used
+        // when characterizing a component in a through fixture.
+        const bool shunt = fmt == Format::TxShuntR || fmt == Format::TxShuntX
+                           || fmt == Format::TxShuntAbsZ || fmt == Format::TxShuntL
+                           || fmt == Format::TxShuntC;
+        const Complex tz = shunt ? Complex(0.5 * Z0, 0.0) * s / (Complex(1, 0) - s)
+                                 : Complex(2.0 * Z0, 0.0) * (Complex(1, 0) - s) / s;
+        switch (fmt) {
+        case Format::TxSeriesR:
+        case Format::TxShuntR: return tz.real();
+        case Format::TxSeriesX:
+        case Format::TxShuntX: return tz.imag();
+        case Format::TxSeriesAbsZ:
+        case Format::TxShuntAbsZ: return std::abs(tz);
+        case Format::TxSeriesL:
+        case Format::TxShuntL: return tz.imag() / w;
+        case Format::TxSeriesC:
+        case Format::TxShuntC: return -1.0 / (w * (tz.imag() != 0 ? tz.imag() : 1e-30));
+        default: break;
+        }
     }
     const Complex z = impedance(s, isS11);
     const Complex y = Complex(1, 0) / z;
@@ -212,6 +248,16 @@ FormatScaleDefaults scaleDefaultsForFormat(Format f)
     case Format::ReturnLoss: return {5.0, 0.0, 0.0, true};
     case Format::MismatchLoss: return {1.0, 0.0, 0.0, true};
     case Format::S21Gain: return {10.0, 0.0, 11.0, true};
+    case Format::TxSeriesR:
+    case Format::TxSeriesAbsZ: return {25.0, 0.0, 0.0, true};
+    case Format::TxSeriesX: return {25.0, 0.0, 6.0, true};
+    case Format::TxSeriesL: return {1e-8, 0.0, 6.0, true};
+    case Format::TxSeriesC: return {1e-11, 0.0, 6.0, true};
+    case Format::TxShuntR:
+    case Format::TxShuntAbsZ: return {50.0, 0.0, 0.0, true};
+    case Format::TxShuntX: return {50.0, 0.0, 6.0, true};
+    case Format::TxShuntL: return {1e-8, 0.0, 6.0, true};
+    case Format::TxShuntC: return {1e-11, 0.0, 6.0, true};
     }
     return {10.0, 0.0, 11.0, false};
 }

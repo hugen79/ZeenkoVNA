@@ -4,6 +4,7 @@
 #include "formats.h"
 #include "analysis.h"
 #include "accumulator.h"
+#include "sweepavere.h"
 #include "tdr.h"
 #include "fft.h"
 #include "settings.h"
@@ -1367,6 +1368,12 @@ int main()
         check(searchIndex(v, SearchMode::Min) == 0, "search min");
         check(searchIndex(v, SearchMode::PeakLeft, 4) == 3, "search peak left");
         check(searchIndex(v, SearchMode::PeakRight, 0) == 1, "search peak right");
+        check(searchIndex(v, SearchMode::PeakNext, 3) == 1, "search next lower peak");
+        const QVector<double> ramp{0.0, 1.0, 2.0, 3.0, 4.0};
+        check(searchIndex(ramp, SearchMode::TargetRight, 0, 2.2) == 2,
+              "search target right finds the nearest crossing");
+        check(searchIndex(ramp, SearchMode::TargetLeft, 4, 2.2) == 2,
+              "search target left finds the nearest crossing");
         QVector<SweepPoint> d;
         for (int i = 0; i < 5; ++i) {
             SweepPoint p;
@@ -1521,6 +1528,26 @@ int main()
         check(off.size() == 2 && near(off[0].s11.real(), -20), "accumulator: off passes frames through");
     }
 
+    // 7a. Truncated sweep averaging (outlier rejection).
+    {
+        auto point = [](double f, double s11, double s21) {
+            SweepPoint p; p.freqHz = f; p.s11 = Complex(s11, 0); p.s21 = Complex(s21, 0); return p;
+        };
+        QVector<QVector<SweepPoint>> passes;
+        for (int n = 0; n < 5; ++n) {
+            const double s11 = n == 4 ? 10.0 : 0.0;
+            const double s21 = n == 4 ? 21.0 : 1.0;
+            passes << QVector<SweepPoint>{point(100e6, s11, s21), point(200e6, s11, s21)};
+        }
+        const QVector<SweepPoint> plain = averageSweeps(passes, 0);
+        check(plain.size() == 2 && near(plain[0].s11.real(), 2.0) && near(plain[0].s21.real(), 5.0),
+              "sweep average: plain mean");
+        const QVector<SweepPoint> trimmed = averageSweeps(passes, 1);
+        check(trimmed.size() == 2 && near(trimmed[0].s11.real(), 0.0) && near(trimmed[0].s21.real(), 1.0),
+              "sweep average: discard the farthest sample");
+        check(averageSweeps({}, 0).isEmpty(), "sweep average: empty input");
+    }
+
     // 7b. Radix-2 FFT: forward/inverse round-trip and a known sinusoid.
     {
         QVector<Complex> x(8);
@@ -1625,6 +1652,34 @@ int main()
                   "TDR largest discontinuity finds a 10 m reflection");
             check(tr.largestIndex > 3 && tr.largestMagnitude > 0.5,
                   "TDR largest discontinuity ignores the connector bins");
+        }
+
+        // Window coherent gain must not attenuate the impulse peak. A 0.7 reflection
+        // must read ~0.7 for every window and every TDR mode.
+        {
+            QVector<SweepPoint> refl;
+            const int count = 1001;
+            const double f0 = 50e3, f1 = 6.3e9, vf = 0.66, distance = 5.0;
+            const double t0 = 2.0 * distance / (299792458.0 * vf);
+            for (int i = 0; i < count; ++i) {
+                SweepPoint p;
+                p.freqHz = f0 + (f1 - f0) * i / (count - 1);
+                p.s11 = Complex(0.2, 0.0) + std::polar(0.7, -2.0 * 3.14159265358979323846 * p.freqHz * t0);
+                refl << p;
+            }
+            for (int mode = 0; mode <= 2; ++mode) {
+                for (int w = 0; w <= 6; ++w) {
+                    TdrOptions to;
+                    to.mode = mode;
+                    to.window = w;
+                    to.padFactor = 4;
+                    to.vf = vf;
+                    const TdrResult tr = computeTdrResult(refl, to);
+                    check(tr.largestIndex >= 0 && std::abs(tr.largestDistance - distance) < 0.05
+                              && std::abs(tr.largestMagnitude - 0.7) < 0.02,
+                          "TDR window coherent-gain correction preserves the reflection peak");
+                }
+            }
         }
     }
 
@@ -1733,6 +1788,9 @@ int main()
         a.points = 401;
         a.mode = 1;
         a.avg = 4;
+        a.avgDiscard = 2;
+        a.searchBwLevel = 6.0;
+        a.searchTarget = -3.5;
         a.accumMode = 4;
         a.accumDepth = 16;
         a.slotKind[0] = 1;
@@ -1755,6 +1813,8 @@ int main()
         a.measureSwrLimit = 3.0;
         a.measureCable = 3;
         a.measureLength = 12.5;
+        a.filterType = 2;
+        a.filterAutoMarkers = true;
         a.tsFormat = 2;
         a.filePrefix = QStringLiteral("sweep1");
         a.limitEnabled = true;
@@ -1773,6 +1833,9 @@ int main()
               "display layout and calibration flags round-trip");
         check(near(b.startMHz, 1.5) && near(b.stopMHz, 250.0), "settings range round-trips");
         check(b.points == 401 && b.mode == 1 && b.avg == 4, "settings sweep round-trips");
+        check(b.avgDiscard == 2, "averaging outlier discard round-trips");
+        check(std::abs(b.searchBwLevel - 6.0) < 1e-9 && std::abs(b.searchTarget + 3.5) < 1e-9,
+              "bandwidth level and target round-trip");
         check(b.accumMode == 4 && b.accumDepth == 16, "display accumulation round-trips");
         check(b.traces[0].channel == 1 && b.traces[0].chart == 0, "trace mapping round-trips");
         check(b.traces[0].smoothing == 21, "per-trace smoothing round-trips");
@@ -1783,6 +1846,7 @@ int main()
         check(std::abs(b.measureSwrLimit - 3.0) < 1e-9 && b.measureCable == 3
                   && std::abs(b.measureLength - 12.5) < 1e-9,
               "measure SWR limit, cable preset and known length round-trip");
+        check(b.filterType == 2 && b.filterAutoMarkers, "filter type and auto markers round-trip");
         check(b.tsFormat == 2 && b.filePrefix == QStringLiteral("sweep1"), "export format/prefix round-trips");
         check(b.limitEnabled && b.limitTrace == 1 && b.limitUpper.size() == 2 && b.limitLower.size() == 1
                   && std::abs(b.limitUpper[1].value + 10.0) < 1e-9,
@@ -1946,7 +2010,7 @@ int main()
 
         // A single-pole low-pass (only a -3 dB upper edge) must be typed as lowpass.
         QVector<SweepPoint> lp;
-        for (int i = 0; i <= 100; ++i) {
+        for (int i = 0; i <= 300; ++i) {
             SweepPoint p;
             p.freqHz = double(i) * 1e6;
             p.s21 = Complex(1.0 / std::sqrt(1.0 + std::pow(p.freqHz / 20e6, 2.0)), 0.0);
@@ -1954,6 +2018,42 @@ int main()
         }
         const FilterResult lpr = filterAnalysis(lp);
         check(lpr.ok && lpr.type == FilterType::Lowpass, "filter: low-pass detected");
+        check(lpr.cutoffs.size() == 5 && std::abs(lpr.cutoffs[0].highHz - 20e6) < 0.2e6,
+              "filter: low-pass -3 dB cutoff at the expected frequency");
+        check(std::isfinite(lpr.rolloffHighDecade) && lpr.rolloffHighDecade > 17.0
+                  && lpr.rolloffHighDecade < 23.0,
+              "filter: low-pass roll-off is about 20 dB/decade");
+
+        QVector<SweepPoint> hp;
+        for (int i = 0; i <= 100; ++i) {
+            SweepPoint p;
+            p.freqHz = double(i + 1) * 1e6;
+            p.s21 = Complex(1.0 / std::sqrt(1.0 + std::pow(20e6 / p.freqHz, 2.0)), 0.0);
+            hp << p;
+        }
+        const FilterResult hpr = filterAnalysis(hp);
+        check(hpr.ok && hpr.type == FilterType::Highpass, "filter: high-pass detected");
+        check(hpr.cutoffs.size() == 5 && std::abs(hpr.cutoffs[0].lowHz - 20e6) < 1.0e6,
+              "filter: high-pass -3 dB cutoff at the expected frequency");
+        check(std::isfinite(hpr.rolloffLowDecade) && hpr.rolloffLowDecade > 17.0
+                  && hpr.rolloffLowDecade < 23.0,
+              "filter: high-pass roll-off is about 20 dB/decade");
+
+        QVector<SweepPoint> notch;
+        for (int i = 0; i <= 200; ++i) {
+            SweepPoint p;
+            p.freqHz = 50e6 + double(i) * 0.5e6;
+            const double d = (p.freqHz - 100e6) / 5e6;
+            p.s21 = Complex(1.0 - 0.999 * std::exp(-d * d), 0.0);
+            notch << p;
+        }
+        const FilterResult bsr = filterAnalysis(notch);
+        check(bsr.ok && bsr.type == FilterType::Bandstop, "filter: band-stop detected");
+        check(std::isfinite(bsr.notchHz) && std::abs(bsr.notchHz - 100e6) < 1e6,
+              "filter: band-stop notch at the expected frequency");
+        check(bsr.cutoffs.size() == 5 && std::isfinite(bsr.cutoffs[0].lowHz)
+                  && std::isfinite(bsr.cutoffs[0].highHz) && bsr.cutoffs[0].highHz > bsr.cutoffs[0].lowHz,
+              "filter: band-stop has a finite -3 dB notch width");
 
         // Crystal (simulator DUT): series resonance fs ~10 MHz, parallel resonance above it.
         {
@@ -2101,6 +2201,24 @@ int main()
         narrow[2].freqHz += 1;
         check(!parseTouchstone(touchstoneS1P(narrow), &parsed, &error) && parsed.isEmpty(),
               "touchstone: reject duplicate points inside a nonzero-span sweep");
+        const QString unorderedText =
+            QStringLiteral("# Hz S RI R 50\n200 0.2 0.0\n100 0.1 0.0\n300 0.3 0.0\n");
+        check(parseTouchstone(unorderedText, &parsed, &error) && parsed.size() == 3
+                  && parsed[0].freqHz == 100 && parsed[1].freqHz == 200 && parsed[2].freqHz == 300,
+              "touchstone: unordered frequencies are sorted");
+        const QString badNumber = QStringLiteral("# Hz S RI R 50\n100 0.1 0.0\n200 x 0.0\n");
+        check(!parseTouchstone(badNumber, &parsed, &error) && parsed.isEmpty(),
+              "touchstone: reject non-numeric data");
+        const QString mixedPairs =
+            QStringLiteral("# Hz S RI R 50\n100 0.1 0.0\n200 0.2 0.0 0.3 0.0\n");
+        check(!parseTouchstone(mixedPairs, &parsed, &error) && parsed.isEmpty(),
+              "touchstone: reject inconsistent parameter counts");
+        const QString badParameter = QStringLiteral("# Hz Z RI R 50\n100 0.1 0.0\n");
+        check(!parseTouchstone(badParameter, &parsed, &error) && parsed.isEmpty(),
+              "touchstone: reject non-S parameter files");
+        const QString badMag = QStringLiteral("# Hz S MA R 50\n100 -0.2 90\n");
+        check(!parseTouchstone(badMag, &parsed, &error) && parsed.isEmpty(),
+              "touchstone: reject negative MA magnitude");
     }
 
     // 17. Limit test: piecewise-linear limit lines and the pass/fail rule

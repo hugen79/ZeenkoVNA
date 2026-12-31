@@ -159,40 +159,38 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.5 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.6 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
-            - **FFT/time-domain engine**: TDR is now computed with a radix-2 FFT instead of an O(N²)
-              DFT. New controls: zero padding ×1/×2/×4/×8/×16, DC extrapolation for low-pass modes
-              whose sweep does not start at 0 Hz, Hann/Hamming/Blackman/Blackman-Harris windows, and a
-              common-coaxial-cable velocity-factor preset.
-            - **TDR read-outs**: the Display panel now reports resolution, unambiguous range and the
-              largest discontinuity (distance, reflection magnitude and round-trip time, ignoring the
-              connector bins). TDR markers keep working with the variable-length zero-padded result.
-            - **Display accumulation**: Off / Average / Exponential / Min hold / Max hold, with depth
-              2–256 and Restart. It runs after calibration on completed sweeps (partial previews are
-              suppressed while accumulation is active).
-            - **Per-trace smoothing**: a boxcar width of 1–51 points (odd values, 1 = off) on the
-              complex sweep data, shared by the chart, marker table/search and limit test.
-            - **Marker tracking**: −3 dB lower/upper and reactance-zero resonance (X=0) tracking/search,
-              plus a **Zoom markers** action that sets the sweep range to the enabled markers.
-            - **Limit test**: shows a signed worst-case margin alongside PASS/FAIL.
-            - **Calibration quality**: shows residual directivity of the corrected LOAD standard
-              (more negative is better; below −40 dB is good).
-            - **Analysis tools**:
-              - antenna summary with resonance, feedpoint impedance, loaded Q and a tuning hint; the
-                SWR threshold is adjustable;
-              - filter passband ripple and stopband rejection;
-              - L-network loaded Q, fractional bandwidth and residual SWR, plus a quarter-wave
-                transformer suggestion for nearly-real loads;
-              - cable presets (RG-58/59/6/8X/213/316/174, LMR-240/400/600, Belden 9913, hardline,
-                semi-rigid, ladder line, air line), implied VF from a known length, and catalogue loss.
-            - **Includes everything from 1.2.4**: Windows libusbK STM32 DFU support and diagnostics,
-              nanoVNA record/last-sweep counters, the wider Display panel, calibration busy feedback,
-              TDR distance-axis/marker support, the Logarithmic→Linear sweep fix, native-point-count
-              simulator Touchstone replay and the LibreCAL VNA Port labels.
-            - Documentation: the Chinese and English user guides were updated for the new features.
+            - **TDR amplitude correction**: window coherent gain is now compensated for every TDR window.
+              Non-rectangular windows (Kaiser 6/13, Hann, Hamming, Blackman, Blackman-Harris) no longer
+              attenuate impulse peaks or the Largest discontinuity reflection magnitude.
+            - **Complete marker details**: a new card in the Markers panel shows the active marker's full
+              derived readout — magnitude, return loss, VSWR, mismatch loss, phase, group delay, R/X/|Z|,
+              Q, series/parallel L and C, admittance, and the S21/S12 series and shunt impedances.
+              A channel selector chooses S11/S21/S12/S22 (defaulting to the marker's Search on trace).
+              With Δ ref enabled every row shows both the absolute value and the difference from the
+              reference marker (same channel). TDR mode switches the card to distance, time and response.
+            - **S21/S12 transmission impedance formats**: TX SERIES R/X/|Z|/L/C and TX SHUNT R/X/|Z|/L/C
+              are available as trace formats.
+            - **Filter analysis suite**: band-pass, band-stop, low-pass and high-pass, with -3/-6/-10/-20/-60 dB
+              cutoffs, centre/notch, Q, 60/6 dB shape factor, pass-band ripple, stop-band rejection and
+              dB/octave plus dB/decade roll-off. Choose the topology explicitly or leave Automatic;
+              Place markers moves M1–M3 to the filter centre/cutoffs and Auto markers repeats it after
+              every sweep.
+            - **Marker search enhancements**: adjustable −N dB bandwidth level, Peak next, and Target
+              left/right crossings. The search and tracking modes use the same fields.
+            - **Auto delay**: sets the active trace's port-extension delay from its phase slope (using the
+              active marker when enabled, otherwise the whole sweep).
+            - **Outlier-rejecting sweep averaging**: Discard outliers removes the samples farthest from the
+              per-point mean before averaging.
+            - **Touchstone robustness**: unordered frequencies are sorted; malformed rows, inconsistent
+              parameter counts, non-numeric values and non-S parameter files are rejected with clear errors.
+            - **Documentation**: the Chinese and English user guides were updated for 1.2.6.
+            - Includes everything from 1.2.5: TDR FFT/zero padding/DC extrapolation, display accumulation,
+              per-trace smoothing, residual directivity, -3 dB/resonance tracking, analysis tools, and the
+              1.2.4 fixes.
 
             Not included in this build (feature requests still open from the thread): per-segment
             power/IFBW/averaging settings, START>STOP>STEP entry, frequency-list sweeps, automatic

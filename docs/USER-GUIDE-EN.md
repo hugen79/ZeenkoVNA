@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.2.5 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.2.6 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -45,7 +45,7 @@ What it gives you:
 - Four device families from one program: nanoVNA-H/H4 (v1 text protocol), LiteVNA
   (binary protocol), **LibreVNA (USB bulk, a real two-port instrument measuring S11/S21/S12/S22)**
   and the **LibreCAL electronic-calibration module**.
-- 27 trace formats, rectangular / Smith / overlay charts, up to 8 traces across 4 chart slots, each
+- 37 trace formats, rectangular / Smith / overlay charts, up to 8 traces across 4 chart slots, each
   trace with its own scale.
 - A complete calibration chain: one-port SOL/SOLT, **two-port 12-term SOLT**, **LibreCAL electronic
   calibration**, port extension, one calibration-slot set per device family, and the device's own
@@ -77,7 +77,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.5-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.2.6-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -153,6 +153,7 @@ udev rule above is still required.
 | Start/Stop, Center/Span, CW frequency | MHz; values outside the instrument's range are clamped |
 | Points | limited by the device (H 101 / H4 401 / LiteVNA 65535 / LibreVNA 4501) |
 | **Sweep averaging** | averages whole sweeps in software (1/2/4/8/16/32); works on every device, costs refresh rate |
+| **Discard outliers** | when averaging, discard this many samples farthest from the per-point mean before averaging |
 | **Display accumulation** | Off / Average / Exponential / Min hold / Max hold, with depth 2–256 and **Restart accumulation**; applied to the calibrated display data (completed sweeps only) |
 | **Sweep** | one sweep |
 | **Continuous** | continuous sweeps (the LibreVNA uses standby-triggered single passes) |
@@ -188,8 +189,9 @@ traces refresh as the passes arrive.
 - Up to 8 traces (TR1–TR8). Each trace selects:
   - **channel**: S11 / S21 (S12 / S22 on a two-port instrument);
   - **chart slot**: C1–C4 or off;
-  - **format**: 27 formats (LOGMAG, SWR, PHASE, unwrapped phase, DELAY, SMITH, POLAR, LINEAR, REAL,
-    IMAG, R, X, |Z|, Q, series/parallel L & C, G, B, |Y|, return loss, mismatch loss, gain, …);
+  - **format**: 37 formats (LOGMAG, SWR, PHASE, unwrapped phase, DELAY, SMITH, POLAR, LINEAR, REAL,
+    IMAG, R, X, |Z|, Q, series/parallel L & C, G, B, |Y|, return loss, mismatch loss, gain, and
+    transmission-series/shunt R, X, |Z|, L and C for S21/S12);
   - **smoothing**: boxcar width 1–51 sweep points on the complex data (1 = off);
   - **colour**, and either auto scale or **scale/div + reference + reference position** (per trace).
 - A slot holding both rectangular and circular traces automatically becomes an **overlay** chart
@@ -210,6 +212,8 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 
 - Transform: low-pass impulse, low-pass step or band-pass, computed with a zero-padded FFT.
 - Windows: rectangular, Kaiser 6, Kaiser 13, Hann, Hamming, Blackman and Blackman-Harris.
+- The window's coherent gain is compensated, so non-rectangular windows do not attenuate impulse
+  magnitudes or the largest-discontinuity read-out.
 - **Zero padding** ×1/×2/×4/×8/×16 refines the time axis; **Extrapolate to DC** estimates the
   missing DC/low-band terms for low-pass transforms whose sweep does not start near 0 Hz.
 - The X axis can be time or distance; set the **velocity factor** (or pick a common cable from the
@@ -238,12 +242,20 @@ To replay a file as actual trace data, use the simulator instead (section 14).
   trace, coloured like that trace; the active marker is filled, the others are outlined.
 - **Frequency**: type a number in MHz, or use a `kHz` / `MHz` / `GHz` suffix.
 - **Step**: `◀ ▶` move the active marker by one sweep point; dragging works too.
-- **Tracking**: off / max / min / peak left/right / valley left/right / −3 dB lower/upper /
-  resonance (X = 0), re-searched after every sweep. The −3 dB modes are intended for dB or SWR
-  traces; resonance uses the trace's reactance crossing.
-- **Search**: Max / Min / Peak left / Peak right / Valley left / Valley right / −3 dB lower/upper /
-  Resonance (X = 0).
+- **Tracking**: off / max / min / peak left/right / valley left/right / −N dB lower/upper /
+  resonance (X = 0) / peak next / target left/right, re-searched after every sweep. The −N dB
+  modes use the **BW level** field (default 3 dB) and are intended for dB or SWR traces; resonance
+  uses the trace's reactance crossing; peak next finds the next lower local maximum; target
+  searches find crossings of the **Target** value.
+- **Search**: Max / Min / Peak left / Peak right / Valley left / Valley right / −N dB lower/upper /
+  Resonance (X = 0) / Peak next / Target left/right.
 - **Δ ref**: with a reference marker set, the other markers show differences.
+- **Marker details**: the card in the Markers panel shows all derived values for the active marker
+  (magnitude, return loss, VSWR, R+jX, |Z|, Q, series/parallel L and C, admittance, and for S21/S12
+  the series/shunt impedance and L/C). A channel selector chooses S11/S21/S12/S22, defaulting to the
+  marker's Search on trace. With Δ ref enabled, each row shows both its value and the difference
+  from that reference marker (same channel); in TDR mode the card shows distance, time and the
+  displayed TDR response.
 - **Operations**: `→ Start`, `→ Stop`, `→ Centre`, `→ Span`, `→ E-delay` write the marker frequency
   back into the sweep settings, or add its group delay to the electrical delay; **Zoom markers**
   sets the sweep start/stop to the range between the enabled markers.
@@ -274,7 +286,7 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 | SWR band | antenna summary: resonance (X=0), Z at resonance, minimum SWR, return loss, SWR band, loaded Q and a tuning hint; the SWR threshold is adjustable |
 | Resonances | series/parallel resonance frequencies with resistance |
 | L/C match | both L-network topologies with loaded Q, fractional bandwidth, residual SWR and a quarter-wave transformer suggestion when the load is nearly real |
-| Filter (S21) | insertion loss, -3/-6/-60 dB edges, centre, Q, shape factor, passband ripple and stopband rejection |
+| Filter (S21) | all four topologies: band-pass, band-stop, low-pass and high-pass; insertion loss, -3/-6/-10/-20/-60 dB cutoffs, centre/notch, Q, shape factor, pass-band ripple, stop-band rejection and dB/octave + dB/decade roll-off. Choose the topology explicitly or leave **Automatic**; **Place markers** sets M1–M3 to the centre and cutoffs, and **Auto markers** does it after every sweep |
 | Crystal (S21) | fs / fp / Rm / Lm / Cm / Cp / Q |
 | Cable (S11) | delay, length, loss, implied VF from a known length, selected cable, catalogue loss and nominal impedance |
 | Series LC / Shunt LC (S21) | resonator parameters |
@@ -349,7 +361,9 @@ an actionable message instead of a silently accepted bad calibration.
 
 Per port: delay (s), extension length (m), DC loss (dB), loss (dB) and the loss reference frequency.
 **Open / Short** buttons measure a standard at the far end of the extension and derive the delay.
-Use it to move the calibration plane to the end of a cable.
+**Auto delay** sets the active trace's port-extension delay from its phase slope (using the active
+marker when enabled, otherwise the whole sweep). Use it to move the calibration plane to the end of
+a cable.
 
 ### 10.6 Calibration slots
 
@@ -444,7 +458,7 @@ through the serial-bootloader window; the device restarts into the new firmware 
 | **Save every sweep as Touchstone** | auto-save: one file per sweep into the chosen folder |
 | **Auto-save folder…** | choose that folder |
 | **Save S1P / S2P / CSV** | manual export of the current, **calibrated** data; a one-direction instrument writes `.s2p` with S12 = S21 and S22 = 0 (the panel says so) |
-| **Import .s1p/.s2p as reference…** | overlay as a dashed reference curve |
+| **Import .s1p/.s2p as reference…** | overlay as a dashed reference curve; unordered frequencies are sorted, and malformed rows/non-S parameters are rejected with a clear error |
 | **Export / Import settings…** | whole settings set as JSON (traces, markers, calibration slot index, …) |
 | **Reset all settings** | back to the per-family factory defaults |
 | **Language** | English, 中文, Español, Français, Português, Русский, 日本語, 한국어, Deutsch, Polski, Українська, Nederlands |

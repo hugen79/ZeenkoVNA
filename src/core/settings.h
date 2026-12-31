@@ -34,6 +34,7 @@ struct AppSettings {
     int points = 101;
     int mode = 0;   // 0 = linear, 1 = log, 2 = CW
     int avg = 1;
+    int avgDiscard = 0;                            // samples farthest from the mean to discard
     int accumMode = 0;   // display accumulation: 0 off, 1 average, 2 exponential, 3 min, 4 max
     int accumDepth = 8;
     double cwMHz = 100.0;
@@ -57,11 +58,15 @@ struct AppSettings {
     int markerTrace[8] = {};                       // trace index each marker searches/tracks
     int markerTracking[8] = {-1, -1, -1, -1, -1, -1, -1, -1};  // SearchMode, -1 = none
     int deltaRef = -1;                             // Δ reference marker index, -1 = none
+    double searchBwLevel = 3.0;                    // dB below the peak for the bandwidth search
+    double searchTarget = 0.0;                     // target level in the Search on trace's units
     int measureMode = 0;                           // Measure tab analysis (0 = off)
     double measureVf = 0.66;                       // cable velocity factor
     double measureSwrLimit = 2.0;                  // antenna / SWR-band threshold
     int measureCable = -1;                         // commonCables() index, -1 = custom
     double measureLength = 0.0;                    // known cable length (m); 0 = unknown
+    int filterType = 4;                            // FilterType::Auto (0 BP, 1 BS, 2 LP, 3 HP)
+    bool filterAutoMarkers = false;                // move M1–M3 to the filter centre/cutoffs
     int tsFormat = 0;                              // Touchstone export: 0 RI, 1 MA, 2 DB
     QString filePrefix = QStringLiteral("ZeenkoVNA");
     // Limit test: piecewise-linear upper/lower lines for one trace (E5071C pass/fail).

@@ -146,8 +146,16 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
             oneSided[0] = Complex(oneSided[0].real(), 0.0);   // DC must be real
 
         const QVector<double> win = windowCoefficients(opts.window, harmonicCount, false);
-        for (int k = 0; k < harmonicCount; ++k)
+        double windowSum = 0.0;
+        for (int k = 0; k < harmonicCount; ++k) {
             oneSided[k] *= win[k];
+            windowSum += win[k];
+        }
+        // Apply the window's coherent gain to the impulse amplitude. The step response has
+        // its own normalization below (the unscaled samples sum to DC), so only the impulse
+        // peak and the discontinuity magnitude need this correction.
+        const double coherentGain = (harmonicCount > 0 && windowSum > 0.0)
+                                        ? windowSum / double(harmonicCount) : 1.0;
 
         const int size = nextPowerOfTwo(harmonicCount * 2 * pad);
         QVector<Complex> spectrum(size, Complex(0.0, 0.0));
@@ -168,7 +176,7 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
         for (int i = 0; i < size; ++i) {
             const int k = (i + size / 2) % size;
             const Complex raw = td[k];
-            const Complex h = raw * scale;
+            const Complex h = raw * scale / coherentGain;
             const double t = (double(i) - double(size / 2)) * dt;
             TdrPoint p;
             p.t = t;
@@ -188,8 +196,12 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
         result.bandwidth = f1;
     } else {
         const QVector<double> win = windowCoefficients(opts.window, n, true);
-        for (int i = 0; i < n; ++i)
+        double windowSum = 0.0;
+        for (int i = 0; i < n; ++i) {
             g[i] *= win[i];
+            windowSum += win[i];
+        }
+        const double coherentGain = (n > 0 && windowSum > 0.0) ? windowSum / double(n) : 1.0;
         const int size = nextPowerOfTwo(n * 2 * pad);
         QVector<Complex> spectrum(size, Complex(0.0, 0.0));
         for (int i = 0; i < n; ++i)
@@ -200,7 +212,7 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
         result.points.reserve(size);
         result.zeroIndex = 0;
         for (int i = 0; i < size; ++i) {
-            const Complex h = td[i] * gain;
+            const Complex h = td[i] * gain / coherentGain;
             TdrPoint p;
             p.t = double(i) * dt;
             p.dist = v * p.t / 2.0;

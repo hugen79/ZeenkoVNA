@@ -1,4 +1,5 @@
 #include "deviceservice.h"
+#include "sweepavere.h"
 #include "litevna.h"
 #include "nanovna.h"
 #include "librevna/device.h"
@@ -453,6 +454,7 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
     // raw data, whatever the display is set to.
     applyDeviceCalMode(!req.rawData && m_deviceCalWanted.load());
     const int avg = std::max(1, req.avg);
+    const int discard = std::clamp(req.discard, 0, avg - 1);
     // Progress reporting for the UI: republish the driver's partial data (throttled). The guard
     // makes sure the sink never outlives this call (an early error return would otherwise leave a
     // lambda pointing at dead locals inside the driver).
@@ -538,6 +540,9 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
             *error = QStringLiteral("Sweep returned %1 of %2 points.").arg(received).arg(expected);
         return true;
     };
+    QVector<QVector<SweepPoint>> passes;
+    if (discard > 0)
+        passes.reserve(avg);
     for (int n = 0; n < avg; ++n) {
         if (cancelled())
             return finish({});
@@ -659,7 +664,11 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
                 return finish({}, true);
             }
         }
-        if (out.isEmpty()) {
+        if (discard > 0) {
+            if (out.isEmpty())
+                out = d;
+            passes.append(d);
+        } else if (out.isEmpty()) {
             out = d;
         } else {
             for (qsizetype i = 0; i < out.size(); ++i) {
@@ -671,13 +680,16 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
         }
     }
     m_device->setPartialSink(nullptr);
-    if (avg > 1)
+    if (discard > 0) {
+        out = averageSweeps(passes, discard);
+    } else if (avg > 1) {
         for (SweepPoint &p : out) {
             p.s11 /= double(avg);
             p.s21 /= double(avg);
             p.s12 /= double(avg);
             p.s22 /= double(avg);
         }
+    }
     return finish(out);
 }
 

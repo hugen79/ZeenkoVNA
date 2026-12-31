@@ -29,6 +29,7 @@ QJsonObject settingsToJson(const AppSettings &s)
     st["points"] = s.points;
     st["mode"] = s.mode;
     st["avg"] = s.avg;
+    st["avgDiscard"] = s.avgDiscard;
     st["accumMode"] = s.accumMode;
     st["accumDepth"] = s.accumDepth;
     st["cwMHz"] = s.cwMHz;
@@ -80,12 +81,16 @@ QJsonObject settingsToJson(const AppSettings &s)
     }
     o["markers"] = mk;
     o["deltaRef"] = s.deltaRef;
+    o["searchBwLevel"] = s.searchBwLevel;
+    o["searchTarget"] = s.searchTarget;
     QJsonObject meas;
     meas["mode"] = s.measureMode;
     meas["vf"] = s.measureVf;
     meas["swrLimit"] = s.measureSwrLimit;
     meas["cable"] = s.measureCable;
     meas["length"] = s.measureLength;
+    meas["filterType"] = s.filterType;
+    meas["filterAutoMarkers"] = s.filterAutoMarkers;
     o["measure"] = meas;
     QJsonObject files;
     files["tsFormat"] = s.tsFormat;
@@ -158,6 +163,7 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
     s->points = st["points"].toInt(101);
     s->mode = st["mode"].toInt(0);
     s->avg = st["avg"].toInt(1);
+    s->avgDiscard = std::clamp(st["avgDiscard"].toInt(0), 0, 31);
     s->accumMode = std::clamp(st["accumMode"].toInt(0), 0, 4);
     s->accumDepth = std::clamp(st["accumDepth"].toInt(8), 2, 256);
     s->cwMHz = st["cwMHz"].toDouble(100.0);
@@ -203,12 +209,16 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
         s->markerTracking[i] = m["tracking"].toInt(-1);
     }
     s->deltaRef = o["deltaRef"].toInt(-1);
+    s->searchBwLevel = std::clamp(o["searchBwLevel"].toDouble(3.0), 0.1, 60.0);
+    s->searchTarget = o["searchTarget"].toDouble(0.0);
     const QJsonObject meas = o["measure"].toObject();
     s->measureMode = meas["mode"].toInt(0);
     s->measureVf = meas["vf"].toDouble(0.66);
     s->measureSwrLimit = std::clamp(meas["swrLimit"].toDouble(2.0), 1.05, 20.0);
     s->measureCable = meas["cable"].toInt(-1);
     s->measureLength = std::max(0.0, meas["length"].toDouble(0.0));
+    s->filterType = std::clamp(meas["filterType"].toInt(4), 0, 4);
+    s->filterAutoMarkers = meas["filterAutoMarkers"].toBool(false);
     const QJsonObject files = o["files"].toObject();
     s->tsFormat = files["tsFormat"].toInt(0);
     s->filePrefix = files["prefix"].toString(QStringLiteral("ZeenkoVNA"));
@@ -399,6 +409,7 @@ AppSettings defaultAppSettingsForProfile(int family)
     s.points = 201;
     s.mode = 0;
     s.avg = 1;
+    s.avgDiscard = 0;
     s.accumMode = 0;
     s.accumDepth = 8;
     s.cwMHz = 435.0;   // the CW frequency the window starts with
@@ -456,11 +467,15 @@ AppSettings defaultAppSettingsForProfile(int family)
         s.markerTracking[i] = -1;
     }
     s.deltaRef = -1;
+    s.searchBwLevel = 3.0;
+    s.searchTarget = 0.0;
     s.measureMode = 0;
     s.measureVf = 0.66;
     s.measureSwrLimit = 2.0;
     s.measureCable = -1;
     s.measureLength = 0.0;
+    s.filterType = 4;
+    s.filterAutoMarkers = false;
     s.tsFormat = 0;
     s.filePrefix = QStringLiteral("ZeenkoVNA");
     s.limitEnabled = false;

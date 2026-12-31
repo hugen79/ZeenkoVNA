@@ -7,12 +7,13 @@
 
 enum class SearchMode {
     Max, Min, PeakLeft, PeakRight, ValleyLeft, ValleyRight,
-    BandwidthLower, BandwidthUpper, Resonance
+    BandwidthLower, BandwidthUpper, Resonance, PeakNext, TargetLeft, TargetRight
 };
 
-// Index search on a value array: global max/min, or the nearest peak/valley
-// to the left/right of `from`.
-int searchIndex(const QVector<double> &values, SearchMode mode, int from = 0);
+// Index search on a value array: global max/min, the nearest peak/valley to the
+// left or right of `from`, the next lower peak, or a crossing of `target`.
+int searchIndex(const QVector<double> &values, SearchMode mode, int from = 0,
+                double target = std::numeric_limits<double>::quiet_NaN());
 
 // Nearest sample index to a frequency (binary search on sorted data).
 int nearestIndex(const QVector<SweepPoint> &data, double freqHz);
@@ -92,19 +93,35 @@ int trackingStartIndex(const QVector<SweepPoint> &data, double markerHz, SearchM
 
 // Filter analysis on S21 (NanoVNA-Saver style): insertion loss, -3/-6/-60 dB edges,
 // centre, Q and shape factor.
-enum class FilterType { Bandpass, Bandstop, Lowpass, Highpass };
+enum class FilterType { Bandpass, Bandstop, Lowpass, Highpass, Auto };
+
+// One attenuation level relative to the passband reference. A side is NaN when it has
+// no such crossing (e.g. a low-pass has no lower-window edge).
+struct FilterCutoff {
+    double db = 0;
+    double lowHz = std::numeric_limits<double>::quiet_NaN();
+    double highHz = std::numeric_limits<double>::quiet_NaN();
+};
 struct FilterResult {
     bool ok = false;
     FilterType type = FilterType::Bandpass;
     double peakHz = 0, peakDb = 0, insertionLoss = 0;
-    double centerHz = 0;                    // √(low3·high3)
+    double centerHz = 0;                    // √(low3·high3); notch frequency for band-stop
     double low3 = 0, high3 = 0, bw3 = 0;
     double bw6 = 0, bw60 = 0;
     double q = 0, shapeFactor = 0;          // bw60 / bw6
     double passbandRipple = 0;              // peak-to-valley inside the -3 dB band
     double stopbandRejection = 0;           // dB from peak to the worst outside that band
+    double notchHz = std::numeric_limits<double>::quiet_NaN();
+    double notchDb = std::numeric_limits<double>::quiet_NaN();
+    QVector<FilterCutoff> cutoffs;          // -3, -6, -10, -20, -60 dB
+    double rolloffLowOctave = std::numeric_limits<double>::quiet_NaN();
+    double rolloffLowDecade = std::numeric_limits<double>::quiet_NaN();
+    double rolloffHighOctave = std::numeric_limits<double>::quiet_NaN();
+    double rolloffHighDecade = std::numeric_limits<double>::quiet_NaN();
 };
-FilterResult filterAnalysis(const QVector<SweepPoint> &data);
+FilterResult filterAnalysis(const QVector<SweepPoint> &data,
+                            FilterType requested = FilterType::Auto);
 
 // Series crystal in a through fixture (S21): motional parameters.
 struct CrystalResult {

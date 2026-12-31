@@ -8,6 +8,8 @@ enum class Format {
     LogMag, Phase, UPhase, Delay, Smith, Polar, Swr, Linear, Real, Imag,
     R, X, AbsZ, ZPhase, Q, L, C, Rp, Xp, Lp, Cp, G, B, AbsY,
     ReturnLoss, MismatchLoss, S21Gain,
+    TxSeriesR, TxSeriesX, TxSeriesAbsZ, TxSeriesL, TxSeriesC,
+    TxShuntR, TxShuntX, TxShuntAbsZ, TxShuntL, TxShuntC,
 };
 
 struct FormatDef {

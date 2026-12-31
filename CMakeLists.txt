@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ZeenkoVNA VERSION 1.2.5 LANGUAGES CXX)
+project(ZeenkoVNA VERSION 1.2.6 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)   # windres compiles res/zeenkovna.rc (exe icon + version info)
@@ -61,6 +61,7 @@ qt_add_library(vna_core STATIC
     src/core/export.cpp
     src/core/analysis.cpp
     src/core/accumulator.cpp
+    src/core/sweepavere.cpp
     src/core/fft.cpp
     src/core/tdr.cpp
     src/core/settings.cpp

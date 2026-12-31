@@ -1,6 +1,6 @@
 # ZeenkoVNA 使用说明书
 
-适用版本：ZeenkoVNA 1.2.5（Qt 6 / C++20 桌面版）。
+适用版本：ZeenkoVNA 1.2.6（Qt 6 / C++20 桌面版）。
 
 适用设备：nanoVNA-H / nanoVNA-H4、LiteVNA、**LibreVNA（双端口）**、
 **LibreCAL（电子校准模块）**、内置模拟器
@@ -43,7 +43,7 @@ ZeenkoVNA 是一套面向业余与工程用途的矢量网络分析仪上位机�
 
 - 一台电脑同时支持四大类设备：nanoVNA-H/H4（串口文本协议）、LiteVNA（二进制协议）、
   **LibreVNA（USB 批量传输，真正的双端口 S11/S21/S12/S22）**、**LibreCAL 电子校准模块**。
-- 27 种迹线格式、矩形图/Smith 图/叠加图、最多 8 条迹线分布在 4 个图表槽、每条迹线独立刻度。
+- 37 种迹线格式、矩形图/Smith 图/叠加图、最多 8 条迹线分布在 4 个图表槽、每条迹线独立刻度。
 - 完整校准链：单端口 SOL/SOLT、**双端口 12 项 SOLT**、**LibreCAL 电子校准**、端口延伸、
   每设备系列独立校准槽、设备自身校准。
 - 标记、分析（驻波/谐振/L 型匹配/滤波器/晶体/电缆/LC）、极限测试、Touchstone/CSV 导出、
@@ -72,7 +72,7 @@ ZeenkoVNA 是一套面向业余与工程用途的矢量网络分析仪上位机�
 
 ### Windows（推荐）
 
-1. 解压 `ZeenkoVNA-1.2.5-win64.7z` 到任意目录（不要放在需要管理员权限的路径）。
+1. 解压 `ZeenkoVNA-1.2.6-win64.7z` 到任意目录（不要放在需要管理员权限的路径）。
    Windows 11 的文件资源管理器可直接打开 7z；较早的系统用 [7-Zip](https://www.7-zip.org/) 解压。
 2. 双击 `ZeenkoVNA.exe`。首次启动会创建配置（注册表 `HKCU\Software\ZeenKo\ZeenkoVNA`）。
 3. nanoVNA/LiteVNA 首次连接时 Windows 会自动装好 USB 串口驱动；**LibreVNA 的 WinUSB 驱动通常由 Windows 自带**（设备会自行绑定），一般无需另装；只有当设备管理器里把它显示成未知设备时，才需要安装 LibreVNA 官方软件包中的驱动。
@@ -139,6 +139,7 @@ AppImage（`ZeenkoVNA-<版本>-x86_64.AppImage`），`chmod +x` 后可直接运�
 | 起始/终止、中心/跨度、CW 频率 | 单位 MHz；越界会被夹到设备能力范围（例如 nanoVNA 不能超过 2 GHz） |
 | 点数 | 受设备上限约束（H 101 / H4 401 / LiteVNA 65535 / LibreVNA 4501） |
 | **Sweep averaging** | 软件侧多次扫描平均（1/2/4/8/16/32），任何设备都可用，代价是刷新变慢 |
+| **Discard outliers** | 平均时，每个频点先丢弃离均值最远的这么多个样本，再求平均 |
 | **Display accumulation** | 显示累积：关闭 / 平均 / 指数平均 / 最小保持 / 最大保持；深度 2–256，可 **Restart accumulation** 重启；作用于校准后的显示数据，且只累积完整扫描 |
 | **扫描 / Sweep** | 单次扫描 |
 | **运行 / Continuous** | 连续扫描（LibreVNA 使用待机触发，逐轮抓取整帧） |
@@ -169,8 +170,9 @@ X 轴压缩掉；X 轴始终显示完整的已配置计划，分段边界以竖�
 - 最多 8 条迹线（TR1–TR8），每条可选：
   - **通道**：S11 / S21（双端口设备还有 S12 / S22）；
   - **图表槽**：C1–C4 或关闭；
-  - **格式**：27 种（LOGMAG、SWR、PHASE、展开相位、DELAY、SMITH、POLAR、LINEAR、REAL、IMAG、
-    R、X、|Z|、Q、串联/并联 L/C、G、B、|Y|、回波损耗、失配损耗、增益等）；
+  - **格式**：37 种（LOGMAG、SWR、PHASE、展开相位、DELAY、SMITH、POLAR、LINEAR、REAL、IMAG、
+    R、X、|Z|、Q、串联/并联 L/C、G、B、|Y|、回波损耗、失配损耗、增益，以及 S21/S12 的串联/并联
+    R、X、|Z|、L、C）；
   - **平滑（smoothing）**：对复数数据做 1–51 点的移动平均（1 = 关闭）；
   - **颜色**、**自动刻度**或**刻度/格 + 参考值 + 参考位置**（每条迹线独立）。
 - 一个图表槽里如果同时有矩形迹线和圆形（SMITH/POLAR）迹线，会自动变成**叠加图**：
@@ -190,7 +192,8 @@ X 轴压缩掉；X 轴始终显示完整的已配置计划，分段边界以竖�
 ### 7.4 时域（TDR / DTF）
 
 - 变换类型：低通冲激、低通阶跃、带通，内部使用零填充 FFT 计算；
-- 窗口：矩形、Kaiser 6、Kaiser 13、Hann、Hamming、Blackman、Blackman-Harris；
+- 窗口：矩形、Kaiser 6、Kaiser 13、Hann、Hamming、Blackman、Blackman-Harris；会补偿窗函数的
+  相干增益，因此非矩形窗不会压低冲激幅度和最大不连续点读数；
 - **零填充** ×1/×2/×4/×8/×16 提高时间轴取样密度；**外推到 DC** 会为低通模式估计缺失的
   DC/低频项，适用于扫描不是从接近 0 Hz 开始的情况；
 - X 轴可选时间或距离，需要填写**速度因子**（也可以从常见同轴电缆列表选择）；最大距离填 0 表示全部；
@@ -216,9 +219,17 @@ X 轴压缩掉；X 轴始终显示完整的已配置计划，分段边界以竖�
   当前激活标记是实心，其它是空心。
 - **频率**：直接输入数字按 MHz 解释，也可带 `kHz` / `MHz` / `GHz` 后缀。
 - **步进**：`◀ ▶` 按扫描点移动一个点；也可以直接拖动。
-- **跟踪（Tracking）**：无 / 最大 / 最小 / 峰值左/右 / 谷值左/右，可跟随每次扫描自动寻找。
-- **搜索（Search）**：Max / Min / Peak left / Peak right / Valley left / Valley right。
+- **跟踪（Tracking）**：无 / 最大 / 最小 / 峰值左/右 / 谷值左/右 / −N dB 下/上边界 / 谐振（X=0）/
+  下一个峰 / 目标左/右，可跟随每次扫描自动寻找；−N dB 模式使用 **BW level**（默认 3 dB），适用于
+  dB 或 SWR 迹线；谐振使用电抗过零点；下一个峰寻找低于当前值的下一个局部最大值；目标搜索寻找
+  **Target** 电平的交点。
+- **搜索（Search）**：Max / Min / Peak left / Peak right / Valley left / Valley right / −N dB 下/上边界 /
+  Resonance (X=0) / Peak next / Target left/right。
 - **Δ 参考（Δ ref）**：打开后其它标记显示相对参考标记的差值。
+- **标记详情（Marker details）**：Markers 面板中的详情卡显示当前活动标记的全部派生量（幅度、回波损耗、
+  VSWR、R+jX、|Z|、Q、串联/并联 L/C、导纳；S21/S12 还显示串联/并联阻抗和 L/C）。顶部可选择
+  S11/S21/S12/S22，默认跟随该标记的 Search on 迹线。打开 Δ ref 后每行同时显示数值和相对参考标记的
+  差值（同一通道）；TDR 模式下显示距离、时间和当前 TDR 响应。
 - **操作（Operations）**：`→ Start / → Stop / → Centre / → Span / → E-delay`，
   把当前标记频率写回扫描设置或把群延迟加到电延迟上。
 - **全部关闭（All off）**：一次关掉所有标记。
@@ -247,7 +258,7 @@ X 轴压缩掉；X 轴始终显示完整的已配置计划，分段边界以竖�
 | SWR band | 最佳匹配（SWR / 回波损耗 / \|Z\|）以及 SWR < 2 的频带 |
 | Resonances | 串联/并联谐振频率与电阻 |
 | L/C match | L 型匹配网络两套拓扑的解 |
-| Filter (S21) | 插入损耗、-3/-6/-60 dB 边沿、中心频率、Q、矩形系数 |
+| Filter (S21) | 四种拓扑：带通、带阻、低通、高通；插入损耗、−3/−6/−10/−20/−60 dB 截止点、中心/陷波、Q、矩形系数、通带纹波、阻带抑制以及 dB/octave 和 dB/decade 滚降。可显式选择拓扑或保持 **Automatic**；**Place markers** 把 M1–M3 放到中心和截止频率，**Auto markers** 在每次扫描后自动更新 |
 | Crystal (S21) | fs / fp / Rm / Lm / Cm / Cp / Q |
 | Cable (S11) | 延迟、按速度因子换算的长度、损耗 |
 | Series LC / Shunt LC (S21) | 串联/并联 LC 谐振参数 |
@@ -309,7 +320,9 @@ THROUGH 几乎没有传输等情况都会给出**可操作的中文提示**，�
 ### 10.5 端口延伸（Port extension）
 
 每个端口可设置：延迟（秒）、端口延伸长度（米）、直流损耗、损耗、损耗参考频率；
-也可以点 **Open / Short** 让软件在延伸末端测开路/短路，自动推算延迟。用于把校准面"推"到电缆末端。
+也可以点 **Open / Short** 让软件在延伸末端测开路/短路，自动推算延迟。**Auto delay** 根据当前活动迹线
+的相位斜率自动设置端口延伸延迟（标记启用时用标记处，否则用整个扫描）。用于把校准面“推”到电缆末端。
+相位展开需要足够的扫描点数：长电缆在宽跨度下请增加点数，使相邻采样点的相位步进小于 180°。
 
 ### 10.6 校准槽（保存/恢复）
 
@@ -398,7 +411,7 @@ LiteVNA 在连接时若检测到自己处于串口 bootloader（`fwMajor 0xff`�
 | **Save every sweep as Touchstone** | 自动保存：每次扫描写一个文件到指定文件夹 |
 | **Auto-save folder…** | 选择自动保存目录 |
 | **Save S1P / S2P / CSV** | 手动导出当前（**已校准**）数据；单端口设备写 `.s2p` 时 S12=S21、S22=0，界面有说明 |
-| **Import .s1p/.s2p as reference…** | 作为参考曲线叠加（虚线） |
+| **Import .s1p/.s2p as reference…** | 作为参考曲线叠加（虚线）；乱序频率会自动排序，格式错误或非 S 参数文件会明确报错 |
 | **Export / Import settings…** | 导出/导入整套设置（JSON，含迹线、标记、校准槽索引等） |
 | **Reset all settings** | 恢复出厂默认（按设备系列各自的默认值） |
 | **Language** | 界面语言：English、中文、Español、Français、Português、Русский、日本語、한국어、Deutsch、Polski、Українська、Nederlands |

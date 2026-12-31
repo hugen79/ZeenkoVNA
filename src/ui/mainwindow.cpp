@@ -101,7 +101,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.5"
+#define APP_VERSION "1.2.6"
 #endif
 
 namespace {
@@ -178,6 +178,9 @@ bool classicSearchMode(SearchMode mode)
     case SearchMode::BandwidthLower:
     case SearchMode::BandwidthUpper:
     case SearchMode::Resonance:
+    case SearchMode::PeakNext:
+    case SearchMode::TargetLeft:
+    case SearchMode::TargetRight:
         return false;
     default:
         return true;
@@ -2148,6 +2151,22 @@ QWidget *MainWindow::buildSidePanel()
         sweepGrid->addWidget(new QLabel(QStringLiteral("Sweep averaging"), panel), sr, 0);
         sweepGrid->addWidget(m_averageCombo, sr, 1);
         ++sr;
+        m_averageDiscard = new QSpinBox(panel);
+        m_averageDiscard->setRange(0, 31);
+        m_averageDiscard->setValue(0);
+        m_averageDiscard->setEnabled(false);
+        m_averageDiscard->setToolTip(QStringLiteral("Discard this many samples farthest from the mean at each frequency (requires averaging > 1)"));
+        sweepGrid->addWidget(new QLabel(QStringLiteral("Discard outliers"), panel), sr, 0);
+        sweepGrid->addWidget(m_averageDiscard, sr, 1);
+        ++sr;
+        connect(m_averageCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (!m_averageDiscard)
+                return;
+            const int avg = m_averageCombo ? std::max(1, m_averageCombo->currentData().toInt()) : 1;
+            m_averageDiscard->setEnabled(avg > 1);
+            if (m_averageDiscard->value() >= avg)
+                m_averageDiscard->setValue(avg - 1);
+        });
         m_accumMode = new QComboBox(panel);
         m_accumMode->addItem(QStringLiteral("Off"), int(SweepAccumulator::Mode::Off));
         m_accumMode->addItem(QStringLiteral("Average"), int(SweepAccumulator::Mode::Average));
@@ -2809,10 +2828,28 @@ QWidget *MainWindow::buildSidePanel()
         m_trackingCombo->addItem(QStringLiteral("Peak \u25b6"), int(SearchMode::PeakRight));
         m_trackingCombo->addItem(QStringLiteral("Valley \u25c0"), int(SearchMode::ValleyLeft));
         m_trackingCombo->addItem(QStringLiteral("Valley \u25b6"), int(SearchMode::ValleyRight));
-        m_trackingCombo->addItem(QStringLiteral("\u22123 dB lower"), int(SearchMode::BandwidthLower));
-        m_trackingCombo->addItem(QStringLiteral("\u22123 dB upper"), int(SearchMode::BandwidthUpper));
+        m_trackingCombo->addItem(QStringLiteral("\u2212N dB lower"), int(SearchMode::BandwidthLower));
+        m_trackingCombo->addItem(QStringLiteral("\u2212N dB upper"), int(SearchMode::BandwidthUpper));
         m_trackingCombo->addItem(QStringLiteral("Resonance (X=0)"), int(SearchMode::Resonance));
+        m_trackingCombo->addItem(QStringLiteral("Peak next"), int(SearchMode::PeakNext));
+        m_trackingCombo->addItem(QStringLiteral("Target \u25c0"), int(SearchMode::TargetLeft));
+        m_trackingCombo->addItem(QStringLiteral("Target \u25b6"), int(SearchMode::TargetRight));
         addFormRow(QStringLiteral("Tracking"), m_trackingCombo, 1);
+        m_searchBwLevel = new QDoubleSpinBox(panel);
+        m_searchBwLevel->setRange(0.1, 60.0);
+        m_searchBwLevel->setDecimals(1);
+        m_searchBwLevel->setSingleStep(0.5);
+        m_searchBwLevel->setValue(3.0);
+        m_searchBwLevel->setSuffix(QStringLiteral(" dB"));
+        m_searchBwLevel->setToolTip(QStringLiteral("Attenuation below the peak used by the −N dB bandwidth search and tracking"));
+        addFormRow(QStringLiteral("BW level"), m_searchBwLevel, 2);
+        m_searchTarget = new QDoubleSpinBox(panel);
+        m_searchTarget->setRange(-1e9, 1e9);
+        m_searchTarget->setDecimals(4);
+        m_searchTarget->setSingleStep(0.1);
+        m_searchTarget->setValue(0.0);
+        m_searchTarget->setToolTip(QStringLiteral("Target crossing level in the Search on trace's display units"));
+        addFormRow(QStringLiteral("Target"), m_searchTarget, 3);
         g->addLayout(form);
         connect(m_trackingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
@@ -2824,8 +2861,13 @@ QWidget *MainWindow::buildSidePanel()
             if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
                 return;
             m_markers[m_activeMarker].trace = m_markerTraceCombo->currentData().toInt();
+            updateMarkerTable();
             updateMarkers();
         });
+        connect(m_searchBwLevel, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { updateMarkers(); });
+        connect(m_searchTarget, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { updateMarkers(); });
 
         // Search function + Search / delta / all-off, in one row.
         m_searchCombo = new QComboBox(panel);
@@ -2835,9 +2877,12 @@ QWidget *MainWindow::buildSidePanel()
         m_searchCombo->addItem(QStringLiteral("Peak right"), QVariant::fromValue(int(SearchMode::PeakRight)));
         m_searchCombo->addItem(QStringLiteral("Valley left"), QVariant::fromValue(int(SearchMode::ValleyLeft)));
         m_searchCombo->addItem(QStringLiteral("Valley right"), QVariant::fromValue(int(SearchMode::ValleyRight)));
-        m_searchCombo->addItem(QStringLiteral("\u22123 dB lower"), QVariant::fromValue(int(SearchMode::BandwidthLower)));
-        m_searchCombo->addItem(QStringLiteral("\u22123 dB upper"), QVariant::fromValue(int(SearchMode::BandwidthUpper)));
+        m_searchCombo->addItem(QStringLiteral("\u2212N dB lower"), QVariant::fromValue(int(SearchMode::BandwidthLower)));
+        m_searchCombo->addItem(QStringLiteral("\u2212N dB upper"), QVariant::fromValue(int(SearchMode::BandwidthUpper)));
         m_searchCombo->addItem(QStringLiteral("Resonance (X=0)"), QVariant::fromValue(int(SearchMode::Resonance)));
+        m_searchCombo->addItem(QStringLiteral("Peak next"), QVariant::fromValue(int(SearchMode::PeakNext)));
+        m_searchCombo->addItem(QStringLiteral("Target \u25c0"), QVariant::fromValue(int(SearchMode::TargetLeft)));
+        m_searchCombo->addItem(QStringLiteral("Target \u25b6"), QVariant::fromValue(int(SearchMode::TargetRight)));
 
         auto *searchRow = new QHBoxLayout();
         searchRow->setSpacing(4);
@@ -2860,6 +2905,56 @@ QWidget *MainWindow::buildSidePanel()
         m_markerSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_markerSummary->setMinimumHeight(46);
         g->addWidget(m_markerSummary);
+
+        // Full readout of the active marker: one channel at a time, optional Delta column.
+        auto *detailHeader = new QHBoxLayout();
+        detailHeader->setSpacing(4);
+        m_markerDetailToggle = new QToolButton(panel);
+        m_markerDetailToggle->setObjectName(QStringLiteral("panelTool"));
+        m_markerDetailToggle->setCheckable(true);
+        m_markerDetailToggle->setChecked(true);
+        m_markerDetailToggle->setText(trx(QStringLiteral("Marker details")));
+        m_markerDetailToggle->setToolTip(trx(QStringLiteral("Show or hide the complete readout of the active marker")));
+        m_markerDetailToggle->setMinimumHeight(24);
+        detailHeader->addWidget(m_markerDetailToggle);
+        m_markerDetailTitle = new QLabel(panel);
+        m_markerDetailTitle->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_markerDetailTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        detailHeader->addWidget(m_markerDetailTitle, 1);
+        m_markerDetailChannel = new QComboBox(panel);
+        for (int i = 0; i < 4; ++i)
+            m_markerDetailChannel->addItem(channelLabel(i), i);
+        m_markerDetailChannel->setMinimumWidth(64);
+        m_markerDetailChannel->setToolTip(trx(QStringLiteral("Channel shown in the details card; it defaults to the marker's Search on trace")));
+        detailHeader->addWidget(m_markerDetailChannel);
+        m_markerDetailDelta = new QLabel(panel);
+        m_markerDetailDelta->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        detailHeader->addWidget(m_markerDetailDelta);
+        g->addLayout(detailHeader);
+
+        m_markerDetailTable = new QTableWidget(0, 3, panel);
+        m_markerDetailTable->verticalHeader()->setVisible(false);
+        m_markerDetailTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+        m_markerDetailTable->setSelectionMode(QAbstractItemView::NoSelection);
+        m_markerDetailTable->setFocusPolicy(Qt::NoFocus);
+        m_markerDetailTable->setShowGrid(false);
+        m_markerDetailTable->setWordWrap(false);
+        m_markerDetailTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        m_markerDetailTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
+        m_markerDetailTable->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+        m_markerDetailTable->verticalHeader()->setDefaultSectionSize(20);
+        m_markerDetailTable->verticalHeader()->setMinimumSectionSize(18);
+        m_markerDetailTable->setMinimumHeight(80);
+        m_markerDetailTable->setVisible(false);
+        g->addWidget(m_markerDetailTable);
+        connect(m_markerDetailToggle, &QToolButton::toggled, this, [this](bool on) {
+            m_markerDetailExpanded = on;
+            updateMarkerDetail(displayData());
+        });
+        connect(m_markerDetailChannel, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            m_markerDetailManualChannel = true;
+            updateMarkerDetail(displayData());
+        });
 
         // Marker -> stimulus operations (WebVNA MarkersPanel "Operations"), 2 columns x 3 rows.
         auto *opsHdr = new QLabel(QStringLiteral("Operations"), panel);
@@ -2992,6 +3087,30 @@ QWidget *MainWindow::buildSidePanel()
         form->addWidget(m_measureUseVfBtn, formRow++, 0, 1, 2);
         g->addLayout(form);
 
+        m_filterOptions = new QWidget(panel);
+        auto *filterForm = new QGridLayout(m_filterOptions);
+        filterForm->setContentsMargins(0, 0, 0, 0);
+        filterForm->setHorizontalSpacing(6);
+        filterForm->setVerticalSpacing(4);
+        filterForm->setColumnMinimumWidth(0, 84);
+        filterForm->setColumnStretch(1, 1);
+        filterForm->addWidget(new QLabel(QStringLiteral("Filter type"), m_filterOptions), 0, 0);
+        m_filterType = new QComboBox(m_filterOptions);
+        m_filterType->addItem(QStringLiteral("Automatic"), int(FilterType::Auto));
+        m_filterType->addItem(QStringLiteral("Band-pass"), int(FilterType::Bandpass));
+        m_filterType->addItem(QStringLiteral("Band-stop"), int(FilterType::Bandstop));
+        m_filterType->addItem(QStringLiteral("Low-pass"), int(FilterType::Lowpass));
+        m_filterType->addItem(QStringLiteral("High-pass"), int(FilterType::Highpass));
+        m_filterType->setToolTip(QStringLiteral("Filter topology used by the S21 analysis"));
+        filterForm->addWidget(m_filterType, 0, 1);
+        m_filterAutoMarkers = new QCheckBox(QStringLiteral("Auto markers"), m_filterOptions);
+        m_filterAutoMarkers->setToolTip(QStringLiteral("Move M1–M3 to the filter centre and cutoffs after every sweep"));
+        filterForm->addWidget(m_filterAutoMarkers, 1, 0, 1, 2);
+        m_filterPlaceMarkers = new QPushButton(QStringLiteral("Place markers"), m_filterOptions);
+        m_filterPlaceMarkers->setToolTip(QStringLiteral("Place M1–M3 at the filter centre and cutoffs now"));
+        filterForm->addWidget(m_filterPlaceMarkers, 2, 0, 1, 2);
+        g->addWidget(m_filterOptions);
+
         auto *measureHint = new QLabel(
             trx(QStringLiteral("Results are shown under the charts and update with every sweep.")), panel);
         measureHint->setWordWrap(true);
@@ -2999,6 +3118,9 @@ QWidget *MainWindow::buildSidePanel()
         g->addWidget(measureHint);
 
         connect(m_measureMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { updateMeasurePanel(); });
+        connect(m_filterType, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { updateMeasurePanel(); });
+        connect(m_filterAutoMarkers, &QCheckBox::toggled, this, [this](bool) { updateMeasurePanel(); });
+        connect(m_filterPlaceMarkers, &QPushButton::clicked, this, &MainWindow::placeFilterMarkers);
         connect(m_measureVf, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { updateMeasurePanel(); });
         connect(m_measureSwr, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { updateMeasurePanel(); });
         connect(m_measureLength, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) { updateMeasurePanel(); });
@@ -3405,9 +3527,13 @@ QWidget *MainWindow::buildSidePanel()
         m_peS21Offset = addPe(peShared, QStringLiteral("S21 offset (dB)"), 2, -100, 100);
         m_peVf->setValue(0.66);
         auto *peRow = new QHBoxLayout();
+        auto *peAutoBtn = new QPushButton(QStringLiteral("Auto delay"), panel);
+        peAutoBtn->setToolTip(QStringLiteral("Set the active trace's port-extension delay from its phase slope (marker if enabled, else the whole sweep)"));
         auto *peResetBtn = new QPushButton(QStringLiteral("Reset extension"), panel);
+        peRow->addWidget(peAutoBtn, 1);
         peRow->addWidget(peResetBtn, 1);
         g->addLayout(peRow);
+        connect(peAutoBtn, &QPushButton::clicked, this, &MainWindow::autoElectricalDelay);
         auto *peHint = new QLabel(QStringLiteral("Assumes an ideal open/short."), panel);
         peHint->setWordWrap(true);
         g->addWidget(peHint);
@@ -4084,6 +4210,105 @@ void MainWindow::updatePaneData()
 }
 
 // Measure tab: the selected analysis, recomputed after every sweep (WebVNA MeasurePanel).
+void MainWindow::autoElectricalDelay()
+{
+    if (m_data.isEmpty() || m_activeTrace < 0 || m_activeTrace >= m_traces.size())
+        return;
+    const int channel = m_traces[m_activeTrace].channel;
+    QDoubleSpinBox *target = nullptr;
+    if (channel == 0)
+        target = m_peS11Delay;
+    else if (channel == 1)
+        target = m_peS21Delay;
+    else if (channel == 3)
+        target = m_peS22Delay;
+    if (!target)
+        return;   // S12 has no separate port-extension path in the correction model
+
+    const QVector<SweepPoint> data = displayData(m_data, false);
+    if (data.size() < 2)
+        return;
+    QVector<double> phase;
+    phase.reserve(data.size());
+    for (const SweepPoint &p : data)
+        phase << std::arg(channelValue(p, channel));
+    phase = unwrap(phase);
+
+    const bool useMarker = m_activeMarker >= 0 && m_activeMarker < m_markers.size()
+                           && m_markers[m_activeMarker].enabled;
+    double slope = std::numeric_limits<double>::quiet_NaN();
+    if (useMarker) {
+        const int i = nearestIndex(data, m_markers[m_activeMarker].freqHz);
+        const int a = std::max(0, i - 5);
+        const int b = std::min(int(data.size()) - 1, i + 5);
+        const double wA = 2.0 * 3.14159265358979323846 * data[a].freqHz;
+        const double wB = 2.0 * 3.14159265358979323846 * data[b].freqHz;
+        if (b > a && wB != wA)
+            slope = (phase[b] - phase[a]) / (wB - wA);
+    } else {
+        double sw = 0.0, sph = 0.0, sww = 0.0, swph = 0.0;
+        for (int i = 0; i < data.size(); ++i) {
+            const double w = 2.0 * 3.14159265358979323846 * data[i].freqHz;
+            sw += w; sph += phase[i]; sww += w * w; swph += w * phase[i];
+        }
+        const double n = double(data.size());
+        const double denom = n * sww - sw * sw;
+        if (std::abs(denom) > 1e-30)
+            slope = (n * swph - sw * sph) / denom;
+    }
+    if (!std::isfinite(slope))
+        return;
+    const double delay = std::clamp(-slope, -1e-3, 1e-3);
+    target->setValue(delay);
+    applyPortExtensionFromWidgets();
+}
+
+void MainWindow::placeFilterMarkers()
+{
+    if (!m_filterType)
+        return;
+    const QVector<SweepPoint> d = displayData();
+    if (d.isEmpty())
+        return;
+    const FilterResult r = filterAnalysis(d, FilterType(m_filterType->currentData().toInt()));
+    if (!r.ok)
+        return;
+    double f1 = std::numeric_limits<double>::quiet_NaN();
+    double f2 = f1, f3 = f1;
+    switch (r.type) {
+    case FilterType::Bandpass:
+        f1 = r.centerHz; f2 = r.low3; f3 = r.high3; break;
+    case FilterType::Bandstop:
+        f1 = r.notchHz; f2 = r.low3; f3 = r.high3; break;
+    case FilterType::Lowpass:
+        f1 = r.peakHz; f2 = r.high3;
+        if (r.cutoffs.size() > 1) f3 = r.cutoffs.at(1).highHz;
+        break;
+    case FilterType::Highpass:
+        f1 = r.peakHz; f2 = r.low3;
+        if (r.cutoffs.size() > 1) f3 = r.cutoffs.at(1).lowHz;
+        break;
+    default:
+        break;
+    }
+    if (!std::isfinite(f1))
+        f1 = r.peakHz;
+    const auto setMarker = [&](int i, double f) {
+        if (i < 0 || i >= m_markers.size() || !std::isfinite(f) || f <= 0)
+            return;
+        m_markers[i].enabled = true;
+        m_markers[i].freqHz = f;
+        m_markers[i].tracking = -1;
+    };
+    setMarker(0, f1);
+    setMarker(1, f2);
+    setMarker(2, f3);
+    updateMarkers();
+    updateMarkerTable();
+    syncMarkerLines();
+    syncMarkerControls();
+}
+
 void MainWindow::updateMeasurePanel()
 {
     updateMeasurePanel(displayData());
@@ -4094,6 +4319,10 @@ void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
     if (!m_measureView || !m_measureMode)
         return;
     const int mode = m_measureMode->currentData().toInt();
+    if (m_filterOptions)
+        m_filterOptions->setVisible(mode == 4);
+    if (m_filterPlaceMarkers)
+        m_filterPlaceMarkers->setEnabled(mode == 4 && !d.isEmpty());
     if (m_measureVf)
         m_measureVf->setEnabled(mode == 3 || mode == 6);
     if (m_measureUseVfBtn)
@@ -4208,7 +4437,9 @@ void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
         break;
     }
     case 4: {  // filter on S21
-        const FilterResult r = filterAnalysis(d);
+        const FilterType requested = m_filterType
+            ? FilterType(m_filterType->currentData().toInt()) : FilterType::Auto;
+        const FilterResult r = filterAnalysis(d, requested);
         if (!r.ok) {
             text = QStringLiteral("Not enough points.");
             break;
@@ -4218,21 +4449,42 @@ void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
                    .arg(QString::fromLatin1(types[int(r.type)]))
                    .arg(r.insertionLoss, 0, 'f', 2)
                    .arg(fTxt(r.peakHz));
+        if (r.type == FilterType::Bandstop && std::isfinite(r.notchHz))
+            text += QStringLiteral("\nnotch @ %1 (%2 dB)")
+                        .arg(fTxt(r.notchHz))
+                        .arg(r.notchDb, 0, 'f', 1);
         if (r.centerHz > 0)
             text += QStringLiteral("\ncentre %1  ·  bw3 %2  ·  bw6 %3")
                         .arg(fTxt(r.centerHz))
                         .arg(fTxt(r.bw3))
                         .arg(fTxt(r.bw6));
         if (r.q > 0)
-            text += QStringLiteral("\nQ %1").arg(r.q, 0, 'f', 1);
+            text += QStringLiteral("\nQ %1").arg(r.q, 0, 'f', 2);
         if (r.shapeFactor > 0)
             text += QStringLiteral("  ·  60/6 dB shape %1").arg(r.shapeFactor, 0, 'f', 2);
-        if (r.bw60 > 0)
-            text += QStringLiteral("\nbw60 %1").arg(fTxt(r.bw60));
-        if (r.bw3 > 0)
+        for (const FilterCutoff &c : r.cutoffs) {
+            const QString db = QString::number(c.db, 'f', 0);
+            if (std::isfinite(c.lowHz) && std::isfinite(c.highHz))
+                text += QStringLiteral("\n-%1 dB: %2 – %3").arg(db, fTxt(c.lowHz), fTxt(c.highHz));
+            else if (std::isfinite(c.lowHz))
+                text += QStringLiteral("\n-%1 dB: %2").arg(db, fTxt(c.lowHz));
+            else if (std::isfinite(c.highHz))
+                text += QStringLiteral("\n-%1 dB: %2").arg(db, fTxt(c.highHz));
+        }
+        if (std::isfinite(r.rolloffLowOctave) && std::isfinite(r.rolloffLowDecade))
+            text += QStringLiteral("\nroll-off low %1 dB/oct  ·  %2 dB/dec")
+                        .arg(r.rolloffLowOctave, 0, 'f', 1)
+                        .arg(r.rolloffLowDecade, 0, 'f', 1);
+        if (std::isfinite(r.rolloffHighOctave) && std::isfinite(r.rolloffHighDecade))
+            text += QStringLiteral("\nroll-off high %1 dB/oct  ·  %2 dB/dec")
+                        .arg(r.rolloffHighOctave, 0, 'f', 1)
+                        .arg(r.rolloffHighDecade, 0, 'f', 1);
+        if (r.type != FilterType::Bandpass || r.bw3 > 0)
             text += QStringLiteral("\nripple %1 dB  ·  stopband %2 dB")
                         .arg(r.passbandRipple, 0, 'f', 2)
                         .arg(r.stopbandRejection, 0, 'f', 1);
+        if (m_filterAutoMarkers && m_filterAutoMarkers->isChecked())
+            placeFilterMarkers();
         break;
     }
     case 5: {  // crystal on S21
@@ -4850,6 +5102,7 @@ AppSettings MainWindow::captureSettings()
     s.points = m_pointsSpin->value();
     s.mode = m_modeCombo->currentData().toInt();
     s.avg = m_averageCombo->currentData().toInt();
+    s.avgDiscard = m_averageDiscard ? m_averageDiscard->value() : 0;
     s.accumMode = m_accumMode ? m_accumMode->currentData().toInt() : 0;
     s.accumDepth = m_accumDepth ? m_accumDepth->value() : 8;
     s.cwMHz = m_cwSpin->value();
@@ -4886,11 +5139,15 @@ AppSettings MainWindow::captureSettings()
         s.markerTracking[i] = m_markers[i].tracking;
     }
     s.deltaRef = m_deltaRef;
+    s.searchBwLevel = m_searchBwLevel ? m_searchBwLevel->value() : 3.0;
+    s.searchTarget = m_searchTarget ? m_searchTarget->value() : 0.0;
     s.measureMode = m_measureMode ? m_measureMode->currentData().toInt() : 0;
     s.measureVf = m_measureVf ? m_measureVf->value() : 0.66;
     s.measureSwrLimit = m_measureSwr ? m_measureSwr->value() : 2.0;
     s.measureCable = m_measureCable ? m_measureCable->currentData().toInt() : -1;
     s.measureLength = m_measureLength ? m_measureLength->value() : 0.0;
+    s.filterType = m_filterType ? m_filterType->currentData().toInt() : 4;
+    s.filterAutoMarkers = m_filterAutoMarkers && m_filterAutoMarkers->isChecked();
     s.tsFormat = m_tsFormat ? m_tsFormat->currentData().toInt() : 0;
     s.filePrefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty()) ? m_filePrefix->text().trimmed()
                                                                               : QStringLiteral("ZeenkoVNA");
@@ -4950,6 +5207,11 @@ void MainWindow::applySettings(const AppSettings &s)
     const int ai = m_averageCombo->findData(s.avg);
     if (ai >= 0)
         m_averageCombo->setCurrentIndex(ai);
+    if (m_averageDiscard) {
+        const QSignalBlocker b(m_averageDiscard);
+        m_averageDiscard->setEnabled(s.avg > 1);
+        m_averageDiscard->setValue(std::clamp(s.avgDiscard, 0, std::max(0, s.avg - 1)));
+    }
     if (m_accumMode) {
         const QSignalBlocker b(m_accumMode);
         const int mi = m_accumMode->findData(s.accumMode);
@@ -5051,6 +5313,14 @@ void MainWindow::applySettings(const AppSettings &s)
         const QSignalBlocker b(m_deltaButton);
         m_deltaButton->setChecked(m_deltaRef == m_activeMarker);
     }
+    if (m_searchBwLevel) {
+        const QSignalBlocker b(m_searchBwLevel);
+        m_searchBwLevel->setValue(s.searchBwLevel);
+    }
+    if (m_searchTarget) {
+        const QSignalBlocker b(m_searchTarget);
+        m_searchTarget->setValue(s.searchTarget);
+    }
     if (m_measureMode) {
         const int mi = m_measureMode->findData(s.measureMode);
         if (mi >= 0)
@@ -5072,6 +5342,17 @@ void MainWindow::applySettings(const AppSettings &s)
     if (m_measureLength) {
         const QSignalBlocker b(m_measureLength);
         m_measureLength->setValue(s.measureLength);
+    }
+    if (m_filterType) {
+        const int fi = m_filterType->findData(s.filterType);
+        if (fi >= 0) {
+            const QSignalBlocker b(m_filterType);
+            m_filterType->setCurrentIndex(fi);
+        }
+    }
+    if (m_filterAutoMarkers) {
+        const QSignalBlocker b(m_filterAutoMarkers);
+        m_filterAutoMarkers->setChecked(s.filterAutoMarkers);
     }
     if (m_tsFormat) {
         const int fi = m_tsFormat->findData(s.tsFormat);
@@ -7377,6 +7658,7 @@ SweepRequest MainWindow::makeSweepRequest(QString *error) const
     r.stopHz = m_stopSpin->value() * 1e6;
     r.points = m_pointsSpin->value();
     r.avg = m_averageCombo ? std::max(1, m_averageCombo->currentData().toInt()) : 1;
+    r.discard = m_averageDiscard ? std::clamp(m_averageDiscard->value(), 0, r.avg - 1) : 0;
     r.cwHz = m_cwSpin ? m_cwSpin->value() * 1e6 : 0.0;
     r.continuous = m_continuous;   // only the continuous loop may reuse a free-running sweep
     if (m_segmentedSweep) {
@@ -8868,7 +9150,8 @@ void MainWindow::searchMarker()
             }
         } else {
             const QVector<double> v = traceValues(trace, m_traces[ti].channel, fmt);
-            found = searchIndex(v, mode, trackingStartIndex(data, m.freqHz, mode));
+            const double target = m_searchTarget ? m_searchTarget->value() : 0.0;
+            found = searchIndex(v, mode, trackingStartIndex(data, m.freqHz, mode), target);
             if (found >= 0 && found < data.size()) {
                 foundByHz = true;
                 foundHz = data[found].freqHz;
@@ -9057,8 +9340,9 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
                     cache[ti] = traceValues(smoothSweep(data, m_traces[ti].smoothing), m_traces[ti].channel, fmt);
                     cached[ti] = true;
                 }
+                const double drop = m_searchBwLevel ? m_searchBwLevel->value() : 3.0;
                 const BandwidthCrossings bw = bandwidthCrossings(cache[ti], data,
-                                                                 m_traces[ti].fmt == Format::Swr, 3.0);
+                                                                 m_traces[ti].fmt == Format::Swr, drop);
                 if (bw.ok)
                     m.freqHz = mode == SearchMode::BandwidthLower ? bw.lowerHz : bw.upperHz;
                 continue;
@@ -9077,7 +9361,8 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
                 cache[ti] = traceValues(smoothSweep(data, m_traces[ti].smoothing), m_traces[ti].channel, fmt);
                 cached[ti] = true;
             }
-            const int i = searchIndex(cache[ti], mode, from);
+            const double target = m_searchTarget ? m_searchTarget->value() : 0.0;
+            const int i = searchIndex(cache[ti], mode, from, target);
             if (i >= 0 && i < data.size())
                 m.freqHz = data[i].freqHz;
         }
@@ -9111,6 +9396,285 @@ void MainWindow::syncMarkerLines(const QVector<SweepPoint> &data)
     }
     for (ChartPane *p : m_panes)
         p->setMarkers(marks, activeNumber);
+}
+
+void MainWindow::updateMarkerDetail(const QVector<SweepPoint> &data)
+{
+    if (!m_markerDetailTable || !m_markerDetailChannel || !m_markerDetailTitle
+        || !m_markerDetailDelta || !m_markerDetailToggle)
+        return;
+
+    const bool valid = !data.isEmpty() && m_activeMarker >= 0
+                       && m_activeMarker < m_markers.size() && m_markers[m_activeMarker].enabled;
+    if (!valid) {
+        m_markerDetailTable->setRowCount(0);
+        m_markerDetailTable->setVisible(false);
+        m_markerDetailTitle->clear();
+        m_markerDetailDelta->clear();
+        m_markerDetailToggle->setEnabled(false);
+        m_markerDetailChannel->setEnabled(false);
+        m_markerDetailChannel->setVisible(true);
+        return;
+    }
+
+    const MarkerState &marker = m_markers[m_activeMarker];
+    const int markerChannel = (marker.trace >= 0 && marker.trace < m_traces.size())
+                                  ? m_traces[marker.trace].channel : 0;
+    if (m_markerDetailMarker != m_activeMarker || m_markerDetailTrace != marker.trace)
+        m_markerDetailManualChannel = false;
+    m_markerDetailMarker = m_activeMarker;
+    m_markerDetailTrace = marker.trace;
+    int channel = m_markerDetailManualChannel ? m_markerDetailChannel->currentData().toInt()
+                                              : markerChannel;
+    channel = qBound(0, channel, 3);
+    {
+        const QSignalBlocker b(m_markerDetailChannel);
+        const int ci = m_markerDetailChannel->findData(channel);
+        if (ci >= 0)
+            m_markerDetailChannel->setCurrentIndex(ci);
+    }
+
+    const TdrMarkerFrame tdr = tdrMarkersActive()
+        ? makeTdrMarkerFrame(data, currentTdrOptions()) : TdrMarkerFrame();
+    const bool useTdr = tdr.valid;
+    m_markerDetailChannel->setVisible(!useTdr);
+    m_markerDetailChannel->setEnabled(!useTdr);
+    m_markerDetailToggle->setEnabled(true);
+
+    const int idx = nearestIndex(data, marker.freqHz);
+    if (idx < 0 || idx >= data.size())
+        return;
+
+    const bool refEnabled = m_deltaRef >= 0 && m_deltaRef < m_markers.size()
+                            && m_markers[m_deltaRef].enabled;
+    const bool deltaOn = refEnabled;
+    const bool isRef = deltaOn && m_deltaRef == m_activeMarker;
+    const int refIdx = (deltaOn && !isRef)
+                           ? nearestIndex(data, m_markers[m_deltaRef].freqHz) : idx;
+
+    QString titleValue;
+    if (useTdr) {
+        const int pidx = tdr.pointForData(idx);
+        if (pidx >= 0 && pidx < tdr.points.size()) {
+            const TdrPoint &tp = tdr.points.at(pidx);
+            titleValue = tdr.options.xAxis == 0 ? si(tp.t, QStringLiteral("s"))
+                                                : si(tp.dist, QStringLiteral("m"));
+        }
+    } else {
+        titleValue = fmtHz(data[idx].freqHz);
+    }
+    m_markerDetailTitle->setText(QStringLiteral("M%1 · %2").arg(m_activeMarker + 1).arg(titleValue));
+    m_markerDetailDelta->setText(deltaOn ? QStringLiteral("Δ vs M%1").arg(m_deltaRef + 1)
+                                         : QString());
+    m_markerDetailTable->setHorizontalHeaderLabels(
+        {trx(QStringLiteral("Quantity")), trx(QStringLiteral("Value")),
+         deltaOn ? QStringLiteral("Δ vs M%1").arg(m_deltaRef + 1) : QString()});
+    m_markerDetailTable->setColumnHidden(2, !deltaOn);
+
+    struct Row {
+        bool section = false;
+        QString label;
+        QString value;
+        QString delta;
+    };
+    QVector<Row> rows;
+    const QString refText = trx(QStringLiteral("Ref"));
+    const auto addSection = [&](const QString &label) {
+        rows.push_back({true, trx(label), QString(), QString()});
+    };
+    const auto addText = [&](const QString &label, const QString &value, const QString &delta) {
+        rows.push_back({false, label, value, delta});
+    };
+    const auto deltaFor = [&](double v, double rv, Format fmt) -> QString {
+        if (!deltaOn)
+            return QString();
+        if (isRef)
+            return refText;
+        if (!std::isfinite(v) || !std::isfinite(rv))
+            return QStringLiteral("—");
+        return markerValueText(fmt, v - rv);
+    };
+    const auto deltaNumber = [&](double v, double rv, const QString &unit) -> QString {
+        if (!deltaOn)
+            return QString();
+        if (isRef)
+            return refText;
+        if (!std::isfinite(v) || !std::isfinite(rv))
+            return QStringLiteral("—");
+        return si(v - rv, unit);
+    };
+
+    if (useTdr) {
+        addSection(QStringLiteral("TDR"));
+        const int pidx = tdr.pointForData(idx);
+        const int rpidx = tdr.pointForData(refIdx);
+        if (pidx < 0 || pidx >= tdr.points.size() || rpidx < 0 || rpidx >= tdr.points.size()) {
+            addText(trx(QStringLiteral("Response")), QStringLiteral("—"),
+                    deltaOn ? (isRef ? refText : QStringLiteral("—")) : QString());
+        } else {
+            const TdrPoint &ap = tdr.points.at(pidx);
+            const TdrPoint &rp = tdr.points.at(rpidx);
+            addText(trx(QStringLiteral("Distance")), si(ap.dist, QStringLiteral("m")),
+                    deltaNumber(ap.dist, rp.dist, QStringLiteral("m")));
+            addText(trx(QStringLiteral("Time")), si(ap.t, QStringLiteral("s")),
+                    deltaNumber(ap.t, rp.t, QStringLiteral("s")));
+            const double av = tdrDisplayValue(ap, tdr.options);
+            const double rv = tdrDisplayValue(rp, tdr.options);
+            Format responseFormat = Format::Linear;
+            QString responseLabel;
+            switch (tdr.options.yAxis) {
+            case 1:
+                responseFormat = Format::LogMag;
+                responseLabel = trx(QStringLiteral("Response (dB)"));
+                break;
+            case 2:
+                responseFormat = Format::AbsZ;
+                responseLabel = trx(QStringLiteral("Response (Ω)"));
+                break;
+            default:
+                responseFormat = Format::Linear;
+                responseLabel = trx(QStringLiteral("Response (ρ)"));
+                break;
+            }
+            addText(responseLabel, markerValueText(responseFormat, av),
+                    deltaFor(av, rv, responseFormat));
+        }
+    } else {
+        int smoothing = 1;
+        if (marker.trace >= 0 && marker.trace < m_traces.size()
+            && m_traces[marker.trace].channel == channel) {
+            smoothing = m_traces[marker.trace].smoothing;
+        } else {
+            for (int ti = 0; ti < m_traces.size(); ++ti) {
+                if (m_traces[ti].chart >= 0 && m_traces[ti].channel == channel) {
+                    smoothing = m_traces[ti].smoothing;
+                    break;
+                }
+            }
+        }
+        const QVector<SweepPoint> detailData = smoothSweep(data, smoothing);
+        const SweepPoint &pointA = detailData.at(idx);
+        const SweepPoint &pointR = detailData.at(refIdx);
+        const bool reflection = (channel == 0 || channel == 3);
+        const Complex sa = channelValue(pointA, channel);
+        const Complex sr = channelValue(pointR, channel);
+        const double fa = pointA.freqHz;
+        const double fr = pointR.freqHz;
+        const QString chan = channelLabel(channel);
+        const QVector<double> delays = traceValues(detailData, channel, Format::Delay);
+        const double delayA = delays.value(idx, std::numeric_limits<double>::quiet_NaN());
+        const double delayR = delays.value(refIdx, std::numeric_limits<double>::quiet_NaN());
+        const auto addFmt = [&](const QString &label, Format fmt) {
+            const double v = formatValue(fmt, sa, fa, reflection);
+            const double rv = formatValue(fmt, sr, fr, reflection);
+            addText(trx(label), markerValueText(fmt, v), deltaFor(v, rv, fmt));
+        };
+        const auto addLC = [&](const QString &label, bool parallel) {
+            Format xf, lf, cf;
+            if (reflection) {
+                if (parallel) { xf = Format::Xp; lf = Format::Lp; cf = Format::Cp; }
+                else { xf = Format::X; lf = Format::L; cf = Format::C; }
+            } else {
+                if (parallel) { xf = Format::TxShuntX; lf = Format::TxShuntL; cf = Format::TxShuntC; }
+                else { xf = Format::TxSeriesX; lf = Format::TxSeriesL; cf = Format::TxSeriesC; }
+            }
+            const double xa = formatValue(xf, sa, fa, reflection);
+            const double xr = formatValue(xf, sr, fr, reflection);
+            QString value = QStringLiteral("—");
+            if (std::isfinite(xa)) {
+                const bool inductive = xa >= 0;
+                value = markerValueText(inductive ? lf : cf,
+                                        formatValue(inductive ? lf : cf, sa, fa, reflection));
+            }
+            QString delta;
+            if (deltaOn) {
+                if (isRef) {
+                    delta = refText;
+                } else if (std::isfinite(xa) && std::isfinite(xr) && ((xa >= 0) == (xr >= 0))) {
+                    const Format useFmt = (xa >= 0) ? lf : cf;
+                    const double v = formatValue(useFmt, sa, fa, reflection);
+                    const double rv = formatValue(useFmt, sr, fr, reflection);
+                    delta = deltaFor(v, rv, useFmt);
+                } else {
+                    delta = QStringLiteral("—");
+                }
+            }
+            addText(trx(label), value, delta);
+        };
+
+        addSection(QStringLiteral("General"));
+        addText(trx(QStringLiteral("Frequency")), fmtHz(fa), deltaNumber(fa, fr, QStringLiteral("Hz")));
+        const double lambdaA = fa > 0 ? 299792458.0 / fa
+                                      : std::numeric_limits<double>::quiet_NaN();
+        const double lambdaR = fr > 0 ? 299792458.0 / fr
+                                      : std::numeric_limits<double>::quiet_NaN();
+        addText(trx(QStringLiteral("Wavelength")), si(lambdaA, QStringLiteral("m")),
+                deltaNumber(lambdaA, lambdaR, QStringLiteral("m")));
+
+        if (reflection) {
+            addSection(QStringLiteral("Reflection"));
+            addFmt(QStringLiteral("|%1|").arg(chan), Format::Linear);
+            addFmt(QStringLiteral("Return loss"), Format::ReturnLoss);
+            addFmt(QStringLiteral("VSWR"), Format::Swr);
+            addFmt(QStringLiteral("Mismatch loss"), Format::MismatchLoss);
+            addFmt(QStringLiteral("Phase"), Format::Phase);
+            addText(trx(QStringLiteral("Group delay")), markerValueText(Format::Delay, delayA),
+                    deltaFor(delayA, delayR, Format::Delay));
+            addSection(QStringLiteral("Impedance"));
+            addFmt(QStringLiteral("R"), Format::R);
+            addFmt(QStringLiteral("X"), Format::X);
+            addFmt(QStringLiteral("|Z|"), Format::AbsZ);
+            addFmt(QStringLiteral("Z angle"), Format::ZPhase);
+            addFmt(QStringLiteral("Q"), Format::Q);
+            addLC(QStringLiteral("Series L/C"), false);
+            addSection(QStringLiteral("Parallel equivalent"));
+            addFmt(QStringLiteral("Parallel R"), Format::Rp);
+            addFmt(QStringLiteral("Parallel X"), Format::Xp);
+            addLC(QStringLiteral("Parallel L/C"), true);
+            addSection(QStringLiteral("Admittance"));
+            addFmt(QStringLiteral("G"), Format::G);
+            addFmt(QStringLiteral("B"), Format::B);
+            addFmt(QStringLiteral("|Y|"), Format::AbsY);
+        } else {
+            addSection(QStringLiteral("Transmission"));
+            addFmt(QStringLiteral("Gain"), Format::S21Gain);
+            addFmt(QStringLiteral("|%1|").arg(chan), Format::Linear);
+            addFmt(QStringLiteral("Phase"), Format::Phase);
+            addText(trx(QStringLiteral("Group delay")), markerValueText(Format::Delay, delayA),
+                    deltaFor(delayA, delayR, Format::Delay));
+            addSection(QStringLiteral("Series impedance"));
+            addFmt(QStringLiteral("Series R"), Format::TxSeriesR);
+            addFmt(QStringLiteral("Series X"), Format::TxSeriesX);
+            addFmt(QStringLiteral("Series |Z|"), Format::TxSeriesAbsZ);
+            addLC(QStringLiteral("Series L/C"), false);
+            addSection(QStringLiteral("Shunt impedance"));
+            addFmt(QStringLiteral("Shunt R"), Format::TxShuntR);
+            addFmt(QStringLiteral("Shunt X"), Format::TxShuntX);
+            addFmt(QStringLiteral("Shunt |Z|"), Format::TxShuntAbsZ);
+            addLC(QStringLiteral("Shunt L/C"), true);
+        }
+    }
+
+    m_markerDetailTable->setRowCount(rows.size());
+    for (int r = 0; r < rows.size(); ++r) {
+        const Row &row = rows.at(r);
+        auto *label = new QTableWidgetItem(row.label);
+        if (row.section) {
+            QFont f = label->font();
+            f.setBold(true);
+            label->setFont(f);
+        }
+        m_markerDetailTable->setItem(r, 0, label);
+        m_markerDetailTable->setItem(r, 1, new QTableWidgetItem(row.value));
+        m_markerDetailTable->setItem(r, 2, new QTableWidgetItem(row.delta));
+    }
+    m_markerDetailTable->resizeRowsToContents();
+    int height = m_markerDetailTable->horizontalHeader()->height()
+                 + 2 * m_markerDetailTable->frameWidth() + 4;
+    for (int r = 0; r < rows.size(); ++r)
+        height += m_markerDetailTable->rowHeight(r);
+    m_markerDetailTable->setFixedHeight(std::clamp(height, 80, 560));
+    m_markerDetailTable->setVisible(m_markerDetailExpanded);
 }
 
 void MainWindow::updateMarkerTable()
@@ -9187,6 +9751,7 @@ void MainWindow::updateMarkerTable(const QVector<SweepPoint> &data)
     if (data.isEmpty()) {
         if (m_markerSummary)
             m_markerSummary->clear();
+        updateMarkerDetail(data);
         return;
     }
 
@@ -9310,4 +9875,5 @@ void MainWindow::updateMarkerTable(const QVector<SweepPoint> &data)
             m_markerSummary->setText(html);
         }
     }
+    updateMarkerDetail(data);
 }

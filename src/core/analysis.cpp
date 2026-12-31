@@ -10,11 +10,41 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 }
 
-int searchIndex(const QVector<double> &values, SearchMode mode, int from)
+int searchIndex(const QVector<double> &values, SearchMode mode, int from, double target)
 {
     const int n = values.size();
     if (!n)
         return 0;
+    if (mode == SearchMode::PeakNext) {
+        const int cur = std::clamp(from, 0, n - 1);
+        const double current = values[cur];
+        int best = -1;
+        for (int i = 1; i + 1 < n; ++i) {
+            if (values[i] > values[i - 1] && values[i] >= values[i + 1]
+                && values[i] < current - 1e-12
+                && (best < 0 || values[i] > values[best]))
+                best = i;
+        }
+        return best >= 0 ? best : cur;
+    }
+    if (mode == SearchMode::TargetLeft || mode == SearchMode::TargetRight) {
+        const int cur = std::clamp(from, 0, n - 1);
+        if (!std::isfinite(target) || n < 2)
+            return cur;
+        const int dir = (mode == SearchMode::TargetRight) ? 1 : -1;
+        for (int i = cur; i + dir >= 0 && i + dir < n; i += dir) {
+            const double a = values[i], b = values[i + dir];
+            if (!std::isfinite(a) || !std::isfinite(b))
+                continue;
+            if (a == target)
+                return i;
+            if (b == target)
+                return i + dir;
+            if ((a - target) * (b - target) < 0.0)
+                return std::abs(a - target) < std::abs(b - target) ? i : i + dir;
+        }
+        return cur;
+    }
     if (mode == SearchMode::Max || mode == SearchMode::Min) {
         int best = 0;
         for (int i = 1; i < n; ++i)
@@ -225,6 +255,7 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
 
     double unit = 1.0;
     enum Fmt { RI, MA, DB } fmt = RI;
+    QString parameter = QStringLiteral("S");
     auto toComplex = [&](const QStringList &tokens, int i, bool *valid = nullptr) -> Complex {
         bool firstOk = false, secondOk = false;
         const double a = tokens[i].toDouble(&firstOk);
@@ -246,7 +277,8 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
     static const QRegularExpression separators(QStringLiteral("[\\s,]+"));
     bool allRowsHaveReverse = true;
-    bool repeatedFrequency = false;
+    bool ordered = true;
+    int expectedDataCount = -1;
     for (const QString &raw : text.split(QLatin1Char('\n'))) {
         const auto comment = raw.indexOf(QLatin1Char('!'));
         const QString line = (comment < 0 ? raw : raw.left(comment)).trimmed();
@@ -263,38 +295,64 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
                 else if (u == QLatin1String("RI")) fmt = RI;
                 else if (u == QLatin1String("MA")) fmt = MA;
                 else if (u == QLatin1String("DB")) fmt = DB;
+                else if (u == QLatin1String("S") || u == QLatin1String("Y")
+                         || u == QLatin1String("Z") || u == QLatin1String("G")
+                         || u == QLatin1String("H"))
+                    parameter = u;
             }
             continue;
         }
         const QStringList tok = line.split(separators, Qt::SkipEmptyParts);
-        if (tok.size() < 3)
-            continue;
-        bool ok = false;
-        const double f = tok[0].toDouble(&ok) * unit;
-        if (!ok)
-            continue;
-        if (!std::isfinite(f) || f < 0 || (!out->isEmpty() && f < out->last().freqHz)) {
+        if (tok.size() < 3 || ((tok.size() - 1) & 1) != 0) {
             if (error)
-                *error = QStringLiteral("Touchstone frequencies must be finite, nonnegative, and ordered.");
+                *error = QStringLiteral("Touchstone data row is not frequency plus complex pairs.");
             out->clear();
             return false;
         }
-        repeatedFrequency = repeatedFrequency || (!out->isEmpty() && f == out->last().freqHz);
+        const int dataCount = tok.size() - 1;
+        if (dataCount != 2 && dataCount != 4 && dataCount != 8) {
+            if (error)
+                *error = QStringLiteral("Touchstone supports S1P or S2P data only.");
+            out->clear();
+            return false;
+        }
+        if (expectedDataCount < 0)
+            expectedDataCount = dataCount;
+        else if (dataCount != expectedDataCount) {
+            if (error)
+                *error = QStringLiteral("Touchstone rows have inconsistent numbers of S-parameters.");
+            out->clear();
+            return false;
+        }
+        bool ok = false;
+        const double f = tok[0].toDouble(&ok) * unit;
+        if (!ok || !std::isfinite(f) || f < 0) {
+            if (error)
+                *error = QStringLiteral("Touchstone frequencies must be finite and nonnegative.");
+            out->clear();
+            return false;
+        }
+        if (!out->isEmpty() && f < out->last().freqHz)
+            ordered = false;
         SweepPoint p;
         p.freqHz = f;
-        p.s11 = toComplex(tok, 1);
-        if (tok.size() >= 5)
-            p.s21 = toComplex(tok, 3);
-        bool s12Ok = false, s22Ok = false;
-        if (tok.size() >= 9) {
-            const Complex s12 = toComplex(tok, 5, &s12Ok);
-            const Complex s22 = toComplex(tok, 7, &s22Ok);
-            if (s12Ok && s22Ok) {
-                p.s12 = s12;
-                p.s22 = s22;
-            }
+        bool s11Ok = false, s21Ok = false, s12Ok = false, s22Ok = false;
+        p.s11 = toComplex(tok, 1, &s11Ok);
+        p.s21 = dataCount >= 4 ? toComplex(tok, 3, &s21Ok) : Complex(0.0, 0.0);
+        if (dataCount >= 8) {
+            p.s12 = toComplex(tok, 5, &s12Ok);
+            p.s22 = toComplex(tok, 7, &s22Ok);
+        } else {
+            p.s12 = Complex(0.0, 0.0);
+            p.s22 = Complex(0.0, 0.0);
         }
-        allRowsHaveReverse = allRowsHaveReverse && s12Ok && s22Ok;
+        if (!s11Ok || (dataCount >= 4 && !s21Ok) || (dataCount >= 8 && (!s12Ok || !s22Ok))) {
+            if (error)
+                *error = QStringLiteral("Touchstone data row contains an invalid S-parameter value.");
+            out->clear();
+            return false;
+        }
+        allRowsHaveReverse = allRowsHaveReverse && dataCount >= 8 && s12Ok && s22Ok;
         out->append(p);
     }
     if (out->isEmpty()) {
@@ -302,8 +360,21 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
             *error = QStringLiteral("No data lines found.");
         return false;
     }
+    if (parameter != QStringLiteral("S")) {
+        if (error)
+            *error = QStringLiteral("Only Touchstone S-parameter files are supported.");
+        out->clear();
+        return false;
+    }
+    if (!ordered)
+        std::sort(out->begin(), out->end(),
+                  [](const SweepPoint &a, const SweepPoint &b) { return a.freqHz < b.freqHz; });
     // ZeenkoVNA also exports CW captures, where every sample has the same frequency.
-    if (repeatedFrequency && out->first().freqHz != out->last().freqHz) {
+    bool duplicate = false;
+    for (int i = 1; i < out->size(); ++i)
+        if (out->at(i).freqHz == out->at(i - 1).freqHz)
+            duplicate = true;
+    if (duplicate && out->first().freqHz != out->last().freqHz) {
         if (error)
             *error = QStringLiteral("Touchstone sweep contains duplicate frequency points.");
         out->clear();
@@ -527,65 +598,165 @@ AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThresho
     return a;
 }
 
-FilterResult filterAnalysis(const QVector<SweepPoint> &data)
+FilterResult filterAnalysis(const QVector<SweepPoint> &data, FilterType requested)
 {
     FilterResult r;
-    if (data.size() < 3)
+    const int n = data.size();
+    if (n < 3)
         return r;
     QVector<double> db;
-    db.reserve(data.size());
+    db.reserve(n);
     for (const SweepPoint &p : data)
         db << 20.0 * std::log10(std::max(std::abs(p.s21), 1e-12));
     const int pk = searchIndex(db, SearchMode::Max);
     const int mn = searchIndex(db, SearchMode::Min);
     const double peakDb = db[pk];
-    // First crossing of `level` walking from `from` in direction `dir`.
+    const double minDb = db[mn];
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    auto edge = [&](double level, int dir, int from) -> double {
-        for (int i = from; i + dir >= 0 && i + dir < db.size(); i += dir) {
-            if (db[i + dir] < level)
-                return dir < 0 ? crossingFreq(data, db, i - 1, level) : crossingFreq(data, db, i, level);
+
+    // First crossing of `level` walking from `from` in direction `dir`.
+    auto cross = [&](int from, int dir, double level) -> double {
+        for (int i = from; i + dir >= 0 && i + dir < n; i += dir) {
+            const double a = db[i], b = db[i + dir];
+            if (!std::isfinite(a) || !std::isfinite(b))
+                continue;
+            if ((a - level) * (b - level) <= 0.0) {
+                const double dv = b - a;
+                const double t = std::abs(dv) > 1e-30 ? (level - a) / dv : 0.0;
+                return data[i].freqHz + t * (data[i + dir].freqHz - data[i].freqHz);
+            }
         }
         return nan;
     };
-    const double l3 = edge(peakDb - 3.0, -1, pk), h3 = edge(peakDb - 3.0, 1, pk);
-    const double l6 = edge(peakDb - 6.0, -1, pk), h6 = edge(peakDb - 6.0, 1, pk);
-    const double l60 = edge(peakDb - 60.0, -1, pk), h60 = edge(peakDb - 60.0, 1, pk);
+    // Band-stop edges: the region below `level` may be a single notch. Use the first and
+    // last points below the level and interpolate the two boundaries.
+    auto dipEdges = [&](double level) -> QPair<double, double> {
+        int first = -1, last = -1;
+        for (int i = 0; i < n; ++i) {
+            if (std::isfinite(db[i]) && db[i] < level) {
+                if (first < 0)
+                    first = i;
+                last = i;
+            }
+        }
+        if (first < 0)
+            return {nan, nan};
+        const double lo = first > 0 ? crossingFreq(data, db, first - 1, level) : data[first].freqHz;
+        const double hi = last + 1 < n ? crossingFreq(data, db, last, level) : data[last].freqHz;
+        return {lo, hi};
+    };
 
-    r.type = FilterType::Bandpass;
-    if (std::isnan(l3) && !std::isnan(h3))
-        r.type = FilterType::Lowpass;
-    else if (std::isnan(h3) && !std::isnan(l3))
-        r.type = FilterType::Highpass;
-    else if (std::isnan(l3) && std::isnan(h3) && peakDb - db[mn] > 10.0 && mn > 0 && mn < db.size() - 1)
-        r.type = FilterType::Bandstop;
+    FilterType type = requested;
+    if (type == FilterType::Auto) {
+        const double l3 = cross(pk, -1, peakDb - 3.0);
+        const double h3 = cross(pk, 1, peakDb - 3.0);
+        bool leftPass = false, rightPass = false;
+        if (peakDb - minDb > 10.0 && mn > 0 && mn < n - 1) {
+            for (int i = 0; i < mn; ++i)
+                if (db[i] >= peakDb - 3.0) { leftPass = true; break; }
+            for (int i = mn + 1; i < n; ++i)
+                if (db[i] >= peakDb - 3.0) { rightPass = true; break; }
+        }
+        if (leftPass && rightPass)
+            type = FilterType::Bandstop;
+        else if (std::isnan(l3) && !std::isnan(h3))
+            type = FilterType::Lowpass;
+        else if (!std::isnan(l3) && std::isnan(h3))
+            type = FilterType::Highpass;
+        else
+            type = FilterType::Bandpass;
+    }
 
+    r.type = type;
     r.peakHz = data[pk].freqHz;
     r.peakDb = peakDb;
     r.insertionLoss = -peakDb;
-    if (!std::isnan(l3) && !std::isnan(h3)) {
-        r.low3 = l3;
-        r.high3 = h3;
-        r.bw3 = h3 - l3;
-        r.centerHz = std::sqrt(l3 * h3);
+    if (type == FilterType::Bandstop) {
+        r.notchHz = data[mn].freqHz;
+        r.notchDb = minDb;
     }
-    if (!std::isnan(l6) && !std::isnan(h6))
-        r.bw6 = h6 - l6;
-    if (!std::isnan(l60) && !std::isnan(h60))
-        r.bw60 = h60 - l60;
-    if (r.centerHz > 0 && r.bw3 > 0)
-        r.q = r.centerHz / r.bw3;
-    if (r.bw6 > 0 && r.bw60 > 0)
+
+    for (double att : {3.0, 6.0, 10.0, 20.0, 60.0}) {
+        FilterCutoff c;
+        c.db = att;
+        const double level = peakDb - att;
+        if (type == FilterType::Bandpass) {
+            c.lowHz = cross(pk, -1, level);
+            c.highHz = cross(pk, 1, level);
+        } else if (type == FilterType::Lowpass) {
+            c.lowHz = nan;
+            c.highHz = cross(pk, 1, level);
+        } else if (type == FilterType::Highpass) {
+            c.lowHz = cross(pk, -1, level);
+            c.highHz = nan;
+        } else {
+            const QPair<double, double> e = dipEdges(level);
+            c.lowHz = e.first;
+            c.highHz = e.second;
+        }
+        r.cutoffs << c;
+    }
+
+    const auto cutoff = [&](int i) -> FilterCutoff {
+        return i >= 0 && i < r.cutoffs.size() ? r.cutoffs.at(i) : FilterCutoff{};
+    };
+    r.low3 = cutoff(0).lowHz;
+    r.high3 = cutoff(0).highHz;
+    const auto span = [&](int i) -> double {
+        const FilterCutoff c = cutoff(i);
+        return std::isfinite(c.lowHz) && std::isfinite(c.highHz) && c.highHz > c.lowHz
+                   ? c.highHz - c.lowHz : 0.0;
+    };
+    r.bw3 = span(0);
+    r.bw6 = span(1);
+    r.bw60 = span(4);
+    if (type == FilterType::Bandpass) {
+        if (std::isfinite(r.low3) && std::isfinite(r.high3) && r.low3 > 0 && r.high3 > 0)
+            r.centerHz = std::sqrt(r.low3 * r.high3);
+        if (r.centerHz > 0 && r.bw3 > 0)
+            r.q = r.centerHz / r.bw3;
+    } else if (type == FilterType::Bandstop) {
+        r.centerHz = r.notchHz;
+        if (r.centerHz > 0 && r.bw3 > 0)
+            r.q = r.centerHz / r.bw3;
+    }
+    if ((type == FilterType::Bandpass || type == FilterType::Bandstop) && r.bw6 > 0 && r.bw60 > 0)
         r.shapeFactor = r.bw60 / r.bw6;
-    if (r.type == FilterType::Lowpass)
-        r.low3 = nan;
-    if (r.bw3 > 0 && std::isfinite(r.low3) && std::isfinite(r.high3)) {
+
+    // Roll-off from the -10 dB and -20 dB points (a decade apart in attenuation).
+    const auto rolloff = [&](double f10, double f20, double *octave, double *decade) {
+        if (!(std::isfinite(f10) && std::isfinite(f20) && f10 > 0 && f20 > 0))
+            return;
+        const double ratio = (f10 > f20) ? f10 / f20 : f20 / f10;
+        if (!(ratio > 0) || std::abs(std::log10(ratio)) < 1e-12)
+            return;
+        *decade = 10.0 / std::log10(ratio);
+        *octave = *decade * std::log10(2.0);
+    };
+    rolloff(cutoff(2).lowHz, cutoff(3).lowHz, &r.rolloffLowOctave, &r.rolloffLowDecade);
+    rolloff(cutoff(2).highHz, cutoff(3).highHz, &r.rolloffHighOctave, &r.rolloffHighDecade);
+
+    // Pass-band ripple and stop-band rejection. The definitions follow the filter topology:
+    // a band-pass is measured inside its -3 dB window, a low/high-pass on its pass side, and
+    // a band-stop by the depth of its notch.
+    if (type == FilterType::Bandstop) {
+        if (std::isfinite(minDb))
+            r.stopbandRejection = peakDb - minDb;
+    } else {
         double inMax = -std::numeric_limits<double>::infinity();
         double inMin = std::numeric_limits<double>::infinity();
         double outMax = -std::numeric_limits<double>::infinity();
-        for (int i = 0; i < data.size(); ++i) {
+        for (int i = 0; i < n; ++i) {
             const double f = data[i].freqHz;
-            if (f >= r.low3 && f <= r.high3) {
+            bool pass = false;
+            if (type == FilterType::Bandpass)
+                pass = std::isfinite(r.low3) && std::isfinite(r.high3)
+                       && f >= r.low3 && f <= r.high3;
+            else if (type == FilterType::Lowpass)
+                pass = std::isfinite(r.high3) && f <= r.high3;
+            else if (type == FilterType::Highpass)
+                pass = std::isfinite(r.low3) && f >= r.low3;
+            if (pass) {
                 inMax = std::max(inMax, db[i]);
                 inMin = std::min(inMin, db[i]);
             } else {
@@ -597,6 +768,7 @@ FilterResult filterAnalysis(const QVector<SweepPoint> &data)
         if (std::isfinite(outMax))
             r.stopbandRejection = peakDb - outMax;
     }
+
     r.ok = true;
     return r;
 }

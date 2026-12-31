@@ -238,7 +238,10 @@ private:
     void updateMarkers();
     void updateMarkers(const QVector<SweepPoint> &data);
     void updateMarkerTable();
+    void placeFilterMarkers();
+    void autoElectricalDelay();
     void updateMarkerTable(const QVector<SweepPoint> &data);
+    void updateMarkerDetail(const QVector<SweepPoint> &data);
     void syncMarkerLines();
     void syncMarkerLines(const QVector<SweepPoint> &data);
     void updateMeasurePanel();
@@ -430,6 +433,7 @@ private:
     QComboBox *m_pointsPreset = nullptr;
     QComboBox *m_modeCombo = nullptr;
     QComboBox *m_averageCombo = nullptr;
+    QSpinBox *m_averageDiscard = nullptr;
     QComboBox *m_accumMode = nullptr;
     QSpinBox *m_accumDepth = nullptr;
     QPushButton *m_accumResetBtn = nullptr;
@@ -481,7 +485,14 @@ private:
     // marker
     QTableWidget *m_markerTable = nullptr;
     QLabel *m_markerSummary = nullptr;     // compact readout of the active marker (Markers panel)
+    QTableWidget *m_markerDetailTable = nullptr;
+    QToolButton *m_markerDetailToggle = nullptr;
+    QLabel *m_markerDetailTitle = nullptr;
+    QLabel *m_markerDetailDelta = nullptr;
+    QComboBox *m_markerDetailChannel = nullptr;
     QComboBox *m_searchCombo = nullptr;
+    QDoubleSpinBox *m_searchBwLevel = nullptr;
+    QDoubleSpinBox *m_searchTarget = nullptr;
     QPushButton *m_deltaButton = nullptr;
     QVector<QToolButton *> m_markerButtons;
     QCheckBox *m_markerEnabled = nullptr;
@@ -489,9 +500,17 @@ private:
     QComboBox *m_markerTraceCombo = nullptr;
     QComboBox *m_trackingCombo = nullptr;
     QLabel *m_markerDeltaLabel = nullptr;
+    int m_markerDetailMarker = -1;
+    int m_markerDetailTrace = -1;
+    bool m_markerDetailManualChannel = false;
+    bool m_markerDetailExpanded = true;
     QVector<int> m_rowToMarker;
     // measure
     QComboBox *m_measureMode = nullptr;
+    QWidget *m_filterOptions = nullptr;
+    QComboBox *m_filterType = nullptr;
+    QCheckBox *m_filterAutoMarkers = nullptr;
+    QPushButton *m_filterPlaceMarkers = nullptr;
     QDoubleSpinBox *m_measureVf = nullptr;
     QDoubleSpinBox *m_measureSwr = nullptr;
     QComboBox *m_measureCable = nullptr;

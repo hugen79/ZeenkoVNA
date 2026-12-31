@@ -31,6 +31,7 @@ struct SweepRequest {
     int points = 101;
     int mode = 0;   // 0 = linear, 1 = logarithmic, 2 = CW (zero span), 3 = custom segments
     int avg = 1;    // software averaging passes
+    int discard = 0; // discard this many samples farthest from the mean per point
     double cwHz = 0.0;
     // mode 3 / segmented sweep: sorted by the planner; startHz/stopHz/points are derived from this.
     QVector<SweepSegment> segments;
