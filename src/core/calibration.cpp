@@ -180,6 +180,27 @@ bool calDataIsWellFormed(const CalData &cal, QString *error)
     return true;
 }
 
+double residualDirectivityDb(const CalData &cal, const ErrorTerms &terms)
+{
+    if (!terms.valid || cal.freqs.isEmpty())
+        return std::numeric_limits<double>::quiet_NaN();
+    const QVector<Complex> *raw = nullptr;
+    if (cal.load.size() == cal.freqs.size())
+        raw = &cal.load;
+    else if (cal.stdLoad.size() == cal.freqs.size())
+        raw = &cal.stdLoad;
+    if (!raw || terms.e00.size() != cal.freqs.size() || terms.e11.size() != cal.freqs.size()
+        || terms.T.size() != cal.freqs.size())
+        return std::numeric_limits<double>::quiet_NaN();
+    double worst = 0.0;
+    for (int i = 0; i < cal.freqs.size(); ++i) {
+        const Complex got = correctS11(raw->at(i), terms.e00[i], terms.e11[i], terms.T[i]);
+        const Complex ideal = kitGamma(cal.kit, Std::Load, cal.freqs[i]);
+        worst = std::max(worst, std::abs(got - ideal));
+    }
+    return 20.0 * std::log10(std::max(worst, 1e-15));
+}
+
 ErrorTerms computeErrorTerms(const CalData &cal)
 {
     ErrorTerms t;

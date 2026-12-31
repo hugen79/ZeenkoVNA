@@ -354,15 +354,16 @@ SwrBand swrBand(const QVector<SweepPoint> &data, double threshold)
     return r;
 }
 
-QVector<Resonance> resonances(const QVector<SweepPoint> &data, int maxCount)
+QVector<Resonance> resonances(const QVector<SweepPoint> &data, int maxCount, int channel)
 {
     QVector<Resonance> out;
     if (data.size() < 2)
         return out;
     QVector<Complex> z;
     z.reserve(data.size());
+    const bool reflection = (channel == 0 || channel == 3);
     for (const SweepPoint &p : data)
-        z << impedance(p.s11, true);  // S11 -> load impedance
+        z << impedance(channelValue(p, channel), reflection);
     for (int i = 0; i + 1 < z.size(); ++i) {
         if (maxCount > 0 && out.size() >= maxCount)
             break;
@@ -391,6 +392,139 @@ int trackingStartIndex(const QVector<SweepPoint> &data, double markerHz, SearchM
     if (mode == SearchMode::PeakRight || mode == SearchMode::ValleyRight)
         return std::max(0, cur - 1);
     return cur;
+}
+
+BandwidthCrossings bandwidthCrossings(const QVector<double> &values, const QVector<SweepPoint> &data,
+                                      bool searchMinimum, double dropDb)
+{
+    BandwidthCrossings out;
+    const int n = std::min(values.size(), data.size());
+    if (n < 3)
+        return out;
+    int extreme = 0;
+    bool found = false;
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(values[i]))
+            continue;
+        if (!found || (searchMinimum ? values[i] < values[extreme] : values[i] > values[extreme])) {
+            extreme = i;
+            found = true;
+        }
+    }
+    if (!found)
+        return out;
+    const double level = searchMinimum ? values[extreme] + dropDb : values[extreme] - dropDb;
+    auto crossing = [&](int from, int dir) -> double {
+        for (int i = from; i + dir >= 0 && i + dir < n; i += dir) {
+            const int j = i + dir;
+            const double a = values[i], b = values[j];
+            if (!std::isfinite(a) || !std::isfinite(b))
+                continue;
+            if (a == level)
+                return data[i].freqHz;
+            if ((a - level) * (b - level) < 0.0) {
+                const double t = (level - a) / (b - a);
+                return data[i].freqHz + t * (data[j].freqHz - data[i].freqHz);
+            }
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    };
+    const double lo = crossing(extreme, -1);
+    const double hi = crossing(extreme, 1);
+    if (std::isfinite(lo) && std::isfinite(hi) && hi > lo) {
+        out.ok = true;
+        out.lowerHz = lo;
+        out.upperHz = hi;
+    }
+    return out;
+}
+
+double resonanceFrequency(const QVector<SweepPoint> &data, int channel, double nearHz)
+{
+    const QVector<Resonance> rs = resonances(data, 0, channel);
+    if (rs.isEmpty())
+        return 0.0;
+    if (nearHz <= 0.0)
+        return rs.first().f;
+    double best = rs.first().f;
+    for (const Resonance &r : rs)
+        if (std::abs(r.f - nearHz) < std::abs(best - nearHz))
+            best = r.f;
+    return best;
+}
+
+const QVector<CableType> &commonCables()
+{
+    static const QVector<CableType> cables = {
+        {QStringLiteral("RG-58 C/U"), 0.66, 50, 16.0},
+        {QStringLiteral("RG-58 (foam)"), 0.79, 50, 13.5},
+        {QStringLiteral("RG-59"), 0.66, 75, 11.5},
+        {QStringLiteral("RG-6"), 0.83, 75, 6.6},
+        {QStringLiteral("RG-8X"), 0.82, 50, 10.5},
+        {QStringLiteral("RG-213"), 0.66, 50, 7.0},
+        {QStringLiteral("RG-316"), 0.695, 50, 26.0},
+        {QStringLiteral("RG-174"), 0.66, 50, 30.0},
+        {QStringLiteral("LMR-240"), 0.84, 50, 8.5},
+        {QStringLiteral("LMR-400"), 0.85, 50, 3.9},
+        {QStringLiteral("LMR-600"), 0.87, 50, 2.5},
+        {QStringLiteral("Belden 9913"), 0.84, 50, 4.0},
+        {QStringLiteral("Hardline 1/2\""), 0.88, 50, 2.2},
+        {QStringLiteral("Semi-rigid 0.141\""), 0.695, 50, 13.0},
+        {QStringLiteral("Ladder line 450 Ω"), 0.91, 450, 1.5},
+        {QStringLiteral("Vacuum / air line"), 1.0, 50, 0.5},
+    };
+    return cables;
+}
+
+double cableLossEstimate(const CableType &cable, double lengthMetres, double frequencyHz)
+{
+    if (!(lengthMetres > 0) || !(frequencyHz > 0))
+        return 0.0;
+    const double scale = std::sqrt(frequencyHz / 100e6);
+    return cable.lossPer100mAt100MHz * scale * lengthMetres / 100.0;
+}
+
+double cableVelocityFactor(double physicalLengthMetres, double roundTripDelaySeconds)
+{
+    if (!(physicalLengthMetres > 0) || !(roundTripDelaySeconds > 0))
+        return 0.0;
+    return 2.0 * physicalLengthMetres / (roundTripDelaySeconds * SPEED_OF_LIGHT);
+}
+
+AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThreshold, double z0)
+{
+    AntennaResult a;
+    if (data.size() < 3)
+        return a;
+    QVector<double> swrValues;
+    swrValues.reserve(data.size());
+    int minIndex = 0;
+    for (int i = 0; i < data.size(); ++i) {
+        const double s = swr(data[i].s11);
+        swrValues << s;
+        if (s < swrValues[minIndex])
+            minIndex = i;
+    }
+    a.ok = true;
+    a.minSwr = swrValues[minIndex];
+    a.minSwrHz = data[minIndex].freqHz;
+    a.zAtMinSwr = impedance(data[minIndex].s11, true, z0);
+    a.returnLossAtMin = -20.0 * std::log10(std::max(std::abs(data[minIndex].s11), 1e-12));
+    const QVector<Resonance> rs = resonances(data, 0, 0);
+    a.resonanceHz = a.minSwrHz;
+    for (const Resonance &r : rs)
+        if (std::abs(r.f - a.minSwrHz) < std::abs(a.resonanceHz - a.minSwrHz))
+            a.resonanceHz = r.f;
+    const int ri = nearestIndex(data, a.resonanceHz);
+    a.zAtResonance = impedance(data[ri].s11, true, z0);
+    const SwrBand band = swrBand(data, swrThreshold);
+    if (band.ok) {
+        a.bandLow = band.low;
+        a.bandHigh = band.high;
+        a.bandwidth = band.bw;
+        a.q = (band.low + band.high) > 0 && band.bw > 0 ? ((band.low + band.high) / 2.0) / band.bw : 0;
+    }
+    return a;
 }
 
 FilterResult filterAnalysis(const QVector<SweepPoint> &data)
@@ -445,6 +579,24 @@ FilterResult filterAnalysis(const QVector<SweepPoint> &data)
         r.shapeFactor = r.bw60 / r.bw6;
     if (r.type == FilterType::Lowpass)
         r.low3 = nan;
+    if (r.bw3 > 0 && std::isfinite(r.low3) && std::isfinite(r.high3)) {
+        double inMax = -std::numeric_limits<double>::infinity();
+        double inMin = std::numeric_limits<double>::infinity();
+        double outMax = -std::numeric_limits<double>::infinity();
+        for (int i = 0; i < data.size(); ++i) {
+            const double f = data[i].freqHz;
+            if (f >= r.low3 && f <= r.high3) {
+                inMax = std::max(inMax, db[i]);
+                inMin = std::min(inMin, db[i]);
+            } else {
+                outMax = std::max(outMax, db[i]);
+            }
+        }
+        if (std::isfinite(inMax) && std::isfinite(inMin))
+            r.passbandRipple = inMax - inMin;
+        if (std::isfinite(outMax))
+            r.stopbandRejection = peakDb - outMax;
+    }
     r.ok = true;
     return r;
 }
@@ -604,12 +756,19 @@ LimitOutcome evalLimit(const QVector<double> &values, const QVector<double> &fre
         if (!std::isfinite(v))
             continue;
         double violation = 0.0;
+        double margin = std::numeric_limits<double>::infinity();
         const double u = limitAt(upper, freqs[i]);
         const double l = limitAt(lower, freqs[i]);
-        if (!std::isnan(u))
+        if (!std::isnan(u)) {
             violation = std::max(violation, v - u);
-        if (!std::isnan(l))
+            margin = std::min(margin, u - v);
+        }
+        if (!std::isnan(l)) {
             violation = std::max(violation, l - v);
+            margin = std::min(margin, v - l);
+        }
+        if (std::isfinite(margin))
+            out.worstMargin = std::min(out.worstMargin, margin);
         if (violation > 0.0)
             ++out.failed;
         if (violation > out.worst)
@@ -633,7 +792,10 @@ QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0
         for (double s : {bt, -bt}) {
             const double bShunt = s - B;
             const Complex zp = Complex(1.0, 0.0) / Complex(G, s);
-            out << LcSolution{QStringLiteral("load ∥ shunt → series"), QStringLiteral("—"), xPart(-zp.imag(), fHz), bPart(bShunt, fHz)};
+            LcSolution sol{QStringLiteral("load ∥ shunt → series"), QStringLiteral("—"), xPart(-zp.imag(), fHz), bPart(bShunt, fHz)};
+            sol.loadedQ = G > 0 ? bt / G : 0.0;
+            sol.fractionalBandwidth = sol.loadedQ > 0 ? 1.0 / sol.loadedQ : 0.0;
+            out << sol;
         }
     }
     // Series element at the load, shunt element at the source side (needs R <= Z0).
@@ -642,10 +804,20 @@ QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0
         for (double s : {xt, -xt}) {
             const double xSeries = s - X;
             const Complex yp = Complex(1.0, 0.0) / Complex(R, s);
-            out << LcSolution{QStringLiteral("series → source shunt"), bPart(-yp.imag(), fHz), xPart(xSeries, fHz), QStringLiteral("—")};
+            LcSolution sol{QStringLiteral("series → source shunt"), bPart(-yp.imag(), fHz), xPart(xSeries, fHz), QStringLiteral("—")};
+            sol.loadedQ = R > 0 ? xt / R : 0.0;
+            sol.fractionalBandwidth = sol.loadedQ > 0 ? 1.0 / sol.loadedQ : 0.0;
+            out << sol;
         }
     }
     return out;
+}
+
+double quarterWaveImpedance(const Complex &load, double z0)
+{
+    if (!(load.real() > 0) || !(z0 > 0) || std::abs(load.imag()) >= load.real() * 0.05)
+        return std::numeric_limits<double>::quiet_NaN();
+    return std::sqrt(z0 * load.real());
 }
 
 MatchResult matchLc(const Complex &zLoad, double fHz, double z0)

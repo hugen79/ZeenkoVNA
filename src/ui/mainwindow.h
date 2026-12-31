@@ -8,6 +8,7 @@
 #include <QMap>
 #include <QTimer>
 #include "core/calibration.h"
+#include "core/accumulator.h"
 #include "core/calibration12.h"
 #include "core/formats.h"
 #include "core/deviceservice.h"
@@ -199,6 +200,9 @@ private:
     void applyTdr();
     TdrOptions currentTdrOptions() const;
     bool tdrMarkersActive() const;
+    void updateTdrInfo(const QVector<SweepPoint> &data);
+    void processDisplayAccumulation();
+    quint64 displayTransformHash() const;
     void storeMemory(int slot);
     void clearMemory(int slot);
     void importReference();
@@ -306,6 +310,8 @@ private:
     Correction m_correction;
     QMap<QString, QJsonObject> m_calSlotProfiles[3];
     QProgressBar *m_calProgress = nullptr;       // busy bar while a standard capture is queued/running
+    QLabel *m_calResidualLabel = nullptr;        // LOAD-standard residual directivity after calibration
+    QLabel *m_limitMarginLabel = nullptr;        // signed worst-case limit margin
     QLineEdit *m_calSlotName = nullptr;          // Save / recall: slot name
     QWidget *m_calSlotList = nullptr;            // one row per stored slot
     QVBoxLayout *m_calSlotListLayout = nullptr;
@@ -424,6 +430,15 @@ private:
     QComboBox *m_pointsPreset = nullptr;
     QComboBox *m_modeCombo = nullptr;
     QComboBox *m_averageCombo = nullptr;
+    QComboBox *m_accumMode = nullptr;
+    QSpinBox *m_accumDepth = nullptr;
+    QPushButton *m_accumResetBtn = nullptr;
+    QVector<QSpinBox *> m_traceSmoothSpins;
+    SweepAccumulator m_accumulator;
+    QVector<SweepPoint> m_accumulatedData;
+    qint64 m_accumDataSerial = -1;
+    quint64 m_accumTransformHash = 0;
+    bool m_accumDataValid = false;
     QLabel *m_stimHint = nullptr;    // "Type MHz values … Step … Range …"
     QLabel *m_spliceHint = nullptr;  // normal mode exceeds the device's per-pass point limit
     QLabel *m_logHint = nullptr;     // log-mode note
@@ -478,6 +493,10 @@ private:
     // measure
     QComboBox *m_measureMode = nullptr;
     QDoubleSpinBox *m_measureVf = nullptr;
+    QDoubleSpinBox *m_measureSwr = nullptr;
+    QComboBox *m_measureCable = nullptr;
+    QDoubleSpinBox *m_measureLength = nullptr;
+    QPushButton *m_measureUseVfBtn = nullptr;
     QPlainTextEdit *m_measureView = nullptr;   // analysis readout under the charts
     // the reference implementation readout focus: one box can fill the readout area while the other is hidden.
     enum class ReadoutFocus { None, Markers, Analysis };
@@ -585,6 +604,10 @@ private:
     QComboBox *m_tdrYAxis = nullptr;
     QDoubleSpinBox *m_tdrMaxDist = nullptr;
     QDoubleSpinBox *m_tdrVf = nullptr;
+    QComboBox *m_tdrPad = nullptr;
+    QComboBox *m_tdrCable = nullptr;
+    QCheckBox *m_tdrDc = nullptr;
+    QLabel *m_tdrInfo = nullptr;
     QVector<QString> m_refNames;
     QVector<bool> m_refVisible;
     QVector<int> m_refMode;

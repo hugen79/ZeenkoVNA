@@ -3,8 +3,12 @@
 // display.ts). Pure math/formatting, no Qt Widgets.
 #include "formats.h"
 #include "sweep.h"
+#include <limits>
 
-enum class SearchMode { Max, Min, PeakLeft, PeakRight, ValleyLeft, ValleyRight };
+enum class SearchMode {
+    Max, Min, PeakLeft, PeakRight, ValleyLeft, ValleyRight,
+    BandwidthLower, BandwidthUpper, Resonance
+};
 
 // Index search on a value array: global max/min, or the nearest peak/valley
 // to the left/right of `from`.
@@ -67,7 +71,18 @@ struct Resonance {
     double r = 0;         // resistance at the crossing (Ω)
     bool series = true;   // reactance rising through zero; false = falling (parallel)
 };
-QVector<Resonance> resonances(const QVector<SweepPoint> &data, int maxCount = 0);
+QVector<Resonance> resonances(const QVector<SweepPoint> &data, int maxCount = 0, int channel = 0);
+
+// Crossing frequencies of a (usually dB) trace at `dropDb` below its peak / above its notch.
+struct BandwidthCrossings {
+    bool ok = false;
+    double lowerHz = 0, upperHz = 0;
+};
+BandwidthCrossings bandwidthCrossings(const QVector<double> &values, const QVector<SweepPoint> &data,
+                                      bool searchMinimum = false, double dropDb = 3.0);
+
+// Nearest reactance-zero (series/parallel resonance) frequency on a trace, or 0 if none.
+double resonanceFrequency(const QVector<SweepPoint> &data, int channel, double nearHz = 0.0);
 
 // Where a tracked-marker search starts: one step past the marker for the left/right
 // modes, so a marker already sitting on a peak or valley does not jump away.
@@ -86,6 +101,8 @@ struct FilterResult {
     double low3 = 0, high3 = 0, bw3 = 0;
     double bw6 = 0, bw60 = 0;
     double q = 0, shapeFactor = 0;          // bw60 / bw6
+    double passbandRipple = 0;              // peak-to-valley inside the -3 dB band
+    double stopbandRejection = 0;           // dB from peak to the worst outside that band
 };
 FilterResult filterAnalysis(const QVector<SweepPoint> &data);
 
@@ -116,9 +133,36 @@ struct LcSolution {
     QString source;
     QString series;
     QString load;
+    double loadedQ = 0;
+    double fractionalBandwidth = 0;
+    double residualSwr = 1.0;
 };
 // Up to four L-network solutions over the two topologies (WebVNA analysis.ts lcMatch()).
 QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0 = 50.0);
+double quarterWaveImpedance(const Complex &load, double z0 = 50.0);  // NaN if not near-real
+
+// Common coaxial cables (name, velocity factor, nominal impedance, matched loss at 100 MHz).
+struct CableType {
+    QString name;
+    double velocityFactor = 0.66;
+    double impedance = 50.0;
+    double lossPer100mAt100MHz = 10.0;
+};
+const QVector<CableType> &commonCables();
+double cableLossEstimate(const CableType &cable, double lengthMetres, double frequencyHz);
+double cableVelocityFactor(double physicalLengthMetres, double roundTripDelaySeconds);
+
+// Antenna summary: resonance, minimum SWR, usable bandwidth and loaded Q.
+struct AntennaResult {
+    bool ok = false;
+    double resonanceHz = 0;
+    Complex zAtResonance;
+    double minSwr = 0, minSwrHz = 0;
+    Complex zAtMinSwr;
+    double returnLossAtMin = 0;
+    double bandLow = 0, bandHigh = 0, bandwidth = 0, q = 0;
+};
+AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThreshold = 2.0, double z0 = 50.0);
 
 // ---- Limit test (WebVNA display.ts limitAt()/evalLimit(), E5071C-style pass/fail) ----
 
@@ -133,6 +177,7 @@ struct LimitOutcome {
     bool pass = true;
     int failed = 0;    // samples outside the limits
     double worst = 0;  // largest violation (trace units); 0 when the trace passes
+    double worstMargin = std::numeric_limits<double>::infinity();  // smallest signed margin; INF = untested
 };
 // Any sample above the upper line or below the lower line fails the trace.
 LimitOutcome evalLimit(const QVector<double> &values, const QVector<double> &freqs,

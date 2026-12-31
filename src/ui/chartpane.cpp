@@ -89,8 +89,9 @@ static QVector<SmithTrace> buildSmithTraces(const QVector<TraceSpec> &traces,
             continue;
         SmithTrace st;
         st.color = t.color;
-        st.gamma.reserve(data.size());
-        for (const SweepPoint &p : data)
+        const QVector<SweepPoint> live = smoothSweep(data, t.smoothing);
+        st.gamma.reserve(live.size());
+        for (const SweepPoint &p : live)
             st.gamma << channelValue(p, t.channel);
         out << st;
         // Memory overlay of this trace, drawn dashed (WebVNA draws it in the same colour).
@@ -98,7 +99,8 @@ static QVector<SmithTrace> buildSmithTraces(const QVector<TraceSpec> &traces,
             SmithTrace mem;
             mem.color = t.color;
             mem.dashed = true;
-            for (const SweepPoint &p : memories[t.memory])
+            const QVector<SweepPoint> memory = smoothSweep(memories[t.memory], t.smoothing);
+            for (const SweepPoint &p : memory)
                 mem.gamma << channelValue(p, t.channel);
             out << mem;
         }
@@ -678,10 +680,11 @@ void ChartPane::saveChartPng()
 double ChartPane::xAt(const QVector<SweepPoint> &data, int index) const
 {
     if (m_tdr.enabled && !m_tdrX.isEmpty()) {
-        const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrX.size() / 2) : 0;
-        const int ti = offset + index;
-        if (index >= 0 && ti >= 0 && ti < m_tdrX.size())
-            return m_tdrX[ti];
+        if (index >= 0 && index < data.size()) {
+            const int ti = tdrPointForDataIndex(m_tdr, index, data.size(), int(m_tdrX.size()));
+            if (ti >= 0 && ti < m_tdrX.size())
+                return m_tdrX[ti];
+        }
     }
     if (m_zeroSpan)
         return index + 1;
@@ -696,8 +699,8 @@ int ChartPane::indexAtPixel(const QPointF &pos) const
     // (it subtracts the axis-rect margin internally), so pass pos.x() as-is.
     const double xv = m_plot->xAxis->pixelToCoord(pos.x());
     if (m_tdr.enabled && !m_tdrX.isEmpty()) {
-        const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrX.size() / 2) : 0;
-        int lo = offset, hi = int(m_tdrX.size()) - 1;
+        const int start = tdrZeroIndex(m_tdr, int(m_tdrX.size()));
+        int lo = start, hi = int(m_tdrX.size()) - 1;
         if (hi < lo)
             return 0;
         while (hi - lo > 1) {
@@ -708,7 +711,7 @@ int ChartPane::indexAtPixel(const QPointF &pos) const
                 hi = mid;
         }
         const int best = std::abs(m_tdrX[lo] - xv) <= std::abs(m_tdrX[hi] - xv) ? lo : hi;
-        return std::clamp(best - offset, 0, int(m_data.size()) - 1);
+        return tdrDataIndexForPoint(m_tdr, best, int(m_data.size()), int(m_tdrX.size()));
     }
     if (m_zeroSpan)
         return std::clamp(int(std::lround(xv)) - 1, 0, int(m_data.size()) - 1);
@@ -724,8 +727,7 @@ int ChartPane::markerNumberAt(const QPointF &pos) const
             continue;
         const double px = m_plot->xAxis->coordToPixel(xAt(m_data, mm.index));
         if (m_tdr.enabled && !m_tdrY.isEmpty()) {
-            const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrY.size() / 2) : 0;
-            const int ti = offset + mm.index;
+            const int ti = tdrPointForDataIndex(m_tdr, mm.index, int(m_data.size()), int(m_tdrY.size()));
             if (ti < 0 || ti >= m_tdrY.size())
                 continue;
             const double py = m_plot->yAxis->coordToPixel(m_tdrY[ti]);
@@ -1418,8 +1420,7 @@ bool ChartPane::placeHover(const QPointF &pos)
     QVector<QColor> cols;
     const bool tdrHover = m_tdr.enabled && !m_tdrX.isEmpty();
     if (tdrHover) {
-        const int offset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(m_tdrX.size() / 2) : 0;
-        const int ti = offset + best;
+        const int ti = tdrPointForDataIndex(m_tdr, best, int(m_data.size()), int(m_tdrX.size()));
         if (ti >= 0 && ti < m_tdrX.size()) {
             lines << (m_tdr.xAxis == 0 ? si(m_tdrX[ti], QStringLiteral("s"))
                                        : si(m_tdrX[ti], QStringLiteral("m")));
@@ -1743,15 +1744,16 @@ void ChartPane::replot()
         // Markers are frequency-indexed, but in the time domain they belong on the transformed
         // curve. The positive time half of a low-pass impulse/step maps to the same frequency
         // indices; band-pass already has one time sample per frequency point.
-        const int tdrOffset = (m_tdr.mode == 0 || m_tdr.mode == 1) ? int(xd.size() / 2) : 0;
         for (int k = 0; k < 8; ++k)
             for (int i = 0; i < 8; ++i)
                 m_markerPixmaps[k * 8 + i]->setVisible(false);
         const QColor tdrColor(0x66, 0xd0, 0xff);
         for (int k = 0; k < m_marks.size() && k < 8; ++k) {
             const int idx = m_marks[k].index;
-            const int ti = tdrOffset + idx;
-            if (idx < 0 || idx >= m_data.size() || ti < 0 || ti >= xd.size())
+            if (idx < 0 || idx >= m_data.size())
+                continue;
+            const int ti = tdrPointForDataIndex(m_tdr, idx, int(m_data.size()), int(xd.size()));
+            if (ti < 0 || ti >= xd.size())
                 continue;
             QCPItemPixmap *pix = m_markerPixmaps[k * 8];
             pix->setPixmap(markerTrianglePixmap(m_marks[k].number, tdrColor, themeColors().chartBg,
@@ -1844,11 +1846,11 @@ void ChartPane::replot()
             // (WebVNA display.ts rectSeries() skips them the same way).
             if (formatDef(t.fmt).circular)
                 continue;
-            QVector<double> v = traceValues(m_data, t.channel, t.fmt);
+            QVector<double> v = traceValues(smoothSweep(m_data, t.smoothing), t.channel, t.fmt);
             const bool hasMem = (t.memory >= 0 && t.memory < m_memories.size() && m_memories[t.memory].size() == m_data.size());
             QVector<double> mv;
             if (hasMem) {
-                mv = traceValues(m_memories[t.memory], t.channel, t.fmt);
+                mv = traceValues(smoothSweep(m_memories[t.memory], t.smoothing), t.channel, t.fmt);
                 if (t.math == 1) {
                     for (int k = 0; k < v.size() && k < mv.size(); ++k) v[k] -= mv[k];
                 } else if (t.math == 2) {

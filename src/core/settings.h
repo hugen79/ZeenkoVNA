@@ -13,6 +13,7 @@ struct TraceSetting {
     int fmt = 0;       // Format enum value
     int chart = -1;    // -1 = off, 0..3 = chart slot
     QString color;
+    int smoothing = 1;   // boxcar width in sweep points; 1 = off
     double perDiv = 10.0;
     double ref = 0.0;
     double refPos = 11.0;
@@ -33,6 +34,8 @@ struct AppSettings {
     int points = 101;
     int mode = 0;   // 0 = linear, 1 = log, 2 = CW
     int avg = 1;
+    int accumMode = 0;   // display accumulation: 0 off, 1 average, 2 exponential, 3 min, 4 max
+    int accumDepth = 8;
     double cwMHz = 100.0;
     int nanoPower = 255;
     int nanoIfBandwidthHz = 0;
@@ -56,6 +59,9 @@ struct AppSettings {
     int deltaRef = -1;                             // Δ reference marker index, -1 = none
     int measureMode = 0;                           // Measure tab analysis (0 = off)
     double measureVf = 0.66;                       // cable velocity factor
+    double measureSwrLimit = 2.0;                  // antenna / SWR-band threshold
+    int measureCable = -1;                         // commonCables() index, -1 = custom
+    double measureLength = 0.0;                    // known cable length (m); 0 = unknown
     int tsFormat = 0;                              // Touchstone export: 0 RI, 1 MA, 2 DB
     QString filePrefix = QStringLiteral("ZeenkoVNA");
     // Limit test: piecewise-linear upper/lower lines for one trace (E5071C pass/fail).

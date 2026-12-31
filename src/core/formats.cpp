@@ -216,3 +216,31 @@ FormatScaleDefaults scaleDefaultsForFormat(Format f)
     return {10.0, 0.0, 11.0, false};
 }
 
+
+QVector<SweepPoint> smoothSweep(const QVector<SweepPoint> &data, int width)
+{
+    width = std::clamp(width, 1, 51);
+    if ((width & 1) == 0)
+        --width;
+    if (width <= 1 || data.size() < 2)
+        return data;
+    const int half = width / 2;
+    QVector<SweepPoint> out = data;
+    for (int i = 0; i < data.size(); ++i) {
+        const int lo = std::max(0, i - half);
+        const int hi = std::min(int(data.size()) - 1, i + half);
+        const double count = double(hi - lo + 1);
+        Complex s11(0, 0), s21(0, 0), s12(0, 0), s22(0, 0);
+        for (int j = lo; j <= hi; ++j) {
+            s11 += data[j].s11;
+            s21 += data[j].s21;
+            s12 += data[j].s12;
+            s22 += data[j].s22;
+        }
+        out[i].s11 = s11 / count;
+        out[i].s21 = s21 / count;
+        out[i].s12 = s12 / count;
+        out[i].s22 = s22 / count;
+    }
+    return out;
+}

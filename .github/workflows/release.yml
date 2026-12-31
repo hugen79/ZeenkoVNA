@@ -159,45 +159,40 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.4 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.5 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
-            - **Windows STM32 DFU with libusbK**: libusbK's legacy vendor IOCTL always builds a
-              vendor-type control transfer and ignores the class/interface request type, so DFU
-              bootloaders rejected it. The updater now uses libusbK's native control IOCTLs with
-              the correct DFU class setup packets, prefers the libusb0-compatible symbolic-link
-              handle, validates interface claims, and retries transient status STALLs in the
-              verification read-back as well as during writes. Verified on a nanoVNA-H4 with
-              libusbK on Windows.
-            - **DFU diagnostics**: the log reports whether the bootloader was opened through the
-              WinUSB, libusbK symbolic link, libusbK device interface, libusb0 link or STTub30 path.
-            - **nanoVNA sweep counters**: the text protocol has no FIFO records, so the driver now
-              counts the points it received. The header/Device-panel record counter and last-sweep
-              time no longer stay at zero for nanoVNA, including with software sweep averaging.
-            - **Display panel width**: the Display panel opens wider (520 px) and the memory-slot
-              buttons wrap two per row. Long translated labels (e.g. French) no longer force the
-              Cx-switching controls off-screen behind a horizontal scroll bar.
-            - **Calibration capture feedback**: pressing a standard button now shows an indeterminate
-              "Measuring OPEN…" progress bar (with the standard name and sweep count) until the
-              capture finishes, so a press is acknowledged even with slow/averaged sweeps.
-            - **TDR axis and markers**: the TDR X axis is rescaled only from the transformed trace
-              and gets metric tick labels (distance/time) instead of inheriting frequency ticks.
-              Markers M1–M8 now draw on the TDR response; Search and Tracking use the transformed
-              curve, and the marker table shows distance/time, so max-peak distance works in
-              band-pass mode. Hover read-out also follows the TDR axis.
-            - **Sweep mode**: leaving Logarithmic for Linear now restores the linear frequency axis
-              (previously only the separate View → Logarithmic toggle could do it).
-            - **Simulator Touchstone replay**: imported .s1p/.s2p files keep their native point
-              count (up to 65,535 points); files with more than 1,001 points are no longer
-              interpolated down to the simulator's default 1,001-point ceiling.
-            - **LibreCAL port mapping**: the labels now read **VNA Port 1** and **VNA Port 2**, making
-              them unambiguous relative to the LibreCAL port numbers.
-            - Includes everything from 1.2.3: custom segmented sweeps with gap-compressed X axes,
-              automatic splicing, firmware-reported point limits, continuous-after-connect, the
-              macOS libusb bundle, and the wide-chart start/stop X-axis fix.
-            - Documentation: the Chinese and English user guides were updated for the TDR marker
-              read-out, calibration busy bar, and simulator file replay.
+            - **FFT/time-domain engine**: TDR is now computed with a radix-2 FFT instead of an O(N²)
+              DFT. New controls: zero padding ×1/×2/×4/×8/×16, DC extrapolation for low-pass modes
+              whose sweep does not start at 0 Hz, Hann/Hamming/Blackman/Blackman-Harris windows, and a
+              common-coaxial-cable velocity-factor preset.
+            - **TDR read-outs**: the Display panel now reports resolution, unambiguous range and the
+              largest discontinuity (distance, reflection magnitude and round-trip time, ignoring the
+              connector bins). TDR markers keep working with the variable-length zero-padded result.
+            - **Display accumulation**: Off / Average / Exponential / Min hold / Max hold, with depth
+              2–256 and Restart. It runs after calibration on completed sweeps (partial previews are
+              suppressed while accumulation is active).
+            - **Per-trace smoothing**: a boxcar width of 1–51 points (odd values, 1 = off) on the
+              complex sweep data, shared by the chart, marker table/search and limit test.
+            - **Marker tracking**: −3 dB lower/upper and reactance-zero resonance (X=0) tracking/search,
+              plus a **Zoom markers** action that sets the sweep range to the enabled markers.
+            - **Limit test**: shows a signed worst-case margin alongside PASS/FAIL.
+            - **Calibration quality**: shows residual directivity of the corrected LOAD standard
+              (more negative is better; below −40 dB is good).
+            - **Analysis tools**:
+              - antenna summary with resonance, feedpoint impedance, loaded Q and a tuning hint; the
+                SWR threshold is adjustable;
+              - filter passband ripple and stopband rejection;
+              - L-network loaded Q, fractional bandwidth and residual SWR, plus a quarter-wave
+                transformer suggestion for nearly-real loads;
+              - cable presets (RG-58/59/6/8X/213/316/174, LMR-240/400/600, Belden 9913, hardline,
+                semi-rigid, ladder line, air line), implied VF from a known length, and catalogue loss.
+            - **Includes everything from 1.2.4**: Windows libusbK STM32 DFU support and diagnostics,
+              nanoVNA record/last-sweep counters, the wider Display panel, calibration busy feedback,
+              TDR distance-axis/marker support, the Logarithmic→Linear sweep fix, native-point-count
+              simulator Touchstone replay and the LibreCAL VNA Port labels.
+            - Documentation: the Chinese and English user guides were updated for the new features.
 
             Not included in this build (feature requests still open from the thread): per-segment
             power/IFBW/averaging settings, START>STOP>STEP entry, frequency-list sweeps, automatic

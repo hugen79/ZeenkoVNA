@@ -42,6 +42,7 @@ struct TraceSpec {
     int channel = 0;   // 0 = S11, 1 = S21, 2 = S12, 3 = S22
     Format fmt = Format::LogMag;
     QColor color;
+    int smoothing = 1; // boxcar width in sweep points; 1 = off
     int chart = -1;    // -1 = off, 0..3 = chart slot (used by MainWindow)
     int memory = -1;   // -1 = none, 0..3 = memory slot
     int math = 0;      // 0 = off, 1 = subtract memory

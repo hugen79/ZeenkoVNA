@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.2.4 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.2.5 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -77,7 +77,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.4-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.2.5-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -153,6 +153,7 @@ udev rule above is still required.
 | Start/Stop, Center/Span, CW frequency | MHz; values outside the instrument's range are clamped |
 | Points | limited by the device (H 101 / H4 401 / LiteVNA 65535 / LibreVNA 4501) |
 | **Sweep averaging** | averages whole sweeps in software (1/2/4/8/16/32); works on every device, costs refresh rate |
+| **Display accumulation** | Off / Average / Exponential / Min hold / Max hold, with depth 2–256 and **Restart accumulation**; applied to the calibrated display data (completed sweeps only) |
 | **Sweep** | one sweep |
 | **Continuous** | continuous sweeps (the LibreVNA uses standby-triggered single passes) |
 | **Band presets** | amateur bands (160 m … 23 cm), ISM/LoRa 433, 868, 915, GPS L1, Wi-Fi 2.4/5, HF 1–30 MHz, Full range |
@@ -189,6 +190,7 @@ traces refresh as the passes arrive.
   - **chart slot**: C1–C4 or off;
   - **format**: 27 formats (LOGMAG, SWR, PHASE, unwrapped phase, DELAY, SMITH, POLAR, LINEAR, REAL,
     IMAG, R, X, |Z|, Q, series/parallel L & C, G, B, |Y|, return loss, mismatch loss, gain, …);
+  - **smoothing**: boxcar width 1–51 sweep points on the complex data (1 = off);
   - **colour**, and either auto scale or **scale/div + reference + reference position** (per trace).
 - A slot holding both rectangular and circular traces automatically becomes an **overlay** chart
   (the Smith grid is drawn on top of the rectangular plot).
@@ -206,12 +208,17 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 
 ### 7.4 Time domain (TDR / DTF)
 
-- Transform: low-pass impulse, low-pass step or band-pass.
-- Window: minimum (rectangular), normal (Kaiser 6), maximum (Kaiser 13).
-- The X axis can be time or distance; set the **velocity factor**. A maximum distance of 0 means all.
+- Transform: low-pass impulse, low-pass step or band-pass, computed with a zero-padded FFT.
+- Windows: rectangular, Kaiser 6, Kaiser 13, Hann, Hamming, Blackman and Blackman-Harris.
+- **Zero padding** ×1/×2/×4/×8/×16 refines the time axis; **Extrapolate to DC** estimates the
+  missing DC/low-band terms for low-pass transforms whose sweep does not start near 0 Hz.
+- The X axis can be time or distance; set the **velocity factor** (or pick a common cable from the
+  catalogue). A maximum distance of 0 means all.
 - The low-pass modes need a sweep that starts near 0 Hz with even spacing; the app warns otherwise.
 - TDR is disabled while a custom segmented plan has gaps; it cannot meaningfully interpolate
   unmeasured bands.
+- The panel shows **Resolution**, **Unambiguous range** and the **Largest discontinuity**
+  (distance, reflection magnitude and round-trip time; it skips the first connector bins).
 - In TDR mode the marker table's second column becomes **distance** or **time**, and
   Search/Tracking operate on the transformed time-domain response. Markers are placed on the
   positive-time curve (band-pass and both low-pass modes).
@@ -231,11 +238,15 @@ To replay a file as actual trace data, use the simulator instead (section 14).
   trace, coloured like that trace; the active marker is filled, the others are outlined.
 - **Frequency**: type a number in MHz, or use a `kHz` / `MHz` / `GHz` suffix.
 - **Step**: `◀ ▶` move the active marker by one sweep point; dragging works too.
-- **Tracking**: off / max / min / peak left/right / valley left/right, re-searched after every sweep.
-- **Search**: Max / Min / Peak left / Peak right / Valley left / Valley right.
+- **Tracking**: off / max / min / peak left/right / valley left/right / −3 dB lower/upper /
+  resonance (X = 0), re-searched after every sweep. The −3 dB modes are intended for dB or SWR
+  traces; resonance uses the trace's reactance crossing.
+- **Search**: Max / Min / Peak left / Peak right / Valley left / Valley right / −3 dB lower/upper /
+  Resonance (X = 0).
 - **Δ ref**: with a reference marker set, the other markers show differences.
 - **Operations**: `→ Start`, `→ Stop`, `→ Centre`, `→ Span`, `→ E-delay` write the marker frequency
-  back into the sweep settings, or add its group delay to the electrical delay.
+  back into the sweep settings, or add its group delay to the electrical delay; **Zoom markers**
+  sets the sweep start/stop to the range between the enabled markers.
 - **All off** clears every marker.
 - The **marker table** below the charts has one column per enabled trace; clicking a row makes that
   marker active.
@@ -260,17 +271,22 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 
 | Mode | Output |
 |---|---|
-| SWR band | best match (SWR / return loss / \|Z\|) and the SWR < 2 band |
+| SWR band | antenna summary: resonance (X=0), Z at resonance, minimum SWR, return loss, SWR band, loaded Q and a tuning hint; the SWR threshold is adjustable |
 | Resonances | series/parallel resonance frequencies with resistance |
-| L/C match | both L-network topologies |
-| Filter (S21) | insertion loss, -3/-6/-60 dB edges, centre, Q, shape factor |
+| L/C match | both L-network topologies with loaded Q, fractional bandwidth, residual SWR and a quarter-wave transformer suggestion when the load is nearly real |
+| Filter (S21) | insertion loss, -3/-6/-60 dB edges, centre, Q, shape factor, passband ripple and stopband rejection |
 | Crystal (S21) | fs / fp / Rm / Lm / Cm / Cp / Q |
-| Cable (S11) | delay, length from the velocity factor, loss |
+| Cable (S11) | delay, length, loss, implied VF from a known length, selected cable, catalogue loss and nominal impedance |
 | Series LC / Shunt LC (S21) | resonator parameters |
 
+The Measure panel also offers a **Cable** preset (RG-58, RG-213, RG-316, LMR-240/400/600,
+RG-6, etc. — selecting one fills the velocity factor) and a **Known length** field; **Use VF from
+length** derives the velocity factor from the measured delay.
+
 **Limit test**: pick a trace, enter upper and lower limit points (one point is a flat line, several
-make a sloped mask). The lines are drawn dashed with a **PASS** / **FAIL · n** badge; the mask is
-saved with the settings.
+make a sloped mask). The lines are drawn dashed with a **PASS** / **FAIL · n** badge and the
+signed **Worst margin** (positive = smallest remaining margin, negative = largest violation); the
+mask is saved with the settings.
 
 ---
 
@@ -290,6 +306,8 @@ saved with the settings.
 - While a standard is being captured the Calibrate panel shows an indeterminate **Measuring …**
   bar with the standard name (and the number of passed sweeps). It stays visible for all
   software-averaged passes, so the button press is acknowledged even on a slow sweep.
+- After a solved calibration the panel shows **Residual directivity** (worst deviation of the
+  corrected LOAD standard from its ideal reflection); more negative is better, below −40 dB is good.
 
 ### 10.2 One-port SOL / SOLT (nanoVNA, LiteVNA, and each LibreVNA port group)
 

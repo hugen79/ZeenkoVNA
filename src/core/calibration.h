@@ -66,6 +66,10 @@ Complex kitGamma(const CalKit &kit, Std std, double f);
 Complex correctS11(const Complex &m, const Complex &e00, const Complex &e11, const Complex &T);
 
 ErrorTerms computeErrorTerms(const CalData &cal);
+// Worst residual reflection error of the measured LOAD standard after applying the solved
+// calibration (how far the corrected load is from its ideal kit reflection). NaN when no load
+// standard or usable error terms are available.
+double residualDirectivityDb(const CalData &cal, const ErrorTerms &terms);
 // Validate that per-frequency calibration vectors match the frequency grid and are usable.
 bool calDataIsWellFormed(const CalData &cal, QString *error = nullptr);
 // True when the sweep points do not coincide with the calibration grid, so the error terms are

@@ -45,3 +45,7 @@ double formatValue(Format fmt, const Complex &s, double fHz, bool isS11);
 Complex channelValue(const SweepPoint &point, int channel);
 QVector<double> traceValues(const QVector<SweepPoint> &data, int channel, Format fmt);
 QVector<double> traceValues(const QVector<SweepPoint> &data, bool isS11, Format fmt);
+
+// Boxcar smoothing of the complex sweep values (all four S-parameters). width is the number
+// of points in the window; 1 (or an even value, rounded down) leaves the sweep untouched.
+QVector<SweepPoint> smoothSweep(const QVector<SweepPoint> &data, int width);

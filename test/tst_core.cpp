@@ -3,7 +3,9 @@
 #include "calibration12.h"
 #include "formats.h"
 #include "analysis.h"
+#include "accumulator.h"
 #include "tdr.h"
+#include "fft.h"
 #include "settings.h"
 #include "calslot.h"
 #include "export.h"
@@ -1407,6 +1409,139 @@ int main()
               "smith readout uses S21 for channel 2");
     }
 
+    // 6b. Per-trace boxcar smoothing works on the complex S-parameters.
+    {
+        QVector<SweepPoint> d;
+        for (int i = 0; i < 9; ++i) {
+            SweepPoint p; p.freqHz = 1e6 * (i + 1);
+            p.s11 = Complex(i == 4 ? 9.0 : 0.0, 0.0);
+            d << p;
+        }
+        const QVector<SweepPoint> sm = smoothSweep(d, 5);
+        check(sm.size() == d.size() && near(sm[4].s11.real(), 9.0 / 5.0),
+              "smoothing: five-point boxcar spreads an impulse");
+        const QVector<SweepPoint> odd = smoothSweep(d, 4);
+        check(odd.size() == d.size() && near(odd[4].s11.real(), 9.0 / 3.0),
+              "smoothing: even widths are rounded down to an odd window");
+        check(smoothSweep(d, 1)[4].s11.real() == 9.0, "smoothing: width 1 is a passthrough");
+        check(smoothSweep({}, 5).isEmpty(), "smoothing: empty input stays empty");
+    }
+
+    // 6c. Bandwidth crossing and reactance-zero resonance helpers used by marker tracking.
+    {
+        QVector<SweepPoint> d;
+        QVector<double> v;
+        for (int i = 0; i < 11; ++i) {
+            SweepPoint p; p.freqHz = 100e6 + i * 1e6;
+            p.s11 = Complex(0.6, 0.0);
+            d << p;
+            v << -std::abs(i - 5);
+        }
+        const BandwidthCrossings bw = bandwidthCrossings(v, d, false, 3.0);
+        check(bw.ok && std::abs(bw.lowerHz - 102e6) < 1e-3 && std::abs(bw.upperHz - 108e6) < 1e-3,
+              "bandwidth: interpolated -3 dB crossings");
+        const BandwidthCrossings none = bandwidthCrossings({}, {}, false, 3.0);
+        check(!none.ok, "bandwidth: empty trace has no crossings");
+        QVector<SweepPoint> r;
+        for (int i = 0; i < 11; ++i) {
+            SweepPoint p; p.freqHz = 50e6 + i * 10e6;
+            const double x = (i - 5) * 5.0;
+            p.s11 = Complex((x > 0 ? 20.0 : 20.0), x);
+            r << p;
+        }
+        // Build a real reflection coefficient whose impedance reactance crosses zero at 100 MHz.
+        for (int i = 0; i < r.size(); ++i) {
+            const double f = 50e6 + i * 10e6;
+            const Complex z = Complex(50.0, (f - 100e6) / 1e6 * 10.0);
+            r[i].s11 = (z - Complex(50, 0)) / (z + Complex(50, 0));
+        }
+        check(std::abs(resonanceFrequency(r, 0, 100e6) - 100e6) < 1e-3,
+              "resonance: X=0 crossing frequency");
+    }
+
+    // 6d. Calibration residual directivity: an ideal load corrects back to the ideal reflection.
+    {
+        CalData cal;
+        cal.kit = idealKit();
+        for (int i = 0; i < 31; ++i) {
+            const double f = 1e6 + i * 1e6;
+            cal.freqs << f;
+            cal.open << kitGamma(cal.kit, Std::Open, f);
+            cal.shrt << kitGamma(cal.kit, Std::Short, f);
+            cal.load << kitGamma(cal.kit, Std::Load, f);
+        }
+        const ErrorTerms terms = computeErrorTerms(cal);
+        const double residual = residualDirectivityDb(cal, terms);
+        check(terms.valid && std::isfinite(residual) && residual < -100.0,
+              "calibration: ideal load residual directivity is very low");
+        CalData empty = cal;
+        empty.load.clear();
+        empty.stdLoad.clear();
+        check(std::isnan(residualDirectivityDb(empty, terms)),
+              "calibration: missing load standard has no residual-directivity value");
+    }
+
+    // 7a. Display accumulation: running average, exponential, min/max hold and grid reset.
+    {
+        auto point = [](double f, double s11, double s21) {
+            SweepPoint p; p.freqHz = f; p.s11 = Complex(s11, 0); p.s21 = Complex(s21, 0); return p;
+        };
+        QVector<SweepPoint> f1{point(1e6, -10, 1), point(2e6, -20, 2)};
+        QVector<SweepPoint> f2{point(1e6, -20, 2), point(2e6, -40, 1)};
+        SweepAccumulator acc;
+        acc.setMode(SweepAccumulator::Mode::Average);
+        acc.setDepth(2);
+        const auto a1 = acc.process(f1);
+        check(a1.size() == 2 && near(a1[0].s11.real(), -10), "accumulator: first frame passes through");
+        const auto a2 = acc.process(f2);
+        check(near(a2[0].s11.real(), -15), "accumulator: average of two frames");
+        // After depth is reached, the average becomes exponential with weight 1/depth.
+        const auto a3 = acc.process(f1);
+        check(near(a3[0].s11.real(), -12.5), "accumulator: average becomes exponential after depth");
+
+        acc.setMode(SweepAccumulator::Mode::Exponential);
+        acc.setDepth(2);
+        acc.process(f1);
+        const auto e2 = acc.process(f2);
+        check(near(e2[0].s11.real(), -15), "accumulator: exponential step");
+        acc.setMode(SweepAccumulator::Mode::MinHold);
+        acc.process(f1);
+        const auto m2 = acc.process(f2);
+        check(near(m2[0].s11.real(), -10) && near(m2[1].s11.real(), -20), "accumulator: min hold by magnitude");
+        acc.setMode(SweepAccumulator::Mode::MaxHold);
+        acc.process(f1);
+        const auto x2 = acc.process(f2);
+        check(near(x2[0].s11.real(), -20) && near(x2[1].s11.real(), -40), "accumulator: max hold by magnitude");
+        const QVector<SweepPoint> f3{point(3e6, -30, 3), point(4e6, -50, 4)};
+        const auto r = acc.process(f3);
+        check(r.size() == 2 && acc.samples() == 1 && near(r[0].s11.real(), -30),
+              "accumulator: changed frequency grid resets the state");
+        acc.setMode(SweepAccumulator::Mode::Off);
+        const auto off = acc.process(f2);
+        check(off.size() == 2 && near(off[0].s11.real(), -20), "accumulator: off passes frames through");
+    }
+
+    // 7b. Radix-2 FFT: forward/inverse round-trip and a known sinusoid.
+    {
+        QVector<Complex> x(8);
+        x[0] = Complex(1.0, 0.0);
+        const QVector<Complex> X = fft(x);
+        bool allOne = X.size() == 8;
+        for (const Complex &v : X)
+            allOne = allOne && std::abs(v - Complex(1.0, 0.0)) < 1e-12;
+        check(allOne, "fft: impulse transforms to a flat spectrum");
+        const QVector<Complex> back = fft(X, true);
+        check(back.size() == x.size() && std::abs(back[0] - x[0]) < 1e-12,
+              "fft: inverse round-trip");
+        QVector<Complex> sine(8);
+        for (int i = 0; i < 8; ++i)
+            sine[i] = Complex(std::cos(2.0 * 3.14159265358979323846 * i / 8.0), 0.0);
+        const QVector<Complex> S = fft(sine);
+        check(S.size() == 8 && std::abs(S[1].real() - 4.0) < 1e-9
+                  && std::abs(S[7].real() - 4.0) < 1e-9,
+              "fft: real cosine splits into two conjugate bins");
+    }
+
     // 8. TDR: a short gives an impulse at t = 0
     //    WebVNA mode ids: 0 = low-pass impulse, 1 = low-pass step, 2 = band-pass
     {
@@ -1421,20 +1556,76 @@ int main()
         o.mode = 2;  // band-pass impulse: magnitude, N points on a one-sided axis
         o.window = 0;
         const QVector<TdrPoint> t = computeTdr(d, o);
-        check(t.size() == 101, "TDR returns N points");
+        check(t.size() >= 101 && (t.size() & (t.size() - 1)) == 0, "TDR uses an FFT-sized point grid");
         check(near(t.first().t, 0.0) && near(t.first().dist, 0.0), "TDR starts at t=0, distance 0");
         check(std::abs(t.first().value) > 0.5, "short TDR impulse at t=0");
 
         o.mode = 0;  // low-pass impulse: Hermitian spectrum, bidirectional time axis
         const QVector<TdrPoint> tl = computeTdr(d, o);
-        check(tl.size() == 202, "lowpass TDR returns 2N points");
-        check(near(tl[101].t, 0.0), "lowpass TDR centred at t=0");
+        check(tl.size() > 202, "lowpass TDR is zero-padded beyond 2N points");
+        check(near(tl[tl.size() / 2].t, 0.0), "lowpass TDR centred at t=0");
 
         o.mode = 1;  // low-pass step: cumulative, settles at the DC reflection coefficient
         const QVector<TdrPoint> ts = computeTdr(d, o);
-        check(ts.size() == 202, "lowpass step TDR returns 2N points");
-        check(near(ts[101].t, 0.0), "lowpass step centred at t=0");
+        check(ts.size() > 202, "lowpass step TDR is zero-padded beyond 2N points");
+        check(near(ts[ts.size() / 2].t, 0.0), "lowpass step centred at t=0");
         check(near(ts.last().value, -1.0, 0.05), "lowpass step ends at the DC reflection");
+
+        // Zero padding keeps the same physical time range but gives a finer time grid and
+        // exposes the spatial resolution / largest-discontinuity metadata.
+        TdrOptions base;
+        base.mode = 2;
+        base.window = 0;
+        base.padFactor = 1;
+        const TdrResult r1 = computeTdrResult(d, base);
+        base.padFactor = 4;
+        const TdrResult r4 = computeTdrResult(d, base);
+        check(r4.points.size() > r1.points.size(), "TDR zero padding increases the time-axis sample count");
+        check(r1.resolution > 0 && r1.maxDistance > 0, "TDR reports resolution and unambiguous range");
+        check(std::abs(r4.maxDistance - r1.maxDistance) < r1.maxDistance * 0.01, "TDR zero padding preserves the time range");
+        check(tdrPointForDataIndex(base, 100, 101, int(r4.points.size())) < r4.points.size(),
+              "TDR marker mapping stays inside a zero-padded result");
+        check(tdrDataIndexForPoint(base, tdrPointForDataIndex(base, 50, 101, int(r4.points.size())), 101,
+                                   int(r4.points.size())) == 50,
+              "TDR marker mapping round-trips");
+
+        // Every TDR window is usable and produces a finite time-domain trace.
+        for (int w = 0; w <= 6; ++w) {
+            TdrOptions wo;
+            wo.mode = 2;
+            wo.window = w;
+            wo.padFactor = 1;
+            const TdrResult wr = computeTdrResult(d, wo);
+            bool finite = !wr.points.isEmpty();
+            for (int i = 0; finite && i < wr.points.size(); i += std::max(1, int(wr.points.size() / 8)))
+                finite = std::isfinite(wr.points[i].value) && std::isfinite(wr.points[i].t);
+            check(finite, "TDR window types produce a finite result");
+        }
+
+        // A 10 m reflection (inside the ~15.7 m unambiguous range) must dominate the
+        // largest-discontinuity read-out after the connector bins.
+        {
+            QVector<SweepPoint> refl;
+            const int count = 1001;
+            const double f0 = 50e3, f1 = 6.3e9, vf = 0.66, distance = 10.0;
+            const double t0 = 2.0 * distance / (299792458.0 * vf);
+            for (int i = 0; i < count; ++i) {
+                SweepPoint p;
+                p.freqHz = f0 + (f1 - f0) * i / (count - 1);
+                p.s11 = Complex(0.2, 0.0) + std::polar(0.7, -2.0 * 3.14159265358979323846 * p.freqHz * t0);
+                refl << p;
+            }
+            TdrOptions to;
+            to.mode = 2;
+            to.window = 0;
+            to.padFactor = 4;
+            to.vf = vf;
+            const TdrResult tr = computeTdrResult(refl, to);
+            check(tr.largestIndex >= 0 && std::abs(tr.largestDistance - distance) < 0.05,
+                  "TDR largest discontinuity finds a 10 m reflection");
+            check(tr.largestIndex > 3 && tr.largestMagnitude > 0.5,
+                  "TDR largest discontinuity ignores the connector bins");
+        }
     }
 
     // 9. Simulator device: open, battery, averaging, sweep
@@ -1542,12 +1733,15 @@ int main()
         a.points = 401;
         a.mode = 1;
         a.avg = 4;
+        a.accumMode = 4;
+        a.accumDepth = 16;
         a.slotKind[0] = 1;
         a.slotKind[1] = 2;
         a.traces[0].channel = 1;
         a.traces[0].fmt = 3;
         a.traces[0].chart = 0;
         a.traces[0].color = QStringLiteral("#ff0000");
+        a.traces[0].smoothing = 21;
         a.traces[0].perDiv = 5.0;
         a.traces[0].ref = -3.0;
         a.traces[0].refPos = 9.0;
@@ -1558,6 +1752,9 @@ int main()
         a.deltaRef = 2;
         a.measureMode = 4;
         a.measureVf = 0.82;
+        a.measureSwrLimit = 3.0;
+        a.measureCable = 3;
+        a.measureLength = 12.5;
         a.tsFormat = 2;
         a.filePrefix = QStringLiteral("sweep1");
         a.limitEnabled = true;
@@ -1576,11 +1773,16 @@ int main()
               "display layout and calibration flags round-trip");
         check(near(b.startMHz, 1.5) && near(b.stopMHz, 250.0), "settings range round-trips");
         check(b.points == 401 && b.mode == 1 && b.avg == 4, "settings sweep round-trips");
+        check(b.accumMode == 4 && b.accumDepth == 16, "display accumulation round-trips");
         check(b.traces[0].channel == 1 && b.traces[0].chart == 0, "trace mapping round-trips");
+        check(b.traces[0].smoothing == 21, "per-trace smoothing round-trips");
         check(std::abs(b.traces[0].ref - (-3.0)) < 1e-9 && std::abs(b.traces[0].refPos - 9.0) < 1e-9, "trace scale round-trips");
         check(near(b.markerHz[2], 100e6) && b.markerOn[2], "marker round-trips");
         check(b.markerTrace[2] == 3 && b.markerTracking[2] == 1 && b.deltaRef == 2, "marker tracking/Δ round-trips");
         check(b.measureMode == 4 && std::abs(b.measureVf - 0.82) < 1e-9, "measure mode/VF round-trips");
+        check(std::abs(b.measureSwrLimit - 3.0) < 1e-9 && b.measureCable == 3
+                  && std::abs(b.measureLength - 12.5) < 1e-9,
+              "measure SWR limit, cable preset and known length round-trip");
         check(b.tsFormat == 2 && b.filePrefix == QStringLiteral("sweep1"), "export format/prefix round-trips");
         check(b.limitEnabled && b.limitTrace == 1 && b.limitUpper.size() == 2 && b.limitLower.size() == 1
                   && std::abs(b.limitUpper[1].value + 10.0) < 1e-9,
@@ -1737,6 +1939,10 @@ int main()
         check(std::abs(fr.centerHz - 145e6) < 0.5e6, "filter: centre from the -3 dB edges");
         check(std::abs(fr.q - 145.0 / 12.0) < 0.3, "filter: Q ~12");
         check(std::abs(fr.shapeFactor - 10.0) < 0.5, "filter: 60/6 dB shape factor ~10");
+        check(!(fr.passbandRipple >= 0) || fr.passbandRipple <= 4.0,
+              "filter: passband ripple is measured inside the -3 dB band");
+        check(fr.stopbandRejection > 0 && fr.stopbandRejection < 10.0,
+              "filter: stopband rejection is reported");
 
         // A single-pole low-pass (only a -3 dB upper edge) must be typed as lowpass.
         QVector<SweepPoint> lp;
@@ -1770,6 +1976,28 @@ int main()
             check(cab.ok, "cable: analysed");
             check(std::abs(cab.physicalLength - 3.0) < 0.35, "cable: 3 m length");
             check(cab.delay > 0 && std::isfinite(cab.lossPer100m), "cable: delay and loss/100m");
+            check(!commonCables().isEmpty() && commonCables().first().name == QStringLiteral("RG-58 C/U"),
+                  "cable catalogue: common types available");
+            check(std::abs(cableLossEstimate(commonCables().first(), 10.0, 100e6) - 1.6) < 0.01,
+                  "cable catalogue: matched loss per 100 m");
+            check(std::abs(cableVelocityFactor(3.0, 2.0 * cab.delay) - 0.66) < 0.05,
+                  "cable tools: implied velocity factor from a known length");
+        }
+
+        // Antenna summary from a constant 0.1 reflection (VSWR 1.222, Z ~61 Ω).
+        {
+            QVector<SweepPoint> ant;
+            for (int i = 0; i <= 100; ++i) {
+                SweepPoint p;
+                p.freqHz = 100e6 + i * 1e6;
+                p.s11 = Complex(0.1, 0.0);
+                ant << p;
+            }
+            const AntennaResult ar = antennaAnalysis(ant, 2.0);
+            check(ar.ok && std::abs(ar.minSwr - 1.2222) < 0.01 && std::abs(ar.minSwrHz - 100e6) < 1e-3,
+                  "antenna: minimum SWR and frequency");
+            check(ar.bandwidth > 0 && ar.q > 0 && std::abs(ar.zAtMinSwr.real() - 61.111) < 0.1,
+                  "antenna: bandwidth, loaded Q and feedpoint impedance");
         }
 
         // Series LC in a 50 Ω through: f0 = 10 MHz, L = 10 µH, R = 5 Ω.
@@ -1800,6 +2028,13 @@ int main()
             const QVector<LcSolution> s25 = lcMatchSolutions(Complex(25.0, 0.0), 100e6);
             check(s25.size() == 2 && s25[0].source != QStringLiteral("—"), "L-match: 25 Ω -> two series-first solutions");
             check(lcMatchSolutions(Complex(0.0, 0.0), 100e6).isEmpty(), "L-match: no solution for R = 0");
+            check(!s100.isEmpty() && s100[0].loadedQ > 0 && std::abs(s100[0].fractionalBandwidth - 1.0 / s100[0].loadedQ) < 1e-9,
+                  "L-match: loaded Q and fractional bandwidth");
+            const double qwave = quarterWaveImpedance(Complex(100.0, 0.0), 50.0);
+            check(std::isfinite(qwave) && std::abs(qwave - std::sqrt(5000.0)) < 1e-9,
+                  "matching: quarter-wave transformer impedance");
+            check(!std::isfinite(quarterWaveImpedance(Complex(100.0, 50.0), 50.0)),
+                  "matching: quarter-wave requires a nearly real load");
         }
     }
 
@@ -1884,6 +2119,8 @@ int main()
         const LimitOutcome o2 = evalLimit(bad, freqs, upper, {});
         check(!o2.pass && o2.failed == 1, "limit: one sample above the line fails");
         check(std::abs(o2.worst - 2.0) < 1e-9, "limit: worst violation 2 dB");
+        check(std::abs(o2.worstMargin + 2.0) < 1e-9, "limit: failing worst margin is negative");
+        check(o1.pass && o1.worstMargin > 0, "limit: passing worst margin is positive");
         const QVector<LimitPoint> lower{{100e6, -5.0}, {200e6, -15.0}};
         const QVector<double> deep{-2.0, -6.0, -9.0, -20.0};  // -20 dB at 200 MHz vs a -15 dB floor
         const LimitOutcome o3 = evalLimit(deep, freqs, {}, lower);
