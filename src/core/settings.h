@@ -61,6 +61,7 @@ struct AppSettings {
     double searchBwLevel = 3.0;                    // dB below the peak for the bandwidth search
     double searchTarget = 0.0;                     // target level in the Search on trace's units
     int measureMode = 0;                           // Measure tab analysis (0 = off)
+    bool measureReverse = false;                   // analyse S22/S12 instead of S11/S21
     double measureVf = 0.66;                       // cable velocity factor
     double measureSwrLimit = 2.0;                  // antenna / SWR-band threshold
     int measureCable = -1;                         // commonCables() index, -1 = custom

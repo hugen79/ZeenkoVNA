@@ -321,11 +321,12 @@ QVector<SweepPoint> applyCalibration(const QVector<SweepPoint> &raw, const Error
     const bool same = raw.size() == terms.freqs.size() && !calInterpolates(raw, terms);
     int hint = 0;
     const double off = std::pow(10.0, corr.s21OffsetDb / 20.0);
+    const double off12 = std::pow(10.0, corr.s12OffsetDb / 20.0);
     QVector<SweepPoint> out;
     out.reserve(raw.size());
     for (int i = 0; i < raw.size(); ++i) {
         const SweepPoint &p = raw[i];
-        Complex s11 = p.s11, s21 = p.s21, s22 = p.s22;
+        Complex s11 = p.s11, s21 = p.s21, s12 = p.s12, s22 = p.s22;
         auto at = [&](const QVector<Complex> &a) -> Complex {
             return same ? a[i] : interp(terms.freqs, a, p.freqHz, hint);
         };
@@ -350,6 +351,10 @@ QVector<SweepPoint> applyCalibration(const QVector<SweepPoint> &raw, const Error
             s21 = s21 * expj(w * corr.s21Delay);
         if (off != 1.0)
             s21 = s21 * off;
+        if (corr.s12Delay != 0)
+            s12 = s12 * expj(w * corr.s12Delay);
+        if (off12 != 1.0)
+            s12 = s12 * off12;
         // Port 2 has its own delay and loss terms (the reference implementation's S22 group); they only matter on a
         // two-port instrument, where S22 is a real measurement rather than a copy of S11.
         if (corr.s22Delay != 0)
@@ -362,6 +367,7 @@ QVector<SweepPoint> applyCalibration(const QVector<SweepPoint> &raw, const Error
         SweepPoint q = p;
         q.s11 = s11;
         q.s21 = s21;
+        q.s12 = s12;
         q.s22 = s22;
         out.append(q);
     }

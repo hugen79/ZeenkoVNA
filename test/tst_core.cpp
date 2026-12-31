@@ -1328,6 +1328,27 @@ int main()
               "port extension from raw data is wrong (measured before the calibration)");
     }
 
+    // 5c. Reverse-transmission (S12) port extension is independent of S21 and is applied
+    // to the reverse parameter only.
+    {
+        SweepPoint raw;
+        raw.freqHz = 1e9;
+        raw.s11 = Complex(0.1, 0.0);
+        raw.s21 = Complex(0.2, 0.0);
+        raw.s12 = Complex(0.3, 0.0);
+        raw.s22 = Complex(0.4, 0.0);
+        Correction corr;
+        corr.s12Delay = 0.25e-9;   // 90 degrees at 1 GHz
+        corr.s12OffsetDb = 6.0;
+        const SweepPoint out = applyCalibration({raw}, ErrorTerms(), corr).value(0);
+        const double factor = std::pow(10.0, 6.0 / 20.0);
+        check(nearC(out.s12, Complex(0.0, 0.3 * factor), 1e-9),
+              "S12 port extension applies delay and offset to S12");
+        check(nearC(out.s11, raw.s11, 1e-12) && nearC(out.s21, raw.s21, 1e-12)
+                  && nearC(out.s22, raw.s22, 1e-12),
+              "S12 port extension leaves the other S-parameters alone");
+    }
+
     // 5c. A LiteVNA FIFO record whose checksum happens to be 0 is a valid measurement (1 in 256
     // records). Treating a zero checksum as "empty slot" dropped such a record on every sweep, and
     // the interpolated point showed up as a single-point notch that WebVNA did not have.
@@ -1654,6 +1675,31 @@ int main()
                   "TDR largest discontinuity ignores the connector bins");
         }
 
+        // The same transform can use the reverse reflection S22 on a two-port.
+        {
+            QVector<SweepPoint> refl2;
+            const int count = 1001;
+            const double f0 = 50e3, f1 = 6.3e9, vf = 0.66, distance = 10.0;
+            const double t0 = 2.0 * distance / (299792458.0 * vf);
+            for (int i = 0; i < count; ++i) {
+                SweepPoint p;
+                p.freqHz = f0 + (f1 - f0) * i / (count - 1);
+                p.s11 = Complex(0.0, 0.0);
+                p.s22 = Complex(0.2, 0.0) + std::polar(0.7, -2.0 * 3.14159265358979323846 * p.freqHz * t0);
+                refl2 << p;
+            }
+            TdrOptions to;
+            to.mode = 2;
+            to.window = 0;
+            to.padFactor = 4;
+            to.vf = vf;
+            to.channel = 3;
+            const TdrResult tr = computeTdrResult(refl2, to);
+            check(tr.largestIndex >= 0 && std::abs(tr.largestDistance - distance) < 0.05
+                      && std::abs(tr.largestMagnitude - 0.7) < 0.02,
+                  "TDR channel 3 measures S22");
+        }
+
         // Window coherent gain must not attenuate the impulse peak. A 0.7 reflection
         // must read ~0.7 for every window and every TDR mode.
         {
@@ -1809,6 +1855,7 @@ int main()
         a.markerTracking[2] = 1;
         a.deltaRef = 2;
         a.measureMode = 4;
+        a.measureReverse = true;
         a.measureVf = 0.82;
         a.measureSwrLimit = 3.0;
         a.measureCable = 3;
@@ -1847,6 +1894,7 @@ int main()
                   && std::abs(b.measureLength - 12.5) < 1e-9,
               "measure SWR limit, cable preset and known length round-trip");
         check(b.filterType == 2 && b.filterAutoMarkers, "filter type and auto markers round-trip");
+        check(b.measureReverse, "reverse analysis direction round-trips");
         check(b.tsFormat == 2 && b.filePrefix == QStringLiteral("sweep1"), "export format/prefix round-trips");
         check(b.limitEnabled && b.limitTrace == 1 && b.limitUpper.size() == 2 && b.limitLower.size() == 1
                   && std::abs(b.limitUpper[1].value + 10.0) < 1e-9,
@@ -1874,6 +1922,8 @@ int main()
         Correction corr;
         corr.s11Delay = 1e-9;
         corr.s11LossDb = 2.5;
+        corr.s12Delay = 0.75e-9;
+        corr.s12OffsetDb = -3.0;
         const QJsonObject o = calDataToJson(c, corr);
         CalData c2;
         Correction corr2;
@@ -1883,6 +1933,8 @@ int main()
         check(std::abs(c2.kit.open.c0 - 1.5) < 1e-12 && near(c2.kit.open.delayPs, 29.2), "cal slot kit");
         check(c2.open.size() == 3 && near(c2.open[0].real(), 0.1) && near(c2.open[0].imag(), 0.2), "cal slot open data");
         check(std::abs(corr2.s11Delay - 1e-9) < 1e-18 && near(corr2.s11LossDb, 2.5), "cal slot correction");
+        check(std::abs(corr2.s12Delay - 0.75e-9) < 1e-18 && near(corr2.s12OffsetDb, -3.0),
+              "cal slot S12 correction round-trips");
 
         QJsonObject malformed = o;
         QJsonArray shortOpen;

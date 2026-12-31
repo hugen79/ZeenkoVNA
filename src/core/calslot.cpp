@@ -97,6 +97,8 @@ QJsonObject calDataToJson(const CalData &cal, const Correction &corr,
     c["s11Delay"] = corr.s11Delay;
     c["s21Delay"] = corr.s21Delay;
     c["s21OffsetDb"] = corr.s21OffsetDb;
+    c["s12Delay"] = corr.s12Delay;
+    c["s12OffsetDb"] = corr.s12OffsetDb;
     c["s11DcLossDb"] = corr.s11DcLossDb;
     c["s11LossDb"] = corr.s11LossDb;
     c["s11LossFreq"] = corr.s11LossFreq;
@@ -181,6 +183,8 @@ bool calDataFromJson(const QJsonObject &o, CalData *calOut, Correction *corrOut,
     corr->s11Delay = c["s11Delay"].toDouble();
     corr->s21Delay = c["s21Delay"].toDouble();
     corr->s21OffsetDb = c["s21OffsetDb"].toDouble();
+    corr->s12Delay = c["s12Delay"].toDouble();
+    corr->s12OffsetDb = c["s12OffsetDb"].toDouble();
     corr->s11DcLossDb = c["s11DcLossDb"].toDouble();
     corr->s11LossDb = c["s11LossDb"].toDouble();
     corr->s11LossFreq = c["s11LossFreq"].toDouble();

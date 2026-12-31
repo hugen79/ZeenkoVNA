@@ -454,6 +454,21 @@ const QHash<QString, QString> &dictZh()
         {"Filter topology used by the S21 analysis", "S21 分析使用的滤波器类型"},
         {"Move M1–M3 to the filter centre and cutoffs after every sweep", "每次扫描后把 M1–M3 移到滤波器中心和截止频率"},
         {"Place M1–M3 at the filter centre and cutoffs now", "立即把 M1–M3 放到滤波器中心和截止频率"},
+        {"Direction", "方向"},
+        {"Forward (S11/S21)", "正向（S11/S21）"},
+        {"Reverse (S22/S12)", "反向（S22/S12）"},
+        {"Use S22 for reflection analyses and S12 for transmission analyses", "反射分析使用 S22，传输分析使用 S12"},
+        {"Channel", "通道"},
+        {"Reverse transmission (S12)", "反向传输（S12）"},
+        {"S12 delay (s)", "S12 延时 (s)"},
+        {"S12 offset (dB)", "S12 偏移 (dB)"},
+        {"Reflection parameter used for the TDR transform", "TDR 变换使用的反射参数"},
+        {"Filter (S21/S12)", "滤波器（S21/S12）"},
+        {"Crystal (S21/S12)", "晶体（S21/S12）"},
+        {"Cable (S11/S22)", "电缆（S11/S22）"},
+        {"Series LC (S21/S12)", "串联 LC（S21/S12）"},
+        {"Shunt LC (S21/S12)", "并联 LC（S21/S12）"},
+        {"TDR channel: {0}", "TDR 通道：{0}"},
     };
     return d;
 }

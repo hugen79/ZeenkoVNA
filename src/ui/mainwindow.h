@@ -245,7 +245,7 @@ private:
     void syncMarkerLines();
     void syncMarkerLines(const QVector<SweepPoint> &data);
     void updateMeasurePanel();
-    void updateMeasurePanel(const QVector<SweepPoint> &data);
+    void updateMeasurePanel(QVector<SweepPoint> data);
     void setMeasureText(const QString &text);   // keeps the analysis box's scroll position
     void rebuildLimitEditors();
     void updateLimitTest();
@@ -507,6 +507,8 @@ private:
     QVector<int> m_rowToMarker;
     // measure
     QComboBox *m_measureMode = nullptr;
+    QComboBox *m_measureDirection = nullptr;
+    QLabel *m_measureDirectionLabel = nullptr;
     QWidget *m_filterOptions = nullptr;
     QComboBox *m_filterType = nullptr;
     QCheckBox *m_filterAutoMarkers = nullptr;
@@ -568,6 +570,7 @@ private:
     QDoubleSpinBox *m_peS22Loss = nullptr;
     QDoubleSpinBox *m_peS22LossFreq = nullptr;
     QWidget *m_pePort2Wrap = nullptr;   // the S22 group only exists on a two-port instrument
+    QWidget *m_peS12Wrap = nullptr;     // the S12 reverse-transmission group
     QDoubleSpinBox *m_peS11Len = nullptr;
     QDoubleSpinBox *m_peVf = nullptr;
     QDoubleSpinBox *m_peS11DcLoss = nullptr;
@@ -575,6 +578,8 @@ private:
     QDoubleSpinBox *m_peS11LossFreq = nullptr;
     QDoubleSpinBox *m_peS21Delay = nullptr;
     QDoubleSpinBox *m_peS21Offset = nullptr;
+    QDoubleSpinBox *m_peS12Delay = nullptr;
+    QDoubleSpinBox *m_peS12Offset = nullptr;
     bool m_updatingPe = false;
     bool m_updatingKit = false;
     // export
@@ -618,6 +623,8 @@ private:
     QLabel *m_memShowLabel = nullptr;       // "TRn shows" caption
     QCheckBox *m_tdrEnable = nullptr;
     QComboBox *m_tdrMode = nullptr;
+    QComboBox *m_tdrChannel = nullptr;
+    QLabel *m_tdrChannelLabel = nullptr;
     QComboBox *m_tdrWindow = nullptr;
     QComboBox *m_tdrXAxis = nullptr;
     QComboBox *m_tdrYAxis = nullptr;

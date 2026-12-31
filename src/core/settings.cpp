@@ -85,6 +85,7 @@ QJsonObject settingsToJson(const AppSettings &s)
     o["searchTarget"] = s.searchTarget;
     QJsonObject meas;
     meas["mode"] = s.measureMode;
+    meas["reverse"] = s.measureReverse;
     meas["vf"] = s.measureVf;
     meas["swrLimit"] = s.measureSwrLimit;
     meas["cable"] = s.measureCable;
@@ -213,6 +214,7 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
     s->searchTarget = o["searchTarget"].toDouble(0.0);
     const QJsonObject meas = o["measure"].toObject();
     s->measureMode = meas["mode"].toInt(0);
+    s->measureReverse = meas["reverse"].toBool(false);
     s->measureVf = meas["vf"].toDouble(0.66);
     s->measureSwrLimit = std::clamp(meas["swrLimit"].toDouble(2.0), 1.05, 20.0);
     s->measureCable = meas["cable"].toInt(-1);
@@ -470,6 +472,7 @@ AppSettings defaultAppSettingsForProfile(int family)
     s.searchBwLevel = 3.0;
     s.searchTarget = 0.0;
     s.measureMode = 0;
+    s.measureReverse = false;
     s.measureVf = 0.66;
     s.measureSwrLimit = 2.0;
     s.measureCable = -1;

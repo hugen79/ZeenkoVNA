@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.2.6 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.2.7 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -77,7 +77,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.6-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.2.7-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -218,6 +218,8 @@ To replay a file as actual trace data, use the simulator instead (section 14).
   missing DC/low-band terms for low-pass transforms whose sweep does not start near 0 Hz.
 - The X axis can be time or distance; set the **velocity factor** (or pick a common cable from the
   catalogue). A maximum distance of 0 means all.
+- On a two-port instrument the **Channel** selector chooses S11 (port 1) or S22 (port 2) as the
+  reflection parameter; the TDR markers, search and `Largest discontinuity` read-out follow it.
 - The low-pass modes need a sweep that starts near 0 Hz with even spacing; the app warns otherwise.
 - TDR is disabled while a custom segmented plan has gaps; it cannot meaningfully interpolate
   unmeasured bands.
@@ -257,8 +259,9 @@ To replay a file as actual trace data, use the simulator instead (section 14).
   from that reference marker (same channel); in TDR mode the card shows distance, time and the
   displayed TDR response.
 - **Operations**: `→ Start`, `→ Stop`, `→ Centre`, `→ Span`, `→ E-delay` write the marker frequency
-  back into the sweep settings, or add its group delay to the electrical delay; **Zoom markers**
-  sets the sweep start/stop to the range between the enabled markers.
+  back into the sweep settings, or add the group delay of the marker's trace to that channel's
+  electrical delay (S11/S21/S12/S22); **Zoom markers** sets the sweep start/stop to the range
+  between the enabled markers.
 - **All off** clears every marker.
 - The **marker table** below the charts has one column per enabled trace; clicking a row makes that
   marker active.
@@ -279,6 +282,10 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 
 ![Measure panel: the analysis modes and the limit test](images/panel4.png)
 
+On a two-port instrument the **Direction** selector switches the analyses between **Forward (S11/S21)**
+and **Reverse (S22/S12)**: reflection analyses then use port 2's S22 and transmission analyses use
+the reverse S12. TDR has its own S11/S22 channel selector.
+
 **Analysis modes** (recomputed after every sweep, shown in the analysis panel):
 
 | Mode | Output |
@@ -286,10 +293,10 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 | SWR band | antenna summary: resonance (X=0), Z at resonance, minimum SWR, return loss, SWR band, loaded Q and a tuning hint; the SWR threshold is adjustable |
 | Resonances | series/parallel resonance frequencies with resistance |
 | L/C match | both L-network topologies with loaded Q, fractional bandwidth, residual SWR and a quarter-wave transformer suggestion when the load is nearly real |
-| Filter (S21) | all four topologies: band-pass, band-stop, low-pass and high-pass; insertion loss, -3/-6/-10/-20/-60 dB cutoffs, centre/notch, Q, shape factor, pass-band ripple, stop-band rejection and dB/octave + dB/decade roll-off. Choose the topology explicitly or leave **Automatic**; **Place markers** sets M1–M3 to the centre and cutoffs, and **Auto markers** does it after every sweep |
-| Crystal (S21) | fs / fp / Rm / Lm / Cm / Cp / Q |
-| Cable (S11) | delay, length, loss, implied VF from a known length, selected cable, catalogue loss and nominal impedance |
-| Series LC / Shunt LC (S21) | resonator parameters |
+| Filter (S21/S12) | all four topologies: band-pass, band-stop, low-pass and high-pass; insertion loss, -3/-6/-10/-20/-60 dB cutoffs, centre/notch, Q, shape factor, pass-band ripple, stop-band rejection and dB/octave + dB/decade roll-off. Choose the topology explicitly or leave **Automatic**; **Place markers** sets M1–M3 to the centre and cutoffs, and **Auto markers** does it after every sweep |
+| Crystal (S21/S12) | fs / fp / Rm / Lm / Cm / Cp / Q |
+| Cable (S11/S22) | delay, length, loss, implied VF from a known length, selected cable, catalogue loss and nominal impedance |
+| Series LC / Shunt LC (S21/S12) | resonator parameters |
 
 The Measure panel also offers a **Cable** preset (RG-58, RG-213, RG-316, LMR-240/400/600,
 RG-6, etc. — selecting one fills the velocity factor) and a **Known length** field; **Use VF from

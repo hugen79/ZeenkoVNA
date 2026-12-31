@@ -1,6 +1,6 @@
 #pragma once
-// Time-domain reflectometry / transform (TDR/DTF): windowed inverse FFT of S11,
-// yielding a step or impulse response vs time/distance.
+// Time-domain reflectometry / transform (TDR/DTF): windowed inverse FFT of a reflection
+// parameter (normally S11, or S22 on a two-port), yielding a step or impulse response.
 #include "sweep.h"
 #include <QVector>
 
@@ -16,6 +16,7 @@ struct TdrOptions {
     double vf = 0.66;   // velocity factor
     int padFactor = 1;  // 1, 2, 4, 8, 16: FFT zero-padding / time-axis interpolation
     bool extrapolateDC = true;  // low-pass: extrapolate the missing DC point / low band
+    int channel = 0;    // 0 = S11, 3 = S22; the UI restricts TDR to reflection parameters
 };
 
 struct TdrPoint {

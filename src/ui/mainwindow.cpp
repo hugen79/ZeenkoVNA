@@ -101,7 +101,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.6"
+#define APP_VERSION "1.2.7"
 #endif
 
 namespace {
@@ -127,6 +127,18 @@ QString channelLabel(int channel)
 {
     static const char *names[] = {"S11", "S21", "S12", "S22"};
     return QString::fromLatin1(names[qBound(0, channel, 3)]);
+}
+
+// Analyses read legacy s11/s21 fields. Reverse direction is the same measurement seen from
+// port 2: reflection analyses then use S22 and transmission analyses use S12.
+QVector<SweepPoint> reverseMeasurement(const QVector<SweepPoint> &data)
+{
+    QVector<SweepPoint> out = data;
+    for (SweepPoint &p : out) {
+        std::swap(p.s11, p.s22);
+        std::swap(p.s21, p.s12);
+    }
+    return out;
 }
 
 double sweepDifference(const QVector<SweepPoint> &a, const QVector<SweepPoint> &b)
@@ -2676,6 +2688,11 @@ QWidget *MainWindow::buildSidePanel()
         m_tdrDc = new QCheckBox(QStringLiteral("Extrapolate to DC"), panel);
         m_tdrDc->setChecked(true);
         m_tdrDc->setToolTip(QStringLiteral("Low-pass modes need a DC point; estimate it from the lowest measured samples when the sweep does not start at 0 Hz"));
+        m_tdrChannelLabel = new QLabel(QStringLiteral("Channel"), panel);
+        m_tdrChannel = new QComboBox(panel);
+        m_tdrChannel->addItem(QStringLiteral("S11"), 0);
+        m_tdrChannel->addItem(QStringLiteral("S22"), 3);
+        m_tdrChannel->setToolTip(QStringLiteral("Reflection parameter used for the TDR transform"));
         tdrGrid->addWidget(new QLabel(QStringLiteral("Mode"), panel), 0, 0);
         tdrGrid->addWidget(m_tdrMode, 0, 1);
         tdrGrid->addWidget(new QLabel(QStringLiteral("Window"), panel), 1, 0);
@@ -2693,6 +2710,8 @@ QWidget *MainWindow::buildSidePanel()
         tdrGrid->addWidget(new QLabel(QStringLiteral("Zero padding"), panel), 7, 0);
         tdrGrid->addWidget(m_tdrPad, 7, 1);
         tdrGrid->addWidget(m_tdrDc, 8, 0, 1, 2);
+        tdrGrid->addWidget(m_tdrChannelLabel, 9, 0);
+        tdrGrid->addWidget(m_tdrChannel, 9, 1);
         g->addLayout(tdrGrid);
         auto *tdrHint = new QLabel(QStringLiteral("Low-pass modes need a sweep that starts near 0 Hz with evenly "
                                                  "spaced points (e.g. 50 kHz \u2013 1 GHz); the data is resampled "
@@ -2726,6 +2745,8 @@ QWidget *MainWindow::buildSidePanel()
         });
         connect(m_tdrPad, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { applyTdr(); });
         connect(m_tdrDc, &QCheckBox::toggled, this, [this](bool) { applyTdr(); });
+        connect(m_tdrChannel, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { applyTdr(); });
 
         m_logCheck = new QCheckBox(QStringLiteral("Logarithmic frequency axis"), panel);
         g->addWidget(m_logCheck);
@@ -3041,12 +3062,21 @@ QWidget *MainWindow::buildSidePanel()
         m_measureMode->addItem(QStringLiteral("SWR band"), 1);
         m_measureMode->addItem(QStringLiteral("Resonances"), 2);
         m_measureMode->addItem(QStringLiteral("L/C match"), 3);
-        m_measureMode->addItem(QStringLiteral("Filter (S21)"), 4);
-        m_measureMode->addItem(QStringLiteral("Crystal (S21)"), 5);
-        m_measureMode->addItem(QStringLiteral("Cable (S11)"), 6);
-        m_measureMode->addItem(QStringLiteral("Series LC (S21)"), 7);
-        m_measureMode->addItem(QStringLiteral("Shunt LC (S21)"), 8);
+        m_measureMode->addItem(QStringLiteral("Filter (S21/S12)"), 4);
+        m_measureMode->addItem(QStringLiteral("Crystal (S21/S12)"), 5);
+        m_measureMode->addItem(QStringLiteral("Cable (S11/S22)"), 6);
+        m_measureMode->addItem(QStringLiteral("Series LC (S21/S12)"), 7);
+        m_measureMode->addItem(QStringLiteral("Shunt LC (S21/S12)"), 8);
         form->addWidget(m_measureMode, formRow++, 1);
+
+        m_measureDirectionLabel = formLabel(QStringLiteral("Direction"));
+        m_measureDirection = new QComboBox(panel);
+        m_measureDirection->addItem(QStringLiteral("Forward (S11/S21)"), 0);
+        m_measureDirection->addItem(QStringLiteral("Reverse (S22/S12)"), 1);
+        m_measureDirection->setToolTip(QStringLiteral("Use S22 for reflection analyses and S12 for transmission analyses"));
+        form->addWidget(m_measureDirection, formRow++, 1);
+        connect(m_measureDirection, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { updateMeasurePanel(); });
 
         formLabel(QStringLiteral("Velocity factor"));
         m_measureVf = new QDoubleSpinBox(panel);
@@ -3519,6 +3549,36 @@ QWidget *MainWindow::buildSidePanel()
         pe2WrapLayout->addLayout(pe2Row);
         g->addWidget(m_pePort2Wrap);
 
+        // Reverse transmission group: S12 has its own delay/offset so the reverse path does not
+        // inherit the forward S21 settings on a non-reciprocal fixture.
+        m_peS12Wrap = new QWidget(panel);
+        auto *pe12WrapLayout = new QVBoxLayout(m_peS12Wrap);
+        pe12WrapLayout->setContentsMargins(0, 6, 0, 0);
+        pe12WrapLayout->setSpacing(2);
+        auto *pe12Head = new QLabel(QStringLiteral("Reverse transmission (S12)"), m_peS12Wrap);
+        pe12Head->setObjectName(QStringLiteral("groupHead"));
+        pe12WrapLayout->addWidget(pe12Head);
+        auto *pe12 = new QGridLayout();
+        pe12->setHorizontalSpacing(6);
+        pe12->setVerticalSpacing(2);
+        pe12WrapLayout->addLayout(pe12);
+        auto addPe12 = [&](const QString &label, int row, double minV, double maxV,
+                           int decimals = 6) -> QDoubleSpinBox * {
+            auto *lab = new QLabel(label, m_peS12Wrap);
+            auto *sp = new QDoubleSpinBox(m_peS12Wrap);
+            sp->setRange(minV, maxV);
+            sp->setDecimals(decimals);
+            sp->setMinimumWidth(decimals >= 12 ? 150 : 84);
+            if (decimals >= 12)
+                sp->setSingleStep(1e-12);
+            pe12->addWidget(lab, row, 0);
+            pe12->addWidget(sp, row, 1);
+            return sp;
+        };
+        m_peS12Delay = addPe12(QStringLiteral("S12 delay (s)"), 0, -1e-3, 1e-3, 12);
+        m_peS12Offset = addPe12(QStringLiteral("S12 offset (dB)"), 1, -100, 100);
+        g->addWidget(m_peS12Wrap);
+
         // Shared terms: the velocity factor converts metres to delay for both ports, and the S21
         // terms apply to the transmitted path.
         auto *peShared = addPeGroup(QStringLiteral("Both ports"));
@@ -3643,6 +3703,10 @@ QWidget *MainWindow::buildSidePanel()
         connect(pe2OpenBtn, &QPushButton::clicked, this, [this] { measurePortExtension(2, 0); });
         connect(pe2ShortBtn, &QPushButton::clicked, this, [this] { measurePortExtension(2, 1); });
         connect(peResetBtn, &QPushButton::clicked, this, &MainWindow::resetPortExtension);
+        connect(m_peS12Delay, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { applyPortExtensionFromWidgets(); });
+        connect(m_peS12Offset, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                [this](double) { applyPortExtensionFromWidgets(); });
         connect(m_peS11Delay, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
             if (m_updatingPe) return;
             m_updatingPe = true;
@@ -4220,10 +4284,12 @@ void MainWindow::autoElectricalDelay()
         target = m_peS11Delay;
     else if (channel == 1)
         target = m_peS21Delay;
+    else if (channel == 2)
+        target = m_peS12Delay;
     else if (channel == 3)
         target = m_peS22Delay;
     if (!target)
-        return;   // S12 has no separate port-extension path in the correction model
+        return;
 
     const QVector<SweepPoint> data = displayData(m_data, false);
     if (data.size() < 2)
@@ -4267,9 +4333,13 @@ void MainWindow::placeFilterMarkers()
 {
     if (!m_filterType)
         return;
-    const QVector<SweepPoint> d = displayData();
+    QVector<SweepPoint> d = displayData();
     if (d.isEmpty())
         return;
+    const bool reverse = m_channelsShowReverse && m_measureDirection
+        && m_measureDirection->currentData().toInt() != 0;
+    if (reverse)
+        d = reverseMeasurement(d);
     const FilterResult r = filterAnalysis(d, FilterType(m_filterType->currentData().toInt()));
     if (!r.ok)
         return;
@@ -4314,13 +4384,22 @@ void MainWindow::updateMeasurePanel()
     updateMeasurePanel(displayData());
 }
 
-void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
+void MainWindow::updateMeasurePanel(QVector<SweepPoint> d)
 {
     if (!m_measureView || !m_measureMode)
         return;
     const int mode = m_measureMode->currentData().toInt();
     if (m_filterOptions)
         m_filterOptions->setVisible(mode == 4);
+    if (m_measureDirection) {
+        m_measureDirection->setVisible(m_channelsShowReverse);
+        if (!m_channelsShowReverse && m_measureDirection->currentIndex() != 0) {
+            const QSignalBlocker b(m_measureDirection);
+            m_measureDirection->setCurrentIndex(0);
+        }
+    }
+    if (m_measureDirectionLabel)
+        m_measureDirectionLabel->setVisible(m_channelsShowReverse);
     if (m_filterPlaceMarkers)
         m_filterPlaceMarkers->setEnabled(mode == 4 && !d.isEmpty());
     if (m_measureVf)
@@ -4333,6 +4412,10 @@ void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
         setMeasureText(trx(QStringLiteral("No sweep data yet.")));
         return;
     }
+    const bool reverse = m_channelsShowReverse && m_measureDirection
+        && m_measureDirection->currentData().toInt() != 0;
+    if (reverse)
+        d = reverseMeasurement(d);
     // No analysis selected: show the same summary the reference implementation keeps in its analysis box, so the
     // window is useful without switching the measurement mode on (best match + the SWR < 2 band).
     if (mode == 0) {
@@ -4397,11 +4480,12 @@ void MainWindow::updateMeasurePanel(const QVector<SweepPoint> &d)
     }
     case 2: {  // S11 reactance zero crossings
         const QVector<Resonance> res = resonances(d, 16);
+        const QString reflectionLabel = channelLabel(reverse ? 3 : 0);
         if (res.isEmpty()) {
-            text = QStringLiteral("No S11 reactance zero crossings.");
+            text = QStringLiteral("No %1 reactance zero crossings.").arg(reflectionLabel);
             break;
         }
-        text = QStringLiteral("Resonances (S11 X = 0):");
+        text = QStringLiteral("Resonances (%1 X = 0):").arg(reflectionLabel);
         for (const Resonance &r : res)
             text += QStringLiteral("\n%1  %2  R %3")
                         .arg(fTxt(r.f), r.series ? QStringLiteral("series") : QStringLiteral("parallel"))
@@ -4968,13 +5052,25 @@ void MainWindow::syncDeviceControls()
     const bool sim = open && m_dev->isSimulator();
     const bool twoPort = libre || (open && m_dev->isTwoPortDemo());
     repopulateChannelCombos();   // S12/S22 only where the device measures them
+    if (m_tdrChannel) {
+        m_tdrChannel->setVisible(m_channelsShowReverse);
+        if (!m_channelsShowReverse && m_tdrChannel->currentIndex() != 0) {
+            const QSignalBlocker b(m_tdrChannel);
+            m_tdrChannel->setCurrentIndex(0);
+        }
+    }
+    if (m_tdrChannelLabel)
+        m_tdrChannelLabel->setVisible(m_channelsShowReverse);
     for (QPushButton *button : m_port2CalButtons)
         button->setVisible(twoPort);
+    updateMeasurePanel();
     // The Port 2 page only exists for an instrument that has two ports.
     if (m_calPort2Wrap)
         m_calPort2Wrap->setVisible(twoPort);
     if (m_pePort2Wrap)
         m_pePort2Wrap->setVisible(twoPort);
+    if (m_peS12Wrap)
+        m_peS12Wrap->setVisible(twoPort);
     if (m_libreFlashButton)
         m_libreFlashButton->setVisible(libre);
     // A bootloader (or a device in the middle of a flash) has no screen, no battery gauge and no
@@ -5142,6 +5238,7 @@ AppSettings MainWindow::captureSettings()
     s.searchBwLevel = m_searchBwLevel ? m_searchBwLevel->value() : 3.0;
     s.searchTarget = m_searchTarget ? m_searchTarget->value() : 0.0;
     s.measureMode = m_measureMode ? m_measureMode->currentData().toInt() : 0;
+    s.measureReverse = m_measureDirection && m_measureDirection->currentData().toInt() != 0;
     s.measureVf = m_measureVf ? m_measureVf->value() : 0.66;
     s.measureSwrLimit = m_measureSwr ? m_measureSwr->value() : 2.0;
     s.measureCable = m_measureCable ? m_measureCable->currentData().toInt() : -1;
@@ -5326,6 +5423,12 @@ void MainWindow::applySettings(const AppSettings &s)
         if (mi >= 0)
             m_measureMode->setCurrentIndex(mi);
     }
+    if (m_measureDirection) {
+        const QSignalBlocker b(m_measureDirection);
+        const int di = m_measureDirection->findData(s.measureReverse ? 1 : 0);
+        if (di >= 0)
+            m_measureDirection->setCurrentIndex(di);
+    }
     if (m_measureVf) {
         const QSignalBlocker b(m_measureVf);
         m_measureVf->setValue(s.measureVf);
@@ -5496,6 +5599,8 @@ void MainWindow::resetAllSettings()
         m_tdrPad->setCurrentIndex(m_tdrPad->findData(4));
     if (m_tdrDc)
         m_tdrDc->setChecked(true);
+    if (m_tdrChannel)
+        m_tdrChannel->setCurrentIndex(m_tdrChannel->findData(0));
     if (m_tdrCable)
         m_tdrCable->setCurrentIndex(0);
     applyTdr();
@@ -5848,6 +5953,8 @@ TdrOptions MainWindow::currentTdrOptions() const
         o.padFactor = m_tdrPad->currentData().toInt();
     if (m_tdrDc)
         o.extrapolateDC = m_tdrDc->isChecked();
+    if (m_tdrChannel && m_channelsShowReverse)
+        o.channel = m_tdrChannel->currentData().toInt();
     return o;
 }
 
@@ -5870,7 +5977,8 @@ void MainWindow::updateTdrInfo(const QVector<SweepPoint> &data)
         m_tdrInfo->setVisible(true);
         return;
     }
-    QString text = trArgs(QStringLiteral("Resolution: {0}"), {si(r.resolution, QStringLiteral("m"), 3)});
+    QString text = trArgs(QStringLiteral("TDR channel: {0}"), {channelLabel(currentTdrOptions().channel)});
+    text += QLatin1Char('\n') + trArgs(QStringLiteral("Resolution: {0}"), {si(r.resolution, QStringLiteral("m"), 3)});
     text += QLatin1Char('\n') + trArgs(QStringLiteral("Unambiguous range: {0}"), {si(r.maxDistance, QStringLiteral("m"), 3)});
     if (r.largestIndex >= 0) {
         text += QLatin1Char('\n')
@@ -7446,6 +7554,8 @@ quint64 MainWindow::displayTransformHash() const
     mixDouble(m_correction.s11Delay);
     mixDouble(m_correction.s21Delay);
     mixDouble(m_correction.s21OffsetDb);
+    mixDouble(m_correction.s12Delay);
+    mixDouble(m_correction.s12OffsetDb);
     mixDouble(m_correction.s11DcLossDb);
     mixDouble(m_correction.s11LossDb);
     mixDouble(m_correction.s11LossFreq);
@@ -7536,7 +7646,8 @@ QVector<SweepPoint> MainWindow::displayData(const QVector<SweepPoint> &raw, bool
     // "Apply calibration" off) the extension silently did nothing and the trace looked uncalibrated.
     const bool hasCorrection = correction.s11Delay != 0 || correction.s11DcLossDb != 0
         || correction.s11LossDb != 0 || correction.s21Delay != 0
-        || correction.s21OffsetDb != 0 || correction.s22Delay != 0
+        || correction.s21OffsetDb != 0 || correction.s12Delay != 0
+        || correction.s12OffsetDb != 0 || correction.s22Delay != 0
         || correction.s22DcLossDb != 0 || correction.s22LossDb != 0;
     if (hasCorrection)
         return applyCalibration(raw, ErrorTerms(), correction);
@@ -8679,7 +8790,7 @@ void MainWindow::resetPortExtension()
     m_updatingPe = true;
     for (QDoubleSpinBox *sp : {m_peS11Delay, m_peS11Len, m_peS11DcLoss, m_peS11Loss, m_peS11LossFreq,
                                m_peS22Delay, m_peS22Len, m_peS22DcLoss, m_peS22Loss, m_peS22LossFreq,
-                               m_peS21Delay, m_peS21Offset})
+                               m_peS21Delay, m_peS21Offset, m_peS12Delay, m_peS12Offset})
         sp->setValue(0);
     m_updatingPe = false;
     updatePaneData();
@@ -8700,6 +8811,8 @@ void MainWindow::syncPortExtensionWidgets()
     m_peS22LossFreq->setValue(m_correction.s22LossFreq);
     m_peS21Delay->setValue(m_correction.s21Delay);
     m_peS21Offset->setValue(m_correction.s21OffsetDb);
+    m_peS12Delay->setValue(m_correction.s12Delay);
+    m_peS12Offset->setValue(m_correction.s12OffsetDb);
     const double vf = std::max(0.1, m_peVf->value());
     m_peS11Len->setValue(m_correction.s11Delay / 2.0 * SPEED_OF_LIGHT * vf);
     m_peS22Len->setValue(m_correction.s22Delay / 2.0 * SPEED_OF_LIGHT * vf);
@@ -8720,6 +8833,8 @@ void MainWindow::applyPortExtensionFromWidgets()
     m_correction.s22LossFreq = m_peS22LossFreq->value();
     m_correction.s21Delay = m_peS21Delay->value();
     m_correction.s21OffsetDb = m_peS21Offset->value();
+    m_correction.s12Delay = m_peS12Delay->value();
+    m_correction.s12OffsetDb = m_peS12Offset->value();
     updatePaneData();
 }
 
@@ -9082,20 +9197,32 @@ void MainWindow::markerOperation(int kind)
     }
     case 4: {  // →E-delay: add the group delay at the marker to the electrical delay
         const int ti = markerTraceIndex(m_traces, m);
-        const bool isS11 = (m_traces[ti].channel == 0 || m_traces[ti].channel == 3);
+        const int channel = m_traces[ti].channel;
         const QVector<SweepPoint> traceData = smoothSweep(data, m_traces[ti].smoothing);
-        const QVector<double> gd = (m_traces[ti].channel < 2)
-            ? groupDelay(traceData, m_traces[ti].channel == 0)
-            : traceValues(traceData, m_traces[ti].channel, Format::Delay);
+        const QVector<double> gd = (channel < 2)
+            ? groupDelay(traceData, channel == 0)
+            : traceValues(traceData, channel, Format::Delay);
         const int i = nearestIndex(data, f);
         const double d = (i >= 0 && i < gd.size() && std::isfinite(gd[i])) ? gd[i] : 0.0;
-        if (isS11)
-            m_correction.s11Delay += d;
-        else
-            m_correction.s21Delay += d;
         m_updatingPe = true;
-        m_peS11Delay->setValue(m_correction.s11Delay);
-        m_peS21Delay->setValue(m_correction.s21Delay);
+        switch (channel) {
+        case 0:
+            m_correction.s11Delay += d;
+            m_peS11Delay->setValue(m_correction.s11Delay);
+            break;
+        case 1:
+            m_correction.s21Delay += d;
+            m_peS21Delay->setValue(m_correction.s21Delay);
+            break;
+        case 2:
+            m_correction.s12Delay += d;
+            m_peS12Delay->setValue(m_correction.s12Delay);
+            break;
+        default:
+            m_correction.s22Delay += d;
+            m_peS22Delay->setValue(m_correction.s22Delay);
+            break;
+        }
         m_updatingPe = false;
         updatePaneData();
         break;

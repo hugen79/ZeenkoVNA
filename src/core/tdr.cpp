@@ -1,4 +1,5 @@
 #include "tdr.h"
+#include "formats.h"
 #include "fft.h"
 #include <algorithm>
 #include <cmath>
@@ -107,7 +108,7 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
     if (!(df > 0) || !(f1 > f0))
         return result;
 
-    // Resample S11 onto a uniform frequency grid (handles log / non-uniform sweeps).
+    // Resample the selected reflection parameter onto a uniform frequency grid (handles log / non-uniform sweeps).
     QVector<Complex> g(n);
     for (int i = 0; i < n; ++i) {
         const double f = f0 + i * df;
@@ -118,7 +119,9 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
         }
         const double fden = data[hi].freqHz - data[lo].freqHz;
         const double t = (fden != 0) ? (f - data[lo].freqHz) / fden : 0.0;
-        g[i] = data[lo].s11 + (data[hi].s11 - data[lo].s11) * t;
+        const Complex a = channelValue(data[lo], opts.channel);
+        const Complex b = channelValue(data[hi], opts.channel);
+        g[i] = a + (b - a) * t;
     }
 
     const int pad = std::clamp(opts.padFactor, 1, 16);

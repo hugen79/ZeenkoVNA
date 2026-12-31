@@ -159,38 +159,30 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.6 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.7 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
-            - **TDR amplitude correction**: window coherent gain is now compensated for every TDR window.
-              Non-rectangular windows (Kaiser 6/13, Hann, Hamming, Blackman, Blackman-Harris) no longer
-              attenuate impulse peaks or the Largest discontinuity reflection magnitude.
-            - **Complete marker details**: a new card in the Markers panel shows the active marker's full
-              derived readout — magnitude, return loss, VSWR, mismatch loss, phase, group delay, R/X/|Z|,
-              Q, series/parallel L and C, admittance, and the S21/S12 series and shunt impedances.
-              A channel selector chooses S11/S21/S12/S22 (defaulting to the marker's Search on trace).
-              With Δ ref enabled every row shows both the absolute value and the difference from the
-              reference marker (same channel). TDR mode switches the card to distance, time and response.
-            - **S21/S12 transmission impedance formats**: TX SERIES R/X/|Z|/L/C and TX SHUNT R/X/|Z|/L/C
-              are available as trace formats.
-            - **Filter analysis suite**: band-pass, band-stop, low-pass and high-pass, with -3/-6/-10/-20/-60 dB
-              cutoffs, centre/notch, Q, 60/6 dB shape factor, pass-band ripple, stop-band rejection and
-              dB/octave plus dB/decade roll-off. Choose the topology explicitly or leave Automatic;
-              Place markers moves M1–M3 to the filter centre/cutoffs and Auto markers repeats it after
-              every sweep.
-            - **Marker search enhancements**: adjustable −N dB bandwidth level, Peak next, and Target
-              left/right crossings. The search and tracking modes use the same fields.
-            - **Auto delay**: sets the active trace's port-extension delay from its phase slope (using the
-              active marker when enabled, otherwise the whole sweep).
-            - **Outlier-rejecting sweep averaging**: Discard outliers removes the samples farthest from the
-              per-point mean before averaging.
-            - **Touchstone robustness**: unordered frequencies are sorted; malformed rows, inconsistent
-              parameter counts, non-numeric values and non-S parameter files are rejected with clear errors.
-            - **Documentation**: the Chinese and English user guides were updated for 1.2.6.
-            - Includes everything from 1.2.5: TDR FFT/zero padding/DC extrapolation, display accumulation,
-              per-trace smoothing, residual directivity, -3 dB/resonance tracking, analysis tools, and the
-              1.2.4 fixes.
+            - **Two-port LibreVNA support**:
+              - **Reverse transmission port extension (S12)** has its own delay and offset; it is no longer
+                forced to share the forward S21 settings. The values are stored in calibration slots and
+                loaded/exported with the rest of the correction.
+              - **Auto delay** now supports S11, S21, S12 and S22. Marker → E-delay adds the group delay of
+                the marker's trace to the correct channel (S11/S21/S12/S22); S22 no longer writes the S11
+                delay.
+              - **Measure → Direction** selects Forward (S11/S21) or Reverse (S22/S12) for every analysis
+                mode. Reflection analyses use S22 and transmission analyses use S12 in reverse mode.
+              - **TDR channel** selects S11 or S22 for the time-domain reflection transform; markers,
+                search/tracking, the info read-out and Largest discontinuity follow the chosen channel.
+                The Display panel and Measure panel hide reverse controls when the connected device does
+                not measure the reverse direction.
+              - The Measure mode labels now show both channels (e.g. Filter (S21/S12), Cable (S11/S22)).
+              - Two-port calibration-slot JSON and the active calibration JSON round-trip the S12
+                correction fields.
+            - **Documentation**: Chinese and English user guides updated for 1.2.7.
+            - **Includes everything from 1.2.6**: TDR window-gain correction, complete marker details/
+              Delta, S21/S12 transmission impedance formats, four filter topologies with cutoffs/roll-off,
+              search enhancements, Auto Delay, outlier-discarding averaging, and robust Touchstone import.
 
             Not included in this build (feature requests still open from the thread): per-segment
             power/IFBW/averaging settings, START>STOP>STEP entry, frequency-list sweeps, automatic

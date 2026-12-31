@@ -330,6 +330,21 @@ const QHash<QString, QString> &dictFr()
         {"Filter topology used by the S21 analysis", "Topologie de filtre utilisée par l’analyse S21"},
         {"Move M1–M3 to the filter centre and cutoffs after every sweep", "Déplacer M1–M3 vers le centre et les coupures du filtre après chaque balayage"},
         {"Place M1–M3 at the filter centre and cutoffs now", "Placer maintenant M1–M3 au centre et aux coupures du filtre"},
+        {"Direction", "Sens"},
+        {"Forward (S11/S21)", "Direct (S11/S21)"},
+        {"Reverse (S22/S12)", "Inverse (S22/S12)"},
+        {"Use S22 for reflection analyses and S12 for transmission analyses", "Utiliser S22 pour les analyses de réflexion et S12 pour les analyses de transmission"},
+        {"Channel", "Canal"},
+        {"Reverse transmission (S12)", "Transmission inverse (S12)"},
+        {"S12 delay (s)", "Retard S12 (s)"},
+        {"S12 offset (dB)", "Décalage S12 (dB)"},
+        {"Reflection parameter used for the TDR transform", "Paramètre de réflexion utilisé pour la transformée TDR"},
+        {"Filter (S21/S12)", "Filtre (S21/S12)"},
+        {"Crystal (S21/S12)", "Cristal (S21/S12)"},
+        {"Cable (S11/S22)", "Câble (S11/S22)"},
+        {"Series LC (S21/S12)", "LC série (S21/S12)"},
+        {"Shunt LC (S21/S12)", "LC parallèle (S21/S12)"},
+        {"TDR channel: {0}", "Canal TDR : {0}"},
     };
     return d;
 }

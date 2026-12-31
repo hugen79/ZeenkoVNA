@@ -51,6 +51,8 @@ struct Correction {
     double s11Delay = 0;     // seconds, applied as e^{+jωτ}
     double s21Delay = 0;
     double s21OffsetDb = 0;
+    double s12Delay = 0;     // reverse transmission (S12), independent of S21
+    double s12OffsetDb = 0;
     double s11DcLossDb = 0;  // one-way DC loss (dB)
     double s11LossDb = 0;    // one-way frequency-dependent loss (dB) at s11LossFreq
     double s11LossFreq = 0;  // Hz; 0 = no √f loss term
