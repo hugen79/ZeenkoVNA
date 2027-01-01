@@ -1,7 +1,9 @@
 #include "dfufile.h"
 #include <QFile>
 #include <QRegularExpression>
+#include <QtEndian>
 #include <algorithm>
+#include <limits>
 
 int FirmwareImage::size() const
 {
@@ -9,6 +11,34 @@ int FirmwareImage::size() const
     for (const FirmwareSegment &s : segments)
         n += int(s.data.size());
     return n;
+}
+
+bool FirmwareImage::validateSegments(QString *error) const
+{
+    if (segments.isEmpty()) {
+        *error = "empty firmware image";
+        return false;
+    }
+    // Check half-open intervals in address order, without reordering the caller's writes.
+    QList<std::pair<quint64, quint64>> ranges;
+    quint64 total = 0;
+    for (const FirmwareSegment &seg : segments) {
+        const quint64 end = quint64(seg.address) + seg.data.size();
+        total += seg.data.size();
+        if (seg.data.isEmpty() || end > (quint64(1) << 32) || total > std::numeric_limits<int>::max()) {
+            *error = "invalid firmware segment length or address";
+            return false;
+        }
+        ranges.append({seg.address, end});
+    }
+    std::sort(ranges.begin(), ranges.end());
+    for (qsizetype i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].first < ranges[i - 1].second) {
+            *error = QString("overlapping firmware segments at 0x%1").arg(ranges[i].first, 8, 16, QChar('0'));
+            return false;
+        }
+    }
+    return true;
 }
 
 static quint32 le32(const char *p)
@@ -146,44 +176,61 @@ quint32 dfuCrc(const QByteArray &data)
 // elements, and the 16-byte DFU suffix ending in "UFD", length and CRC.
 bool parseDfuSe(const QByteArray &file, FirmwareImage *image, QString *error)
 {
+    if (!image || !error) return false;
+    constexpr int prefix = 11, targetHeader = 274, suffix = 16;
     const char *p = file.constData();
-    const int n = int(file.size());
-    if (n < 11 + 16 || !file.startsWith("DfuSe")) {
+    const qsizetype n = file.size();
+    if (n < prefix + targetHeader + suffix || !file.startsWith("DfuSe") || p[5] != 1) {
         *error = "not a DfuSe file";
         return false;
     }
-    if (file.mid(n - 16 + 8, 3) != "UFD" || le32(p + n - 4) != dfuCrc(file)) {
+    // ST and dfuse-pack releases differ on whether dwImageSize includes the suffix.
+    const qsizetype end = n - suffix;
+    const qint64 imageSize = le32(p + 6);
+    if (imageSize != n && imageSize != end) {
+        *error = "incorrect DfuSe image size";
+        return false;
+    }
+    if (file.mid(end + 8, 3) != "UFD" || p[end + 11] != suffix || le32(p + n - 4) != dfuCrc(file)) {
         *error = "DfuSe file suffix or CRC is wrong";
         return false;
     }
-    const int targets = quint8(p[10]);
-    int at = 11;
-    for (int t = 0; t < targets; ++t) {
-        if (at + 274 > n - 16 || file.mid(at, 6) != "Target") {
-            *error = "bad DfuSe target";
-            return false;
-        }
-        const quint32 elements = le32(p + at + 270);
-        at += 274;
-        for (quint32 e = 0; e < elements; ++e) {
-            if (at + 8 > n - 16) {
-                *error = "bad DfuSe element";
-                return false;
-            }
-            const quint32 addr = le32(p + at), size = le32(p + at + 4);
-            at += 8;
-            if (at + qint64(size) > n - 16) {
-                *error = "DfuSe element beyond the end of the file";
-                return false;
-            }
-            image->segments.append(FirmwareSegment{addr, file.mid(at, size)});
-            at += int(size);
-        }
-    }
-    if (image->segments.isEmpty()) {
-        *error = "no data in the DfuSe file";
+    // The transports open STM32 DFU (0483:df11), alternate setting 0 only. Never flatten
+    // targets for other memories into an internal-flash write. FFFF is the DFU wildcard.
+    const quint16 pid = qFromLittleEndian<quint16>(p + end + 2);
+    const quint16 vid = qFromLittleEndian<quint16>(p + end + 4);
+    if ((pid != 0xdf11 && pid != 0xffff) || (vid != 0x0483 && vid != 0xffff)
+        || p[10] != 1 || file.mid(prefix, 6) != "Target" || p[prefix + 6] != 0) {
+        *error = "unsupported DfuSe device or target (expected STM32 internal flash, alternate setting 0)";
         return false;
     }
+    qsizetype at = prefix + targetHeader;
+    const quint32 elements = le32(p + prefix + 270);
+    if (qint64(le32(p + prefix + 266)) != end - at || !elements || qint64(elements) > (end - at) / 9) {
+        *error = "bad DfuSe target size or element count";
+        return false;
+    }
+    FirmwareImage parsed;
+    for (quint32 e = 0; e < elements; ++e) {
+        if (end - at < 8) {
+            *error = "bad DfuSe element";
+            return false;
+        }
+        const quint32 addr = le32(p + at), size = le32(p + at + 4);
+        at += 8;
+        if (!size || qint64(size) > end - at) {
+            *error = "bad DfuSe element size";
+            return false;
+        }
+        parsed.segments.append(FirmwareSegment{addr, file.mid(at, size)});
+        at += size;
+    }
+    if (at != end) {
+        *error = "unexpected bytes after DfuSe elements";
+        return false;
+    }
+    if (!parsed.validateSegments(error)) return false;
+    *image = std::move(parsed);
     return true;
 }
 
@@ -222,24 +269,26 @@ int FlashLayout::pageSize(quint32 address) const
 // "@Internal Flash  /0x08000000/064*0002Kg" or with several groups "/04*016Kg,01*064Kg".
 FlashLayout parseFlashLayout(const QString &s, bool *ok)
 {
+    if (ok) *ok = false;
     FlashLayout layout;
-    static const QRegularExpression head(R"(/\s*0x([0-9A-Fa-f]+)\s*/(.*))");
-    static const QRegularExpression group(R"((\d+)\s*\*\s*(\d+)\s*([KM]?))");
+    static const QRegularExpression head(R"(\A\s*@Internal\s+Flash\s*/\s*0x([0-9a-f]{1,8})\s*/([^/]+)\z)",
+                                         QRegularExpression::CaseInsensitiveOption);
+    // DfuSe attribute 'g' means readable, erasable and writable. A malformed group cannot
+    // simply be skipped: doing so shifts all subsequent erase addresses.
+    static const QRegularExpression group(R"(\A\s*(\d+)\s*\*\s*(\d+)\s*([BKM]?)\s*g\s*\z)");
     const auto m = head.match(s);
-    bool good = m.hasMatch();
-    if (good) {
-        layout.base = m.captured(1).toUInt(nullptr, 16);
-        for (const QString &g : m.captured(2).section('/', 0, 0).split(',')) {
-            const auto gm = group.match(g);
-            if (!gm.hasMatch())
-                continue;
-            const QString unit = gm.captured(3).trimmed().toUpper();
-            const int mult = unit == "K" ? 1024 : unit == "M" ? 1024 * 1024 : 1;
-            layout.sectors.append(std::pair<int, int>{gm.captured(1).toInt(), gm.captured(2).toInt() * mult});
-        }
-        good = !layout.sectors.isEmpty();
+    if (!m.hasMatch() || m.captured(1).toUInt(nullptr, 16) != layout.base) return {};
+    int remaining = std::numeric_limits<int>::max();
+    for (const QString &g : m.captured(2).split(',')) {
+        const auto gm = group.match(g);
+        if (!gm.hasMatch()) return {};
+        const QString unit = gm.captured(3);
+        const int mult = unit == "K" ? 1024 : unit == "M" ? 1024 * 1024 : 1;
+        const int count = gm.captured(1).toInt(), size = gm.captured(2).toInt();
+        if (count <= 0 || size <= 0 || size > remaining / count / mult) return {};
+        remaining -= count * size * mult;
+        layout.sectors.append({count, size * mult});
     }
-    if (ok)
-        *ok = good;
+    if (ok) *ok = true;
     return layout;
 }

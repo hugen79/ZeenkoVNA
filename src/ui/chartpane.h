@@ -37,6 +37,7 @@ struct MarkerMark {
     int number = 0;   // 1-based marker number for the label; 0 = none
     int index = -1;   // data sample index
     bool delta = false;  // this marker is the Δ reference (label shows Δ)
+    double tdrSeconds = -1.0;
 };
 
 struct TraceSpec {
@@ -47,6 +48,7 @@ struct TraceSpec {
     int chart = -1;    // -1 = off, 0..3 = chart slot (used by MainWindow)
     int memory = -1;   // -1 = none, 0..3 = memory slot
     int math = 0;      // 0 data, 1 divide, 2 add, 3 subtract, 4 normalize, 5 normalize peak
+    QVector<TraceMathOperation> mathPipeline;  // ordered per-trace scalar operations
     int trNumber = 0;  // 1-based trace number (TRn) for labels; 0 = use list position
     bool autoScale = true;
     double perDiv = 10.0;
@@ -56,6 +58,7 @@ struct TraceSpec {
 
 class ChartPane : public QWidget {
     Q_OBJECT
+    friend struct MainWindowReviewTest;
 public:
     enum class Kind { Cartesian, Smith };
     // Scale actions of the on-chart scale tools (WebVNA src/scale.ts adjustScale()).
@@ -86,6 +89,7 @@ public:
     // Smith chart options (WebVNA SmithChart.tsx): marker readout format and the admittance grid.
     void setSmithReadout(SmithReadout mode);
     void setSmithAdmittance(bool on);
+    void setSmithConstants(const SmithConstantOptions &options);
     SmithReadout smithReadout() const { return m_readout; }
     bool smithAdmittance() const { return m_admittance; }
     void applyTheme();   // re-colour plot, chip and badge for the current light/dark theme
@@ -126,6 +130,7 @@ signals:
     void scaleChanged(int traceNumber, bool autoOn, double perDiv, double ref);  // scale tools
     void smithReadoutChanged(int mode);      // Smith marker readout format (SmithReadout)
     void smithAdmittanceChanged(bool on);    // "Y" button
+    void smithConstantsChanged(bool on);     // "C" constant-circle button
 
 private:
     void stylePlot();
@@ -185,8 +190,10 @@ private:
     QComboBox *m_scaleTrace = nullptr;
     QComboBox *m_smithReadoutCombo = nullptr;   // Smith marker readout format
     QToolButton *m_smithYBtn = nullptr;         // admittance ("Y") grid toggle
+    QToolButton *m_smithConstantsBtn = nullptr; // constant VSWR/R/X/Q circles
     SmithReadout m_readout = SmithReadout::Rlc;
     bool m_admittance = false;
+    SmithConstantOptions m_smithConstants;
     QVector<SmithReadoutLine> m_smithLines;
     QToolButton *m_autoBtn = nullptr;
     QToolButton *m_maxBtn = nullptr;

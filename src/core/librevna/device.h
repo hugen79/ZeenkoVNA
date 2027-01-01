@@ -43,7 +43,6 @@ public:
     void resume() override;
     // A sweep pass reuses a free-running configuration, so taking the device over is a no-op.
     void ensureActive() override {}
-    void setStreaming(bool on) override { m_streaming = on; }
     // True while sweeps are triggered one at a time (standby operation, protocol 13+).
     bool usesStandby() const { return standbySupported(); }
     double readVbat() override { return 0.0; }
@@ -91,7 +90,6 @@ private:
     DeviceStats m_stats;
     bool m_open=false, m_linkLost=false, m_idle=true;
     std::optional<RunningSettings> m_running;
-    bool m_streaming = false;   // continuous display: samples may be carried between passes
     bool m_standbyOk = true;    // session flag: cleared when a trigger keeps failing
     quint32 m_ifbw=1000;
     double m_powerDbm=-10.0, m_temperatureC=-1000.0;

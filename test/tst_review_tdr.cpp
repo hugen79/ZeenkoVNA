@@ -71,6 +71,65 @@ int main()
     auto distant = computeTdrResult(data, band);
     check(distant.largestIndex >= 0 && std::abs(distant.largestTime - 700e-9) < 2e-9,
           "echo after half period remains detectable");
+
+    // Regression: rounding a 0.49-bin start to DC moved the peak and reduced
+    // the measured response at 375 ns from ~0.699 to ~0.282. Check the signed
+    // impulse at that exact time, not just the largest magnitude nearby.
+    QVector<SweepPoint> shifted(512);
+    const double delay = 375e-9;
+    TdrOptions low;
+    low.padFactor = 4;
+    low.window = 1;
+    low.extrapolateDC = false;
+    for (double start : {0.0, 490e3, 510e3, 1e6}) {
+        for (int i = 0; i < shifted.size(); ++i) {
+            auto &p = shifted[i];
+            p.freqHz = start + i * 1e6;
+            p.s11 = std::polar(0.7, -2 * pi * p.freqHz * delay);
+        }
+        for (int mode : {0, 1}) {
+            low.mode = mode;
+            const auto r = computeTdrResult(shifted, low);
+            check(r.status == TdrStatus::Ok && r.largestIndex >= 0
+                      && std::abs(r.largestTime - delay) < 1e-14
+                      && std::abs(r.largestMagnitude - 0.7) < 0.01,
+                  "harmonic resampling preserves time and magnitude of delayed echo");
+            if (r.points.isEmpty()) continue;
+            if (mode == 0) {
+                const int index = r.zeroIndex + 3 * int(r.points.size()) / 8;
+                check(std::abs(r.points[index].value - 0.7) < 0.01,
+                      "signed reflection at the known delay is preserved");
+            } else {
+                check(std::abs(r.points.last().value - (start == 0 ? 0.7 : 0.0)) < 1e-10,
+                      "disabled extrapolation uses measured DC or zero, never a shifted sample");
+            }
+            check(r.bandwidth == (start == 1e6 ? 512e6 : 511e6),
+                  "resolution uses the highest covered harmonic only");
+        }
+    }
+    // A small non-harmonic start and extrapolated DC are used by normal sweeps.
+    low.extrapolateDC = true;
+    for (int i = 0; i < shifted.size(); ++i) {
+        shifted[i].freqHz = 100e3 + i * 1e6;
+        shifted[i].s11 = Complex(0.5 + 1e-10 * shifted[i].freqHz, 0);
+    }
+    const auto step = computeTdrResult(shifted, low);
+    check(!step.points.isEmpty() && std::abs(step.points.last().value - 0.5) < 1e-10,
+          "DC extrapolation accounts for actual fractional start");
+    shifted[42].freqHz += 0.5e6;
+    check(computeTdrResult(shifted, low).status == TdrStatus::UnsupportedGrid,
+          "low-pass rejects nonuniform sampling");
+    for (int i = 0; i < shifted.size(); ++i)
+        shifted[i].freqHz = 2e6 + i * 1e6;
+    for (int mode : {0, 1}) {
+        low.mode = mode;
+        const auto missingBand = computeTdrResult(shifted, low);
+        check(missingBand.status == TdrStatus::UnsupportedGrid && missingBand.points.isEmpty(),
+              "low-pass does not synthesize missing low harmonics");
+    }
+    check(computeTdrResult(shifted, band).status == TdrStatus::Ok,
+          "band-pass remains available for a high start");
+
     QVector<SweepPoint> tiny(4);
     for (int i = 0; i < 4; ++i) tiny[i].freqHz = 1e12 + i;
     auto tooLarge = computeTdrResult(tiny, TdrOptions{});

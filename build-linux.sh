@@ -49,7 +49,7 @@ cmake -S . -B "$BUILD" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD" --parallel "$(nproc)"
 
 if [ "$tests" = 1 ]; then
-    ctest --test-dir "$BUILD" --output-on-failure
+    ctest --test-dir "$BUILD" --output-on-failure --no-tests=error
 fi
 
 echo

@@ -10,8 +10,7 @@ namespace ecal {
 namespace {
 
 // The LibreCAL relay is mechanical: a sweep started right after `:PORT` can still see the previous
-// standard. Sweep until the trace has actually changed, so a stuck relay becomes a warning instead
-// of a calibration that silently used the same standard twice.
+// standard. Never accept the last stale trace just because the retries ran out.
 constexpr int kRelaySettleMs = 180;
 constexpr int kRelayPollMs = 150;
 constexpr int kRelayAttempts = 12;
@@ -20,6 +19,29 @@ constexpr double kRelayChanged = 2e-2;
 QString standardName(int port, const QString &standard)
 {
     return LibreCal::coefficientName(standard, port, 0);
+}
+
+bool finite(Complex z)
+{
+    return std::isfinite(z.real()) && std::isfinite(z.imag());
+}
+
+bool separated(Complex open, Complex shrt, Complex load)
+{
+    return std::abs(open - shrt) > kRelayChanged && std::abs(open - load) > kRelayChanged
+        && std::abs(shrt - load) > kRelayChanged;
+}
+
+// Observe only the receiver affected by this command. Noise or a change on the other
+// port (or a missing S21 on a one-port instrument) is not confirmation of a switch.
+using Receiver = Complex SweepPoint::*;
+bool relayChanged(const QVector<SweepPoint> &before, const QVector<SweepPoint> &after, Receiver receiver)
+{
+    qsizetype changed = 0;
+    for (qsizetype i = 0; i < before.size(); ++i)
+        if (std::abs(before[i].*receiver - after[i].*receiver) > kRelayChanged)
+            ++changed;
+    return changed > before.size() / 2;
 }
 
 } // namespace
@@ -43,7 +65,8 @@ double sweepDifference(const QVector<SweepPoint> &a, const QVector<SweepPoint> &
 
 bool sweepsDiffer(const QVector<SweepPoint> &a, const QVector<SweepPoint> &b, double threshold)
 {
-    return sweepDifference(a, b) > threshold;
+    const double difference = sweepDifference(a, b);
+    return std::isfinite(difference) && difference > threshold;
 }
 
 Complex interpComplex(const QVector<double> &freqs, const QVector<Complex> &values, double hz)
@@ -79,7 +102,7 @@ bool validate(const Settings &settings, QString *error)
     if (settings.twoPort && (settings.port2 < 1 || settings.port2 > 4 || settings.port2 == settings.port1))
         return fail(QStringLiteral("LibreCAL ports must be two distinct ports in 1..4."));
     if (!std::isfinite(settings.startHz) || !std::isfinite(settings.stopHz)
-        || settings.startHz < 0 || settings.stopHz <= settings.startHz)
+        || settings.startHz <= 0 || settings.stopHz <= settings.startHz)
         return fail(QStringLiteral("The calibration sweep needs a finite, non-zero span."));
     if (settings.points < 2)
         return fail(QStringLiteral("The calibration needs at least two frequency points."));
@@ -88,7 +111,61 @@ bool validate(const Settings &settings, QString *error)
     return true;
 }
 
+bool validateCandidate(const CalData &cal, const std::optional<calibration12::TwelveTerm> &full,
+                       bool twoPort, QString *error)
+{
+    const auto fail = [error](const QString &message) {
+        if (error) *error = message;
+        return false;
+    };
+    if (!calDataIsWellFormed(cal, error))
+        return false;
+    if (cal.freqs.size() < 2 || cal.open.isEmpty() || cal.shrt.isEmpty() || cal.load.isEmpty()
+        || cal.stdOpen.isEmpty() || twoPort != full.has_value()
+        || (twoPort && (cal.thru.isEmpty() || cal.thru11.isEmpty() || cal.stdThru.isEmpty())))
+        return fail(QStringLiteral("Incomplete LibreCAL calibration for the requested ports."));
+    for (qsizetype i = 0; i < cal.freqs.size(); ++i) {
+        if (!separated(cal.open[i], cal.shrt[i], cal.load[i])
+            || !separated(cal.stdOpen[i], cal.stdShort[i], cal.stdLoad[i]))
+            return fail(QStringLiteral("LibreCAL standards are indistinguishable at point %1.").arg(i + 1));
+    }
+    const ErrorTerms terms = computeErrorTerms(cal);
+    if (!terms.valid || !std::isfinite(residualDirectivityDb(cal, terms)))
+        return fail(QStringLiteral("LibreCAL reflection calibration could not be solved."));
+    if (full) {
+        if (full->freqs != cal.freqs)
+            return fail(QStringLiteral("LibreCAL solution has a different frequency grid."));
+        for (const auto *direction : {&full->forward, &full->reverse}) {
+            for (const auto *values : {&direction->directivity, &direction->sourceMatch,
+                                       &direction->reflectionTracking, &direction->loadMatch,
+                                       &direction->transmissionTracking, &direction->isolation}) {
+                if (values->size() != cal.freqs.size() || !std::all_of(values->cbegin(), values->cend(), finite))
+                    return fail(QStringLiteral("Invalid LibreCAL twelve-term coefficients."));
+            }
+            for (qsizetype i = 0; i < cal.freqs.size(); ++i)
+                if (std::abs(direction->reflectionTracking[i]) <= 1e-12
+                    || std::abs(direction->transmissionTracking[i]) < 1e-3)
+                    return fail(QStringLiteral("Unusable LibreCAL tracking at point %1.").arg(i + 1));
+        }
+    }
+    return true;
+}
+
 Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep, const ProgressFn &progress)
+{
+    const ModuleIO io{
+        [&] { return module.isOpen() ? module.idn() : QString{}; },
+        [&](int port, const QString &standard, int other, QString *e) {
+            return module.setPort(port, standard, other, e);
+        },
+        [&](const QString &set, const QString &name, LibreCalCoefficients *out, QString *e) {
+            return module.getCoefficients(set, name, out, e);
+        },
+        [](int ms) { QThread::msleep(ms); }};
+    return capture(io, settings, sweep, progress);
+}
+
+Result capture(const ModuleIO &module, const Settings &settings, const SweepFn &sweep, const ProgressFn &progress)
 {
     Result result;
     QString error;
@@ -96,7 +173,8 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
         result.error = error;
         return result;
     }
-    if (!module.isOpen()) {
+    const QString identity = module.identity ? module.identity() : QString{};
+    if (identity.isEmpty() || !module.setPort || !module.getCoefficients || !module.waitMs) {
         result.error = QStringLiteral("LibreCAL is not connected.");
         return result;
     }
@@ -108,8 +186,20 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
         if (progress)
             progress(text, percent);
     };
+    const auto sameModule = [&] {
+        if (module.identity() == identity) return true;
+        result.error = QStringLiteral("LibreCAL disconnected or changed during calibration.");
+        return false;
+    };
+    const auto finish = [&] {
+        if (!sameModule() || !validateCandidate(result.cal, result.full, settings.twoPort, &result.error))
+            return;
+        step({QStringLiteral("Done"), {}}, 100);
+        result.ok = sameModule();
+    };
 
     const auto setPort = [&](int port, const QString &standard, int other = 0) {
+        if (!sameModule()) return false;
         error.clear();
         if (module.setPort(port, standard, other, &error))
             return true;
@@ -122,23 +212,28 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
     // one record short, and retrying is cheaper than failing a whole calibration.
     const auto sweepOnce = [&](QVector<SweepPoint> &out) {
         for (int attempt = 0; attempt < 3; ++attempt) {
+            if (!sameModule()) return false;
             QString e;
             QVector<SweepPoint> measured = sweep(settings.startHz, settings.stopHz, settings.points, &e);
+            if (!sameModule()) return false;
             if (e.isEmpty() && measured.size() == settings.points) {
-                bool matchingGrid = true;
                 for (qsizetype i = 0; i < measured.size(); ++i) {
-                    const double hz = measured[i].freqHz;
-                    if (!std::isfinite(hz) || hz < 0 || (i > 0 && hz <= measured[i - 1].freqHz)
+                    const auto &p = measured[i];
+                    const double hz = p.freqHz;
+                    if (!std::isfinite(hz) || hz <= 0 || (i > 0 && hz <= measured[i - 1].freqHz)
                         || (!result.cal.freqs.isEmpty() && std::abs(hz - result.cal.freqs[i]) > 1.0)) {
-                        matchingGrid = false;
+                        e = QStringLiteral("sweep frequency grid differs from the requested calibration grid");
+                        break;
+                    }
+                    if (!finite(p.s11) || (settings.twoPort && (!finite(p.s21) || !finite(p.s12) || !finite(p.s22)))) {
+                        e = QStringLiteral("non-finite measurement at point %1").arg(i + 1);
                         break;
                     }
                 }
-                if (matchingGrid) {
+                if (e.isEmpty()) {
                     out = std::move(measured);
                     return true;
                 }
-                e = QStringLiteral("sweep frequency grid differs from the requested calibration grid");
             } else if (e.isEmpty()) {
                 e = QStringLiteral("sweep returned %1 of %2 points").arg(measured.size()).arg(settings.points);
             }
@@ -153,32 +248,21 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
     };
 
     QVector<SweepPoint> previous;
-    const auto sweepAfterRelay = [&](QVector<SweepPoint> &out) {
-        QVector<SweepPoint> lastSuccessful;
-        QThread::msleep(kRelaySettleMs);
+    const auto sweepAfterRelay = [&](QVector<SweepPoint> &out, Receiver receiver) {
+        module.waitMs(kRelaySettleMs);
         for (int attempt = 0; attempt < kRelayAttempts; ++attempt) {
-            if (!sweepOnce(out)) {
-                // A failed attempt never replaces the last usable trace.
-                if (lastSuccessful.isEmpty())
-                    return false;
-                break;
-            }
-            lastSuccessful = out;
-            if (previous.isEmpty() || sweepsDiffer(previous, out, kRelayChanged)) {
+            if (!sweepOnce(out)) return false;
+            if (previous.isEmpty() || (relayChanged(previous, out, receiver)
+                && (receiver != &SweepPoint::s21 || relayChanged(previous, out, &SweepPoint::s12)))) {
                 previous = out;
                 return true;
             }
             if (attempt + 1 < kRelayAttempts)
-                QThread::msleep(kRelayPollMs);
+                module.waitMs(kRelayPollMs);
         }
-        if (lastSuccessful.isEmpty()) {
-            result.error = QStringLiteral("LibreCAL relay did not settle and no usable sweep was captured.");
-            return false;
-        }
-        logLine(LogLevel::Warn, QStringLiteral("LibreCAL relay switch not confirmed; continuing with latest reading"));
-        out = lastSuccessful;
-        previous = lastSuccessful;
-        return true;
+        result.error = QStringLiteral("LibreCAL relay switch not confirmed; check the port mapping and connections.");
+        logLine(LogLevel::Warn, result.error);
+        return false;
     };
 
     // Read the module's own reflection coefficient for a standard and resample it onto the VNA grid.
@@ -217,7 +301,7 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
             if (!setPort(p1, standard))
                 return false;
             QVector<SweepPoint> trace;
-            if (!sweepAfterRelay(trace))
+            if (!sweepAfterRelay(trace, &SweepPoint::s11))
                 return false;
             if (result.cal.freqs.isEmpty())
                 for (const SweepPoint &point : trace)
@@ -234,8 +318,7 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
             return result;
         result.cal.name = QStringLiteral("ECAL %1 (1-port)").arg(settings.set);
         result.cal.kit = idealKit();
-        step({QStringLiteral("Done"), {}}, 100);
-        result.ok = true;
+        finish();
         return result;
     }
 
@@ -253,7 +336,7 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
         step({QStringLiteral("Reading P{0} {1}..."), {QString::number(port), standard}}, percent);
         if (!setPort(port, standard))
             return false;
-        if (!sweepAfterRelay(measured))
+        if (!sweepAfterRelay(measured, port == p1 ? &SweepPoint::s11 : &SweepPoint::s22))
             return false;
         if (result.cal.freqs.isEmpty())
             for (const SweepPoint &point : measured)
@@ -270,16 +353,15 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
         return result;
 
     step({QStringLiteral("Reading THROUGH..."), {}}, 84);
-    if (!setPort(p1, thru, p2) || !sweepAfterRelay(input.thru))
+    if (!setPort(p1, thru, p2) || !sweepAfterRelay(input.thru, &SweepPoint::s21))
         return result;
 
     // The module names a through by its own port order, so a VNA wired the other way round only
     // finds the swapped name. That set is mirrored before use.
     LibreCalCoefficients coefficients;
     const auto readThru = [&](int from, int to) {
-        QString thruError;
         const QString name = LibreCal::coefficientName(thru, from, to);
-        if (!module.getCoefficients(settings.set, name, &coefficients, &thruError))
+        if (!sameModule() || !module.getCoefficients(settings.set, name, &coefficients, &error))
             return false;
         return !coefficients.freqs.isEmpty()
             && coefficients.s11.size() == coefficients.freqs.size()
@@ -293,17 +375,24 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
         std::swap(coefficients.s21, coefficients.s12);
         haveThru = true;
     }
-    if (haveThru) {
-        input.thruTrue.emplace();
-        for (double hz : result.cal.freqs) {
-            input.thruTrue->append(SweepPoint{hz,
-                                              interpComplex(coefficients.freqs, coefficients.s11, hz),
-                                              interpComplex(coefficients.freqs, coefficients.s21, hz),
-                                              interpComplex(coefficients.freqs, coefficients.s12, hz),
-                                              interpComplex(coefficients.freqs, coefficients.s22, hz)});
+    if (!haveThru) {
+        result.error = QStringLiteral("LibreCAL THROUGH coefficients unavailable or incomplete. %1").arg(error);
+        return result;
+    }
+    input.thruTrue.emplace();
+    for (double hz : result.cal.freqs) {
+        input.thruTrue->append(SweepPoint{hz,
+                                          interpComplex(coefficients.freqs, coefficients.s11, hz),
+                                          interpComplex(coefficients.freqs, coefficients.s21, hz),
+                                          interpComplex(coefficients.freqs, coefficients.s12, hz),
+                                          interpComplex(coefficients.freqs, coefficients.s22, hz)});
+    }
+    for (qsizetype i = 0; i < result.cal.freqs.size(); ++i) {
+        if (!separated(input.openP2[i].s22, input.shortP2[i].s22, input.loadP2[i].s22)
+            || !separated(input.gammasP2->open[i], input.gammasP2->shrt[i], input.gammasP2->load[i])) {
+            result.error = QStringLiteral("LibreCAL port 2 standards are indistinguishable at point %1.").arg(i + 1);
+            return result;
         }
-    } else {
-        logLine(LogLevel::Warn, QStringLiteral("LibreCAL THROUGH coefficients unavailable; using an ideal THROUGH"));
     }
 
     SolveError solveError;
@@ -331,11 +420,9 @@ Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
     result.cal.stdOpen = input.gammas.open;
     result.cal.stdShort = input.gammas.shrt;
     result.cal.stdLoad = input.gammas.load;
-    if (input.thruTrue)
-        for (const SweepPoint &point : *input.thruTrue)
-            result.cal.stdThru.append(point.s21);
-    step({QStringLiteral("Done"), {}}, 100);
-    result.ok = true;
+    for (const SweepPoint &point : *input.thruTrue)
+        result.cal.stdThru.append(point.s21);
+    finish();
     return result;
 }
 

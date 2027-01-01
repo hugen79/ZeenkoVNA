@@ -1,5 +1,5 @@
 #include "analysis.h"
-#include "deembedding.h"
+#include "measurement.h"
 #include "units.h"
 #include <QRegularExpression>
 #include <QStringList>
@@ -430,8 +430,9 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
     if (!ordered)
         std::sort(out->begin(), out->end(),
                   [](const SweepPoint &a, const SweepPoint &b) { return a.freqHz < b.freqHz; });
+    const MeasuredChannels measured{expectedDataCount >= 4, allRowsHaveReverse && !reverseExplicitlyUnavailable};
     if (reference != 50.0) {
-        const DeembeddingResult converted = renormalizeSweep(*out, 50.0, reference);
+        const DeembeddingResult converted = changeReference(*out, measured, 50.0, reference);
         if (!converted.ok) {
             if (error)
                 *error = converted.error.isEmpty()
@@ -454,9 +455,9 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
         return false;
     }
     if (reverseAvailable)
-        *reverseAvailable = allRowsHaveReverse && !reverseExplicitlyUnavailable;
+        *reverseAvailable = measured.reverse;
     if (hasTransmission)
-        *hasTransmission = expectedDataCount >= 4;
+        *hasTransmission = measured.transmission;
     return true;
 }
 

@@ -463,7 +463,7 @@ QVector<SweepPoint> DeviceService::sweepImpl(const SweepRequest &req, QString *e
     // The data source has to match what the app will do with it: raw while its own calibration is
     // in use, device-calibrated only when that was asked for. A calibration capture always gets
     // raw data, whatever the display is set to.
-    applyDeviceCalMode(!req.rawData && m_deviceCalWanted.load());
+    applyDeviceCalMode(!req.rawData && req.deviceCal.value_or(m_deviceCalWanted.load()));
     const int avg = std::max(1, req.avg);
     const int discard = std::clamp(req.discard, 0, avg - 1);
     // Progress reporting for the UI: republish the driver's partial data (throttled). The guard

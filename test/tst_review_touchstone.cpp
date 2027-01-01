@@ -1,5 +1,6 @@
 #include "analysis.h"
 #include "export.h"
+#include "measurement.h"
 
 #include <cmath>
 #include <cstdio>
@@ -51,6 +52,22 @@ int main()
               && points.size() == 1 && std::abs(points[0].s11.real() - 0.2) < 1e-12
               && std::abs(points[0].s11.imag()) < 1e-12,
           "75 ohm Touchstone is renormalized to the internal 50 ohm basis");
+    reject(QStringLiteral("# Hz S RI R 75\n1 0 0 1 0\n"), "cannot infer unmeasured reverse terms");
+    const auto single = changeReference({{1e6, {}, {NAN,NAN}}}, {false,false}, 75.0);
+    check(single.ok && std::abs(single.data.first().s11 + 0.2) < 1e-12,
+          "missing S21 does not poison a reflection-only conversion");
+    const QVector<SweepPoint> two{{1e6,{.1,.2},{.3,-.4},{-.1,.5},{.2,.04}}};
+    const auto full = changeReference(two, {true,true}, 75.0);
+    for (auto fmt : {TouchstoneFormat::RI, TouchstoneFormat::MA, TouchstoneFormat::DB}) {
+        reject(touchstoneS2P(forwardOnly, 75, fmt, {}, false), "never use placeholders for a matrix conversion");
+        check(single.ok && parse(touchstoneS1P(single.data, 75, fmt)) && !reverse
+            && std::abs(points.first().s11) < 1e-8, "S1P 50 -> 75 -> 50");
+        check(full.ok && parse(touchstoneS2P(full.data, 75, fmt, {}, true)) && reverse
+            && std::abs(points.first().s11 - two.first().s11) < 1e-8
+            && std::abs(points.first().s21 - two.first().s21) < 1e-8
+            && std::abs(points.first().s12 - two.first().s12) < 1e-8
+            && std::abs(points.first().s22 - two.first().s22) < 1e-8, "S2P 50 -> 75 -> 50");
+    }
     reject(QStringLiteral("# Hz S RI R 50 bogus\n1 0 0\n"), "unknown option");
     reject(QStringLiteral("# Hz Q RI R 50\n1 0 0\n"), "unknown parameter");
     reject(QStringLiteral("# Hz Z RI R 50\n1 0 0\n"), "unsupported parameter");

@@ -7,6 +7,9 @@
 struct TdrOptions {
     bool enabled = false;
     int mode = 0;       // 0 = low-pass impulse, 1 = low-pass step, 2 = band-pass
+    // Low-pass needs an evenly spaced sweep (within 0.001 bin) starting at
+    // 0 <= f0 <= df. Fractional starts are resampled to k*df assuming delays
+    // in [-0.5/df, 0.5/df); use band-pass for a missing low band.
     // 0 = minimum (rect), 1 = Kaiser 6, 2 = Kaiser 13, 3 = Hann, 4 = Hamming,
     // 5 = Blackman, 6 = Blackman-Harris
     int window = 1;
@@ -15,7 +18,7 @@ struct TdrOptions {
     double maxDist = 0; // m; 0 = all
     double vf = 0.66;   // velocity factor
     int padFactor = 1;  // 1, 2, 4, 8, 16: FFT zero-padding / time-axis interpolation
-    bool extrapolateDC = true;  // low-pass: extrapolate the missing DC point / low band
+    bool extrapolateDC = true;  // low-pass: estimate a missing DC point, otherwise use zero
     int channel = 0;    // 0 = S11, 3 = S22; the UI restricts TDR to reflection parameters
 };
 
@@ -26,7 +29,7 @@ struct TdrPoint {
     double impulse = 0;  // impulse-response magnitude, for discontinuity readouts
 };
 
-enum class TdrStatus { Ok, InvalidInput, ResourceLimit, AllocationFailure };
+enum class TdrStatus { Ok, InvalidInput, ResourceLimit, AllocationFailure, UnsupportedGrid };
 
 struct TdrResult {
     // Inspect status before displaying results. On failure points is empty. computeTdr()
@@ -63,5 +66,7 @@ double tdrDisplayValue(const TdrPoint &p, const TdrOptions &opts);
 // power-of-two padded even at padFactor 1), so the old direct +offset mapping is no
 // longer sufficient.
 int tdrZeroIndex(const TdrOptions &opts, int tdrCount);
+// A separately stored delay preserves a peak between the coarser sweep-index markers.
+int tdrIndexAtDelay(const TdrOptions &opts, double seconds, double df, int tdrCount);
 int tdrPointForDataIndex(const TdrOptions &opts, int dataIndex, int dataCount, int tdrCount);
 int tdrDataIndexForPoint(const TdrOptions &opts, int pointIndex, int dataCount, int tdrCount);

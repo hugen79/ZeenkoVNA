@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/formats.h"
+#include "core/tracepipeline.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -13,8 +14,11 @@
 // points by index across different sweeps or extrapolate. Invalid results are NaN.
 inline QVector<double> processedTraceValues(const QVector<SweepPoint> &data, int channel,
                                             Format fmt, int smoothing, int math,
-                                            const QVector<SweepPoint> *memory = nullptr)
+                                            const QVector<SweepPoint> *memory = nullptr,
+                                            const QVector<TraceMathOperation> *pipeline = nullptr)
 {
+    if (pipeline && !pipeline->isEmpty())
+        return evaluateTraceMathPipeline(data, channel, fmt, smoothing, memory, *pipeline);
     const double nan = std::numeric_limits<double>::quiet_NaN();
     QVector<double> values(data.size(), nan);
     if (formatDef(fmt).circular || math < 0 || math > 5)

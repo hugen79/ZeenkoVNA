@@ -68,7 +68,7 @@ void SmithOverlayLayer::draw(QCPPainter *painter)
         return;
     // Inscribe the circle in the rectangular plot area, like the browser's overlay canvas.
     const SmithGeometry g = smithGeometry(QRectF(rect->rect()), 8.0);
-    smithPaintGrid(*painter, g, m_polar, m_admittance);
+    smithPaintGrid(*painter, g, m_polar, m_admittance, m_constants);
     for (const SmithTrace &t : m_traces)
         smithPaintTrace(*painter, g, t.gamma, t.color, t.dashed);
     // One marker triangle per trace, in the trace colour (memory overlays are not marked).

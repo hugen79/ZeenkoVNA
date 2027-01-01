@@ -34,7 +34,8 @@ QPointF smithPixel(const SmithGeometry &g, const Complex &gamma)
     return QPointF(g.center.x() + gamma.real() * g.radius, g.center.y() - gamma.imag() * g.radius);
 }
 
-void smithPaintGrid(QPainter &p, const SmithGeometry &g, bool polar, bool admittance)
+void smithPaintGrid(QPainter &p, const SmithGeometry &g, bool polar, bool admittance,
+                    const SmithConstantOptions &constants)
 {
     const double r = g.radius;
 
@@ -77,12 +78,66 @@ void smithPaintGrid(QPainter &p, const SmithGeometry &g, bool polar, bool admitt
         p.setPen(QPen(themeColors().grid, 1));
         p.drawLine(QPointF(g.center.x() - r, g.center.y()), QPointF(g.center.x() + r, g.center.y()));
     }
+    smithPaintConstants(p, g, constants);
     p.restore();
 
     // Outer boundary.
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(themeColors().gridStrong, 1.5));
     p.drawEllipse(g.center, r, r);
+}
+
+void smithPaintConstants(QPainter &p, const SmithGeometry &g, const SmithConstantOptions &constants)
+{
+    if (!constants.enabled || g.radius <= 0)
+        return;
+    const double r = g.radius;
+    QPainterPath clip;
+    clip.addEllipse(g.center, r, r);
+    p.save();
+    p.setClipPath(clip, Qt::IntersectClip);
+    p.setBrush(Qt::NoBrush);
+    QColor color = themeColors().warn;
+    color.setAlpha(210);
+    QPen pen(color, 1.1, Qt::DashLine);
+    p.setPen(pen);
+    if (constants.vswr) {
+        for (double swr : {1.2, 1.5, 2.0, 3.0, 5.0}) {
+            const double radius = (swr - 1.0) / (swr + 1.0) * r;
+            p.drawEllipse(g.center, radius, radius);
+        }
+    }
+    if (constants.resistance) {
+        for (double normalized : {0.25, 0.5, 1.0, 2.0, 5.0}) {
+            const double radius = r / (normalized + 1.0);
+            p.drawEllipse(QPointF(g.center.x() + normalized / (normalized + 1.0) * r, g.center.y()),
+                          radius, radius);
+        }
+    }
+    if (constants.reactance) {
+        for (double x : {0.25, 0.5, 1.0, 2.0, 5.0}) {
+            const double radius = r / x;
+            p.drawEllipse(QPointF(g.center.x() + r, g.center.y() - radius), radius, radius);
+            p.drawEllipse(QPointF(g.center.x() + r, g.center.y() + radius), radius, radius);
+        }
+    }
+    if (constants.q) {
+        p.setPen(QPen(color, 1.0, Qt::DotLine));
+        for (double q : {0.5, 1.0, 2.0, 5.0}) {
+            for (double sign : {1.0, -1.0}) {
+                QPolygonF curve;
+                for (int i = 0; i <= 120; ++i) {
+                    const double t = double(i) / 120.0;
+                    const double normalizedR = std::pow(10.0, -2.0 + 5.0 * t);
+                    const Complex z(normalizedR, sign * q * normalizedR);
+                    const Complex gamma = (z - 1.0) / (z + 1.0);
+                    curve << smithPixel(g, gamma);
+                }
+                p.drawPolyline(curve);
+            }
+        }
+    }
+    p.restore();
 }
 
 void smithPaintTrace(QPainter &p, const SmithGeometry &g, const QVector<Complex> &gamma,
@@ -162,6 +217,14 @@ void SmithChart::setAdmittance(bool on)
     update();
 }
 
+void SmithChart::setConstants(const SmithConstantOptions &options)
+{
+    if (m_constants == options)
+        return;
+    m_constants = options;
+    update();
+}
+
 void SmithChart::setReadoutLines(const QVector<SmithReadoutLine> &lines)
 {
     m_readout = lines;
@@ -179,7 +242,7 @@ void SmithChart::ensureGrid(const SmithGeometry &g)
 {
     const QColor bg = themeColors().chartBgAlt;
     if (!m_grid.isNull() && m_gridSize == size() && m_gridPolar == m_polar
-        && m_gridAdmittance == m_admittance && m_gridBg == bg)
+        && m_gridAdmittance == m_admittance && m_gridConstants == m_constants && m_gridBg == bg)
         return;
     const qreal dpr = devicePixelRatioF();
     m_grid = QPixmap(size() * dpr);
@@ -187,10 +250,11 @@ void SmithChart::ensureGrid(const SmithGeometry &g)
     m_grid.fill(bg);
     QPainter gp(&m_grid);
     gp.setRenderHint(QPainter::Antialiasing);
-    smithPaintGrid(gp, g, m_polar, m_admittance);
+    smithPaintGrid(gp, g, m_polar, m_admittance, m_constants);
     m_gridSize = size();
     m_gridPolar = m_polar;
     m_gridAdmittance = m_admittance;
+    m_gridConstants = m_constants;
     m_gridBg = bg;
 }
 

@@ -35,13 +35,14 @@ struct SweepRequest {
     double cwHz = 0.0;
     // mode 3 / segmented sweep: sorted by the planner; startHz/stopHz/points are derived from this.
     QVector<SweepSegment> segments;
-    // True for the continuous display loop: only there may a driver reuse the free-running sweep
-    // and carry a sample over from the pass that already started. A capture (standard, e-cal) is
-    // followed by a physical change, so it must start from a fresh stimulus.
+    // Continuous display may reuse a running configuration, never samples from different passes.
     bool continuous = false;
     // Calibration captures must see the device's uncalibrated data even when "use the device's own
     // calibration" is switched on for the display.
     bool rawData = false;
+    // Snapshot the requested source when queuing a UI sweep. Other callers can
+    // retain the existing service default; raw calibration captures override it.
+    std::optional<bool> deviceCal;
 };
 
 class DeviceService : public QObject {

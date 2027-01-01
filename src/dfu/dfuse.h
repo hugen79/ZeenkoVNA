@@ -3,6 +3,7 @@
 // over an abstract USB transport, so every Windows driver the bootloader may be
 // bound to (WinUSB, libusb-win32, libusbK, STTub30) shares the protocol code.
 #include "dfufile.h"
+#include <QDeadlineTimer>
 #include <functional>
 
 // Class requests to the DFU interface (interface 0).
@@ -28,7 +29,9 @@ public:
 class DfuSe {
 public:
     using Progress = std::function<void(int percent, const QString &step)>;
-    DfuSe(DfuTransport &t, Progress progress = {});
+    // The operation budget spans every block (and every segment of a verification pass).
+    struct ReadTimeouts { int blockMs, operationMs; };
+    DfuSe(DfuTransport &t, Progress progress = {}, ReadTimeouts timeouts = {10000, 120000});
 
     FlashLayout flash() const { return m_flash; }
     bool readFlash(QByteArray *data);  // the whole flash
@@ -48,15 +51,15 @@ public:
 private:
     struct Status { int status = 0, state = 0, pollMs = 0; };
     bool status(Status *s);
-    bool idle();                              // back to dfuIDLE from any state
-    bool command(const QByteArray &payload);  // DfuSe command in download block 0
-    bool setAddress(quint32 a);
-    bool download(quint16 block, const QByteArray &data);
-    bool upload(quint32 address, int length, QByteArray *data);
+    bool idle(QDeadlineTimer deadline = QDeadlineTimer::Forever);
+    bool setAddress(quint32 a, QDeadlineTimer deadline = QDeadlineTimer::Forever);
+    bool download(quint16 block, const QByteArray &data, QDeadlineTimer deadline = QDeadlineTimer::Forever);
+    bool upload(quint32 address, int length, QByteArray *data, QDeadlineTimer deadline);
     bool fail(const QString &what);
 
     DfuTransport &m_t;
     Progress m_progress;
+    ReadTimeouts m_timeouts;
     FlashLayout m_flash;
     QString m_error;
     bool m_restarted = false;

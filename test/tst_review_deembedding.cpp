@@ -114,9 +114,18 @@ private slots:
     void twoThruInterpolates();
     void twoThruPhaseContinuity();
     void twoThruQuarterWaveSingularity();
+    void twoThruInterpolatesAcrossBranches();
+    void twoThruRejectsAmbiguousFixture();
+    void twoThruRepairsLargeGrid();
     void twoThruRejectsInvalid();
+    void fixtureNetworksCascade();
+    void fixtureNetworksTransmissionZero();
+    void fixtureNetworksInterpolate();
+    void fixtureNetworksRejectInvalid();
     void matchingEmbedsAndDeembeds();
     void matchingOnePort();
+    void matchingTransmissionZeros();
+    void matchingChannelSelection();
     void matchingRejectsInvalid();
     void renormalizeMatchesReferenceImpedance();
     void renormalizeMatchedLoads();
@@ -124,6 +133,7 @@ private slots:
     void renormalizeRejectsInvalid();
     void throughNormalization();
     void throughInterpolation();
+    void throughForwardOnly();
     void throughRejectsInvalid();
 };
 
@@ -260,6 +270,8 @@ void DeembeddingTest::twoThruQuarterWaveSingularity()
 
     const DeembeddingResult result = applyTwoThru(measured, fixture);
     QVERIFY2(result.ok, qPrintable(result.error));
+    QCOMPARE(result.twoThru.interpolatedPoints, 1);
+    QVERIFY(result.twoThru.maxCascadeError < 1e-9);
     QCOMPARE(result.data.size(), expected.size());
     for (int i = 0; i < expected.size(); ++i) {
         QVERIFY2(nearPoint(result.data.at(i), expected.at(i), 1e-9),
@@ -267,6 +279,83 @@ void DeembeddingTest::twoThruQuarterWaveSingularity()
                                 .arg(i)
                                 .arg(frequencies.at(i))));
     }
+}
+
+void DeembeddingTest::twoThruInterpolatesAcrossBranches()
+{
+    // 1 ns per half. At 500 MHz the ideal through must emerge with +1, not -1.
+    for (double f : {250e6, 500e6}) {
+        for (double z : {50.0, 75.0}) {
+            QVector<SweepPoint> fixture;
+            for (double sample : {f - 10e6, f + 10e6})
+                fixture.append(fromAbcd(sample, line(z, {0, 4 * kPi * sample * 1e-9})));
+            const Abcd h = line(z, {0, 2 * kPi * f * 1e-9});
+            for (const Abcd &dut : {Abcd{}, dutAbcd(f)}) {
+                const SweepPoint measured = fromAbcd(f, mul(mul(h, dut), h));
+                for (int port : {1, 2}) {
+                    const auto r = applyTwoThru({measured}, fixture, port, 3 - port);
+                    QVERIFY2(r.ok, qPrintable(r.error));
+                    QVERIFY(nearPoint(r.data.first(), fromAbcd(f, dut), 1e-10));
+                    QVERIFY(r.twoThru.maxInterpolationError > 0.0);
+                    QVERIFY(r.twoThru.maxInterpolationError < 0.05);
+                    QCOMPARE(r.twoThru.maxStepHz, 20e6);
+                    QCOMPARE(r.twoThru.minHz, f - 10e6);
+                    QCOMPARE(r.twoThru.maxHz, f + 10e6);
+                }
+            }
+        }
+    }
+}
+
+void DeembeddingTest::twoThruRejectsAmbiguousFixture()
+{
+    auto sample = [](double f) { return fromAbcd(f, line(50.0, {0, 4 * kPi * f * 1e-9})); };
+    // Diametrically opposite transmissions: both phase arcs fit the endpoints.
+    auto r = applyTwoThru({sample(500e6)}, {sample(375e6), sample(625e6)});
+    QVERIFY(!r.ok && r.data.isEmpty());
+    QVERIFY(r.error.contains("phase"));
+    // Shorter arc but the off-grid H² is still far from the S-parameter chord.
+    r = applyTwoThru({sample(500e6)}, {sample(450e6), sample(550e6)});
+    QVERIFY(!r.ok && r.error.contains("re-cascade"));
+    // -I with no bracketing samples or with neighbours inconsistent with -I.
+    QVERIFY(!applyTwoThru({sample(250e6)}, {sample(250e6), sample(260e6)}).ok);
+    r = applyTwoThru({sample(250e6)}, {sample(160e6), sample(250e6), sample(340e6)});
+    QVERIFY(!r.ok && r.error.contains("phase"));
+    const QVector<SweepPoint> badGap{fromAbcd(240e6, {}), sample(250e6), fromAbcd(260e6, {})};
+    r = applyTwoThru({sample(250e6)}, badGap);
+    QVERIFY(!r.ok && r.error.contains("re-cascade"));
+
+    SweepPoint fixture = fromAbcd(1e6, {});
+    fixture.s11 = 0.1;
+    QVERIFY(!applyTwoThru({fixture}, {fixture}).ok);
+    fixture.s11 = 0.01;
+    fixture.s21 = 0.85;
+    QVERIFY(!applyTwoThru({fixture}, {fixture}).ok);
+    fixture.s21 = 0.98;
+    r = applyTwoThru({fixture}, {fixture});
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QCOMPARE(r.twoThru.maxSymmetryError, 0.01);
+    QVERIFY(near(r.twoThru.maxReciprocityError, 0.02));
+    QVERIFY(r.twoThru.maxCascadeError < 1e-9);
+}
+
+void DeembeddingTest::twoThruRepairsLargeGrid()
+{
+    // Alternating exact -I samples and closely spaced samples on either side of -I.
+    // All gaps have independent bracketing neighbours, even at maximum sweep length.
+    QVector<SweepPoint> fixture;
+    fixture.reserve(kMaxSweepPoints);
+    for (int i = 0; i < kMaxSweepPoints; ++i) {
+        SweepPoint p;
+        p.freqHz = 1e6 + i;
+        p.s12 = p.s21 = i % 2 ? Complex(-1.0) : std::polar(1.0, kPi + (i % 4 ? 0.01 : -0.01));
+        fixture.append(p);
+    }
+    const auto result = applyTwoThru({fixture.at(1)}, fixture);
+    QVERIFY2(result.ok, qPrintable(result.error));
+    QCOMPARE(result.twoThru.interpolatedPoints, kMaxSweepPoints / 2);
+    QVERIFY(result.twoThru.maxCascadeError < 1e-9);
+    QVERIFY(nearPoint(result.data.first(), fromAbcd(fixture.at(1).freqHz, {})));
 }
 
 void DeembeddingTest::twoThruRejectsInvalid()
@@ -311,6 +400,142 @@ void DeembeddingTest::twoThruRejectsInvalid()
     QVERIFY(!failed.ok);
     QVERIFY(!failed.error.isEmpty());
     QVERIFY(failed.data.isEmpty());
+}
+
+void DeembeddingTest::fixtureNetworksCascade()
+{
+    // Independent chain-matrix reference: unequal diagonals and non-unit determinants
+    // make both port swaps and a mistaken reciprocity assumption observable.
+    const Abcd l{1.2, {15, 4}, {0.005, -0.002}, 0.85};
+    const Abcd r{0.9, {26, -6}, {0.009, 0.004}, 1.25};
+    const auto reverse = [](const Abcd &m) {
+        const Complex det = m.a * m.d - m.b * m.c;
+        return Abcd{m.d / det, m.b / det, m.c / det, m.a / det};
+    };
+    for (int sides : {1, 2, 3}) {
+        for (bool flipLeft : {false, true}) {
+            for (bool flipRight : {false, true}) {
+                QVector<SweepPoint> left, right, dut, measured;
+                for (double f : testFrequencies()) {
+                    Abcd d = dutAbcd(f);
+                    d.d += Complex(0.15, 0.1);
+                    dut.append(fromAbcd(f, d));
+                    if (sides & 1) {
+                        left.append(fromAbcd(f, l));
+                        d = mul(flipLeft ? reverse(l) : l, d);
+                    }
+                    if (sides & 2) {
+                        right.append(fromAbcd(f, r));
+                        d = mul(d, flipRight ? reverse(r) : r);
+                    }
+                    measured.append(fromAbcd(f, d));
+                }
+                const auto added = applyFixtureNetworks(dut, left, right, flipLeft, flipRight, false);
+                const auto removed = applyFixtureNetworks(measured, left, right, flipLeft, flipRight);
+                QVERIFY2(added.ok, qPrintable(added.error));
+                QVERIFY2(removed.ok, qPrintable(removed.error));
+                QCOMPARE(added.data.size(), dut.size());
+                QCOMPARE(removed.data.size(), dut.size());
+                for (int i = 0; i < dut.size(); ++i) {
+                    QCOMPARE(added.data.at(i).freqHz, dut.at(i).freqHz);
+                    QVERIFY(nearPoint(added.data.at(i), measured.at(i), 1e-12));
+                    QVERIFY(nearPoint(removed.data.at(i), dut.at(i), 1e-12));
+                }
+            }
+        }
+    }
+}
+
+void DeembeddingTest::fixtureNetworksTransmissionZero()
+{
+    // With no forward path the two reflection loops decouple. Check S12 independently
+    // rather than relying on a round-trip to catch cancellation or lost directionality.
+    const SweepPoint l{1e6, 0.1, 0.7, 0.5, -0.2};
+    const SweepPoint r{1e6, 0.2, 0.6, 0.8, -0.1};
+    const SweepPoint d{1e6, 0.3, 0.0, {0.2, 0.3}, -0.4};
+    const Complex a = 1.0 - l.s22 * d.s11, b = 1.0 - r.s11 * d.s22;
+    const SweepPoint expected{1e6, l.s11 + l.s21 * l.s12 * d.s11 / a, 0.0,
+                              l.s12 * d.s12 * r.s12 / (a * b), r.s22 + r.s12 * r.s21 * d.s22 / b};
+    const auto added = applyFixtureNetworks({d}, {l}, {r}, false, false, false);
+    QVERIFY2(added.ok, qPrintable(added.error));
+    QVERIFY(nearPoint(added.data.first(), expected, 1e-13));
+    const auto removed = applyFixtureNetworks(added.data, {l}, {r});
+    QVERIFY2(removed.ok, qPrintable(removed.error));
+    QVERIFY(nearPoint(removed.data.first(), d, 1e-13));
+    // A 100-ohm series resistor has a pole as a standalone inverse in S coordinates.
+    const auto n = fromAbcd(1e6, series(100.0));
+    const auto loaded = applyFixtureNetworks({d}, {n}, {n}, false, false, false);
+    QVERIFY2(loaded.ok, qPrintable(loaded.error));
+    const auto restored = applyFixtureNetworks(loaded.data, {n}, {n});
+    QVERIFY2(restored.ok, qPrintable(restored.error));
+    QVERIFY(nearPoint(restored.data.first(), d, 1e-13));
+
+    // DUT * right alone would be a singular -100-ohm series. Undoing the right side
+    // first retraces the valid left * DUT intermediate, without ever forming that pole.
+    const auto active = fromAbcd(1e6, series(-150.0));
+    const auto right = fromAbcd(1e6, series(50.0));
+    const auto recovered = applyFixtureNetworks({fromAbcd(1e6, {})}, {n}, {right});
+    QVERIFY2(recovered.ok, qPrintable(recovered.error));
+    QVERIFY(nearPoint(recovered.data.first(), active, 1e-13));
+}
+
+void DeembeddingTest::fixtureNetworksInterpolate()
+{
+    // Opposite phase slopes across the branch cut; different file grids, non-midpoint.
+    const auto fixture = [](double f) {
+        const double x = (f - 3e6) / 1e6;
+        return SweepPoint{f, {0.1, 0.01 * x}, std::polar(0.7 + 0.01 * x, kPi - 0.12 * x),
+                          std::polar(0.6 - 0.02 * x, -kPi + 0.16 * x), {-0.02 * x, -0.1}};
+    };
+    const QVector<SweepPoint> left{fixture(1e6), fixture(5e6)};
+    const QVector<SweepPoint> right{fixture(2e6), fixture(4e6), fixture(6e6)};
+    for (double f : {2e6, 2.5e6, 3e6, 5e6}) {
+        const auto thru = fromAbcd(f, {});
+        const auto single = applyFixtureNetworks({thru}, left, {}, false, false, false);
+        QVERIFY2(single.ok, qPrintable(single.error));
+        QVERIFY(nearPoint(single.data.first(), fixture(f), 1e-12));
+        const auto both = applyFixtureNetworks({thru}, left, right, false, false, false);
+        QVERIFY2(both.ok, qPrintable(both.error));
+        const auto restored = applyFixtureNetworks(both.data, {fixture(f)}, {fixture(f)});
+        QVERIFY2(restored.ok, qPrintable(restored.error));
+        QVERIFY(nearPoint(restored.data.first(), thru, 1e-12));
+    }
+}
+
+void DeembeddingTest::fixtureNetworksRejectInvalid()
+{
+    const auto a = fromAbcd(1e6, {}), b = fromAbcd(2e6, {}), c = fromAbcd(3e6, {});
+    QVERIFY(!applyFixtureNetworks({}, {a}, {}).ok);
+    QVERIFY(!applyFixtureNetworks({a}, {}, {}).ok);
+    QVERIFY(!applyFixtureNetworks({a}, {a, a}, {}).ok);
+    QVERIFY(!applyFixtureNetworks({b}, {}, {c, a}).ok);
+    QVERIFY(!applyFixtureNetworks({a}, {b, c}, {}).ok);
+    const auto outside = applyFixtureNetworks({a, b, c}, {a, c}, {a, b});
+    QVERIFY(!outside.ok && outside.data.isEmpty() && outside.error.contains("right"));
+    for (auto field : {&SweepPoint::s11, &SweepPoint::s21, &SweepPoint::s12, &SweepPoint::s22}) {
+        SweepPoint bad = a;
+        bad.*field = {0.0, std::nan("")};
+        QVERIFY(!applyFixtureNetworks({bad}, {a}, {}).ok);
+        QVERIFY(!applyFixtureNetworks({a}, {}, {bad}).ok);
+    }
+    for (auto field : {&SweepPoint::s21, &SweepPoint::s12}) {
+        SweepPoint weak = a;
+        weak.*field = 1e-9;
+        QVERIFY(!applyFixtureNetworks({a}, {weak}, {}).ok);
+        weak.*field = 0.0;
+        QVERIFY(!applyFixtureNetworks({a}, {}, {weak}).ok);
+        QVERIFY(applyFixtureNetworks({a}, {}, {weak}, false, false, false).ok);
+        SweepPoint sparse = c;
+        sparse.*field = Complex(0.0, 1.0);
+        const auto off = applyFixtureNetworks({b}, {}, {a, sparse});
+        QVERIFY(!off.ok && off.data.isEmpty() && off.error.contains("phase"));
+        QVERIFY(applyFixtureNetworks({a, c}, {}, {a, sparse}).ok);
+    }
+    SweepPoint pole = a;
+    pole.s11 = 1.0;
+    const auto failed = applyFixtureNetworks({pole}, {pole}, {}, true, false, false);
+    QVERIFY(!failed.ok && failed.data.isEmpty());
+    QVERIFY(!applyFixtureNetworks({a}, {fromAbcd(1e6, series(100.0))}, {}).ok);
 }
 
 void DeembeddingTest::matchingEmbedsAndDeembeds()
@@ -440,6 +665,93 @@ void DeembeddingTest::matchingOnePort()
     const Complex input2 = load2 + 10.0;
     QVERIFY(near(isolatedResult.data.at(0).s22,
                  (input2 - kZ0) / (input2 + kZ0), 1e-12));
+}
+
+void DeembeddingTest::matchingTransmissionZeros()
+{
+    MatchingNetworkOptions options;
+    options.enabled = true;
+    options.components = {{MatchingComponentType::SeriesR, 50.0}};
+    for (int port : {1, 2}) {
+        options.port = port;
+        for (double transmission : {0.0, 1e-15, 1e-12, 1e-10}) {
+            SweepPoint p;
+            p.freqHz = 1e6;
+            p.s12 = 1.0;
+            p.s21 = transmission;
+            options.deembed = false;
+            const auto embedded = applyMatchingNetwork({p}, options);
+            QVERIFY2(embedded.ok, qPrintable(embedded.error));
+            const auto &e = embedded.data.first();
+            QVERIFY(near(e.s12, 2.0 / 3.0, 1e-14));
+            QVERIFY(std::abs(e.s21 - 2.0 * transmission / 3.0) < 1e-24);
+            QVERIFY(near(port == 1 ? e.s11 : e.s22, 1.0 / 3.0, 1e-14));
+            QVERIFY(near(port == 1 ? e.s22 : e.s11, transmission / 3.0, 1e-14));
+            options.deembed = true;
+            const auto restored = applyMatchingNetwork(embedded.data, options);
+            QVERIFY2(restored.ok, qPrintable(restored.error));
+            QVERIFY(nearPoint(restored.data.first(), p, 1e-14));
+        }
+    }
+    // Noncommuting components: from the port 2 connector the 50-ohm series R comes
+    // first, followed by 50 ohms shunting the matched DUT. Zin=75, Gamma=0.2.
+    options.channels = MatchingChannels::TwoPort;
+    options.components.append({MatchingComponentType::ParallelR, 50.0});
+    options.port = 2;
+    options.deembed = false;
+    SweepPoint isolated;
+    isolated.freqHz = 1e6;
+    const auto embedded = applyMatchingNetwork({isolated}, options);
+    QVERIFY2(embedded.ok, qPrintable(embedded.error));
+    QVERIFY(near(embedded.data.first().s22, 0.2));
+    QVERIFY(near(embedded.data.first().s11, 0.0));
+    options.deembed = true;
+    const auto restored = applyMatchingNetwork(embedded.data, options);
+    QVERIFY2(restored.ok, qPrintable(restored.error));
+    QVERIFY(nearPoint(restored.data.first(), isolated));
+}
+
+void DeembeddingTest::matchingChannelSelection()
+{
+    MatchingNetworkOptions options;
+    options.enabled = true;
+    // 100 ohms makes the standalone inverse network's S parameters singular.
+    options.components = {{MatchingComponentType::SeriesR, 100.0}};
+    SweepPoint p;
+    p.freqHz = 1e6;
+    p.s21 = Complex(std::nan(""), std::nan(""));
+    auto r = applyMatchingNetwork({p}, options);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(near(r.data.first().s11, 0.5));
+    QVERIFY(std::isnan(r.data.first().s21.real()));
+    options.channels = MatchingChannels::ReflectionOnly;
+    p.s12 = p.s22 = p.s21;
+    r = applyMatchingNetwork({p}, options);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(near(r.data.first().s11, 0.5));
+    QVERIFY(std::isnan(r.data.first().s22.imag()));
+    options.channels = MatchingChannels::Forward;
+    QVERIFY(!applyMatchingNetwork({p}, options).ok);
+    p.s21 = {0.2, 0.3};
+    r = applyMatchingNetwork({p}, options);
+    QVERIFY2(r.ok, qPrintable(r.error));
+    QVERIFY(near(r.data.first().s11, 0.5));
+    QVERIFY(near(r.data.first().s21, p.s21 * 0.5));
+    QVERIFY(std::isnan(r.data.first().s12.real()));
+    options.deembed = true;
+    const auto restored = applyMatchingNetwork(r.data, options);
+    QVERIFY2(restored.ok, qPrintable(restored.error));
+    QVERIFY(near(restored.data.first().s11, p.s11));
+    QVERIFY(near(restored.data.first().s21, p.s21));
+    options.port = 2;
+    QVERIFY(!applyMatchingNetwork({p}, options).ok);
+    options.channels = MatchingChannels::TwoPort;
+    QVERIFY(!applyMatchingNetwork({p}, options).ok);
+    // A matched input with 100 ohms removed is -50 ohms (undefined Gamma), not a short.
+    options.port = 1;
+    p.s11 = p.s12 = p.s21 = p.s22 = 0.0;
+    const auto pole = applyMatchingNetwork({p}, options);
+    QVERIFY(!pole.ok && pole.data.isEmpty());
 }
 
 void DeembeddingTest::matchingRejectsInvalid()
@@ -643,6 +955,41 @@ void DeembeddingTest::throughInterpolation()
         QVERIFY(near(result.data.at(i).s11, measured.at(i).s11, 1e-12));
         QVERIFY(near(result.data.at(i).s22, measured.at(i).s22, 1e-12));
     }
+}
+
+void DeembeddingTest::throughForwardOnly()
+{
+    const Complex missing(std::nan(""), std::nan(""));
+    SweepPoint a{1e6, missing, {0.5, 0.1}, missing, missing};
+    SweepPoint c{3e6, missing, {0.7, 0.3}, missing, missing};
+    SweepPoint b{2e6, {0.3, -0.2}, {0.2, 0.1}, missing, missing};
+    QVERIFY(!normalizeThrough({b}, {a, c}).ok);
+    const auto result = normalizeThrough({a, b}, {a, c}, true);
+    QVERIFY2(result.ok, qPrintable(result.error));
+    QVERIFY(near(result.data.first().s21, 1.0));
+    QVERIFY(std::isnan(result.data.first().s11.real()));
+    const auto &p = result.data.last();
+    QCOMPARE(p.freqHz, b.freqHz);
+    QVERIFY(p.s11 == b.s11);
+    QVERIFY(near(p.s21, b.s21 / Complex(0.6, 0.2), 1e-13));
+    QVERIFY(std::isnan(p.s12.real()) && std::isnan(p.s22.imag()));
+    QVERIFY(!normalizeThrough({b}, {a}, true).ok);
+    a.s11 = c.s11 = a.s22 = c.s22 = 0.0;
+    a.s12 = 1.0;
+    c.s12 = -1.0;
+    b.s12 = 0.25;
+    b.s22 = -0.5;
+    const auto forward = normalizeThrough({b}, {a, c}, true);
+    QVERIFY2(forward.ok, qPrintable(forward.error));
+    QVERIFY(forward.data.first().s12 == b.s12 && forward.data.first().s22 == b.s22);
+    QVERIFY(!normalizeThrough({b}, {a, c}).ok); // ambiguous reverse phase
+    c.s21 = -a.s21;
+    QVERIFY(!normalizeThrough({b}, {a, c}, true).ok);
+    c.s21 = 0.0;
+    QVERIFY(!normalizeThrough({b}, {a, c}, true).ok);
+    c.s21 = missing;
+    QVERIFY(!normalizeThrough({b}, {a, c}, true).ok);
+    QVERIFY(!normalizeThrough({c}, {fromAbcd(3e6, {})}, true).ok);
 }
 
 void DeembeddingTest::throughRejectsInvalid()

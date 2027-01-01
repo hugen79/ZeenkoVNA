@@ -11,6 +11,8 @@
 #include "core/accumulator.h"
 #include "core/calibration12.h"
 #include "core/deembedding.h"
+#include "core/measurement.h"
+#include "core/referencefile.h"
 #include "core/formats.h"
 #include "core/deviceservice.h"
 #include "core/settings.h"
@@ -34,6 +36,7 @@ class QShortcut;
 class QToolButton;
 class QLineEdit;
 class QDialog;
+class QTabWidget;
 class QDockWidget;
 class QPlainTextEdit;
 class QProgressBar;
@@ -49,6 +52,7 @@ struct MarkerState {
     int trace = 0;     // trace (0-based index into m_traces) searched/tracked by this marker
     int tracking = -1; // SearchMode as int, -1 = no tracking
     int group = -1;    // linked marker group, -1 = unlinked
+    double tdrSeconds = -1.0; // exact delay from a TDR search; independent of the coarse sweep index
 };
 
 class MainWindow : public QMainWindow {
@@ -92,6 +96,7 @@ private slots:
     void applyLogX(bool on);
     void onSmithReadoutChanged(int mode);
     void onSmithAdmittanceChanged(bool on);
+    void editTraceMathPipeline();
     // UI language + theme (WebVNA: the LangSelect and Theme selects; here in the header bar).
     void setUiLanguage(const QString &code);   // "auto" or a language code
     void setUiThemeChoice(Theme theme);
@@ -159,6 +164,34 @@ private:
     CalKit kitFromWidgets() const;
     void writeKitToWidgets();
     void applyPortExtensionFromWidgets();
+    struct ProcessedFrame {
+        QVector<SweepPoint> data;
+        QString error;
+        QStringList metadata;
+        double reference = 50.0;
+        MeasuredChannels channels;
+    };
+    ProcessedFrame processFrame(const QVector<SweepPoint> &raw, bool beforeGate = false) const;
+    ProcessedFrame exportFrame() const;
+    void reportProcessing(const QString &error);
+    void changeDisplayReference(double z0);
+    void captureReference(bool fixture);
+    void buildReferenceTools(QVBoxLayout *layout);
+    QString referenceFingerprint() const;
+    QString referencePrecondition(refdata::Kind kind) const;
+    void installReference(const refdata::Snapshot &snapshot);
+    bool saveReferenceFile(const QString &path, QString *error) const;
+    bool validateReferenceFile(const refdata::Snapshot &snapshot, QString *error) const;
+    void loadReferenceFile();
+    bool loadFixtureSide(int side, const QString &path, QString *error);
+    void resetFixtureNetworks();
+    void editTimeGate();
+    void showTimePeaks();
+    void placeTdrPeak(const TdrResult &result, int point);
+    void discardStaleReferences();
+    void changeDeviceCalSource();
+    void claimMarkerTracking(int source);
+    bool frameHasGaps() const;
     QVector<SweepPoint> displayData() const;
     QVector<SweepPoint> displayData(const QVector<SweepPoint> &raw, bool applyPortExtension = true) const;
     void buildMenus();
@@ -207,8 +240,8 @@ private:
     TdrOptions currentTdrOptions() const;
     bool tdrMarkersActive() const;
     void updateTdrInfo(const QVector<SweepPoint> &data);
-    void processDisplayAccumulation();
-    quint64 displayTransformHash() const;
+    QVector<SweepPoint> processDisplayAccumulation();
+    quint64 displayTransformHash(bool planeOnly = false) const;
     void storeMemory(int slot);
     void clearMemory(int slot);
     void importReference();
@@ -308,6 +341,13 @@ private:
     QVector<SweepPoint> m_data;       // raw sweep
     bool m_dataHasReverse = false;
     bool m_dataHasTransmission = false;
+    bool m_frameDeviceCal = false;
+    bool m_frameReplay = false;
+    bool m_captureReady = false;
+    QString m_acquisitionError;
+    quint64 m_referencePlane = 0;
+    QLabel *m_processingWarning = nullptr;
+    QString m_processingError;
     // The replay file's channels are distinct from the simulator's usual capabilities.
     bool m_simFileHasTransmission = false;
     bool m_simReplay = false; // imported data has no implicit calibration or port correction
@@ -451,7 +491,7 @@ private:
     QVector<QSpinBox *> m_traceSmoothSpins;
     SweepAccumulator m_accumulator;
     QVector<SweepPoint> m_accumulatedData;
-    qint64 m_accumDataSerial = -1;
+    quint64 m_accumDataSerial = quint64(-1);
     quint64 m_accumTransformHash = 0;
     bool m_accumDataValid = false;
     QLabel *m_stimHint = nullptr;    // "Type MHz values … Step … Range …"
@@ -484,6 +524,8 @@ private:
     bool m_rebuilding = false;
     // display
     QCheckBox *m_logCheck = nullptr;
+    QCheckBox *m_smithAdmittanceCheck = nullptr;
+    QCheckBox *m_smithConstantsCheck = nullptr;
     double m_lastSpanMHz = 890.0;   // last non-zero span, used when leaving zero span
     QWidget *m_sidePanel = nullptr;   // right-hand tab column (width follows the header buttons)
     QComboBox *m_statusLang = nullptr;    // language select, header right side (WebVNA LangSelect)
@@ -493,6 +535,7 @@ private:
     // Smith chart options (WebVNA SmithChart.tsx): marker readout format + admittance grid.
     SmithReadout m_smithReadout = SmithReadout::Rlc;
     bool m_smithAdmittance = false;
+    bool m_smithConstants = false;
     // marker
     QTableWidget *m_markerTable = nullptr;
     QLabel *m_markerSummary = nullptr;     // compact readout of the active marker (Markers panel)
@@ -604,6 +647,14 @@ private:
     QDoubleSpinBox *m_peS21Offset = nullptr;
     QDoubleSpinBox *m_peS12Delay = nullptr;
     QDoubleSpinBox *m_peS12Offset = nullptr;
+    QPushButton *m_portExtensionBtn = nullptr;
+    QDialog *m_portExtensionDialog = nullptr;
+    QTabWidget *m_processingTabs = nullptr;
+    QWidget *m_deembeddingPage = nullptr;
+    QWidget *m_twoThruSection = nullptr;
+    QWidget *m_throughSection = nullptr;
+    QWidget *m_fixtureTools = nullptr;
+    QWidget *m_peS21Wrap = nullptr;
     bool m_updatingPe = false;
     bool m_updatingKit = false;
     // advanced de-embedding / time-domain processing (after calibration)
@@ -619,6 +670,20 @@ private:
     QPushButton *m_throughNormClearBtn = nullptr;
     QLabel *m_throughNormLabel = nullptr;
     QVector<SweepPoint> m_throughNormData;
+    QComboBox *m_throughDirection = nullptr;
+    bool m_forwardThrough = false;
+    QString m_referenceCapturedUtc;
+    QPushButton *m_saveReference = nullptr;
+    struct FixtureSide {
+        QVector<SweepPoint> points;
+        QString name;
+        QLabel *label = nullptr;
+        QCheckBox *flip = nullptr;
+    };
+    FixtureSide m_fixture[2];
+    QCheckBox *m_networkEnabled = nullptr;
+    QComboBox *m_networkOperation = nullptr;
+    quint64 m_networkRevision = 0;
     QCheckBox *m_matchingCheck = nullptr;
     QComboBox *m_matchingOperation = nullptr;
     QComboBox *m_matchingPort = nullptr;
@@ -671,6 +736,7 @@ private:
     QLabel *m_scaleRefLabel = nullptr;
     QComboBox *m_memShowCombo = nullptr;    // "TRn shows" memory overlay
     QComboBox *m_memMathCombo = nullptr;    // trace math
+    QPushButton *m_mathPipelineBtn = nullptr; // ordered per-trace math chain
     QLabel *m_memShowLabel = nullptr;       // "TRn shows" caption
     QCheckBox *m_tdrEnable = nullptr;
     QComboBox *m_tdrMode = nullptr;
@@ -698,7 +764,14 @@ private:
     QVBoxLayout *m_refListLayout = nullptr;
     QVector<TraceSpec> m_traces;
     QVector<QVector<SweepPoint>> m_memories;
+    struct MemoryFrame {
+        QVector<SweepPoint> original;
+        MeasuredChannels channels;
+        double reference = 50.0;
+    };
+    MemoryFrame m_memoryFrames[4];
     QVector<QVector<SweepPoint>> m_refFiles;
+    QVector<MeasuredChannels> m_refChannels;
     QVector<QColor> m_refColors;
     int m_activeTrace = 0;
     QTimer *m_timer = nullptr;

@@ -1,5 +1,6 @@
 #include "device.h"
 #include "../log.h"
+#include "../sweeppass.h"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QThread>
@@ -323,12 +324,10 @@ QVector<SweepPoint> LibreVnaDevice::sweep(double startHz,double stopHz,int point
     // so it is handed to the loop instead of being dropped (dropping it cost a whole sweep).
     Frame pendingFrame;
     bool hasPending = false;
-    bool strictPass = !m_streaming;   // a capture must come from one single pass
 
     if (useStandby) {
         // Standby operation: configure once, then trigger exactly one sweep per round. The
         // triggered sweep starts at point 0, so nothing has to be drained or waited for.
-        strictPass = true;
         QString triggerError;   // kept aside: a failed trigger is not a failed sweep yet
         if (!(m_running && *m_running == wanted) && !configureSweep(wanted, error))
             return {};
@@ -343,7 +342,6 @@ QVector<SweepPoint> LibreVnaDevice::sweep(double startHz,double stopHz,int point
             if (!hasPending) {
                 m_standbyOk = false;
                 wanted.standby = false;
-                strictPass = !m_streaming;
                 if (!configureSweep(wanted, error))
                     return {};
             }
@@ -383,12 +381,12 @@ QVector<SweepPoint> LibreVnaDevice::sweep(double startHz,double stopHz,int point
     // A frame already in hand (a triggered sweep's first point, or the probe's) means the device
     // acknowledged the settings; otherwise the loop waits for the Ack first.
     bool ack = hasPending;
-    bool started = false;
-    int received = 0;
-    int contiguous = 0;
-    QVector<SweepPoint> out(points);
-    QVector<quint8> have(points, 0);
-    const qint64 sweepTimeout = 5000 + qint64(points) * std::max<qint64>(50, 2500 / std::max(1, ifBandwidth()));
+    MeasuredSweepPass pass(points);
+    // A free-running probe can land just after index zero. Budget the discarded
+    // tail plus a full pass, but never extend the deadline on a gap or restart.
+    const qint64 pointBudget = std::max<qint64>(50, 2500 / std::max(1, ifBandwidth()));
+    const qint64 sweepTimeout = 5000 + (wanted.standby ? 1 : 2) * qint64(points) * pointBudget;
+    qint64 previousBad = m_stats.badChecksum;
     while (timer.elapsed() < sweepTimeout) {
         Frame frame;
         QString readError;
@@ -416,6 +414,12 @@ QVector<SweepPoint> LibreVnaDevice::sweep(double startHz,double stopHz,int point
                 continue;
             }
         }
+        // readFrame can skip a corrupt frame and return the next valid one.
+        // The missing frame might have been the next sweep's point zero.
+        if (previousBad != m_stats.badChecksum) {
+            pass.discard();
+            previousBad = m_stats.badChecksum;
+        }
         if (frame.type == Packet::Nack) {
             pause();
             if (error)
@@ -431,46 +435,22 @@ QVector<SweepPoint> LibreVnaDevice::sweep(double startHz,double stopHz,int point
             continue;
         Point point;
         SweepPoint sample;
-        if (!parsePoint(frame.payload, &point) || point.number >= points || !pointToSweep(point, &sample))
+        if (!parsePoint(frame.payload, &point) || point.number >= points || !pointToSweep(point, &sample)) {
+            pass.discard();
             continue;
-        if (strictPass) {
-            // Capture, or a triggered standby sweep: the whole trace comes from one single pass.
-            if (point.number == 0) {
-                if (started) {
-                    have.fill(0);
-                    received = contiguous = 0;
-                }
-                started = true;
-            }
-            if (!started || have[point.number])
-                continue;
-            out[point.number] = sample;
-            have[point.number] = 1;
-            ++received;
-        } else {
-            // Free-running continuous display: never wait for point 0. The device keeps sweeping
-            // while the UI repaints, so a call that starts mid-pass fills the missing indices from
-            // the next one and returns after one pass instead of discarding a pass and a half. The
-            // trace can therefore span two adjacent passes - invisible on a live display, and the
-            // price for a display that never stalls. Standby operation avoids this entirely.
-            out[point.number] = sample;
-            if (!have[point.number]) {
-                have[point.number] = 1;
-                ++received;
-            }
         }
         ++m_stats.records;
-        if (received == points) {
+        if (!pass.append(point.number, sample))
+            continue;
+        if (pass.complete()) {
             // Standby: the device waits for the next trigger, so it counts as idle and the
             // configuration stays in place. Free-running: leave it streaming for the next call.
-            m_idle = useStandby;
+            m_idle = wanted.standby;
             m_stats.lastSweepMs = timer.elapsed();
-            return out;
+            return pass.takeComplete();
         }
-        while (contiguous < points && have[contiguous])
-            ++contiguous;
-        if (contiguous > 0 && wantsPartial(contiguous))
-            m_partial(out.mid(0, contiguous));
+        if (wantsPartial(pass.count()))
+            m_partial(pass.preview());
     }
     pause();
     if (error)

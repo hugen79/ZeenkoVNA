@@ -17,10 +17,26 @@
 #include <QString>
 #include <QVector>
 
+// Maxima of complex magnitudes, not dB. Cascade error compares H² with the projected
+// fixture at stored frequencies. Interpolation error compares H(f)² with the linear chord
+// between projected S samples at requested off-grid frequencies (a consistency check,
+// not an independent measurement or an uncertainty bound).
+struct TwoThruDiagnostics {
+    double maxSymmetryError = 0.0;      // |S11 - S22|
+    double maxReciprocityError = 0.0;   // |S21 - S12|
+    double maxCascadeError = 0.0;
+    double maxInterpolationError = 0.0;
+    double maxStepHz = 0.0;
+    double minHz = 0.0;
+    double maxHz = 0.0;
+    int interpolatedPoints = 0;         // singular fixture samples repaired from neighbours
+};
+
 struct DeembeddingResult {
     bool ok = false;
     QVector<SweepPoint> data;
     QString error;
+    TwoThruDiagnostics twoThru;
 };
 
 // Order matches the integer values persisted in AppSettings::matchingComponents.
@@ -40,15 +56,21 @@ struct MatchingComponent {
     double value = 0.0;
 };
 
+enum class MatchingChannels {
+    Auto,            // legacy callers only: missing S21 or all-zero S21/S12/S22 means S11 only
+    ReflectionOnly,  // S11
+    Forward,         // S11 and S21
+    TwoPort          // all four, even when every sample is zero
+};
+
 struct MatchingNetworkOptions {
     bool enabled = false;
     bool deembed = false;             // false = embed (add) the network, true = remove it
     int port = 1;                     // 1 or 2
-    // Components are ordered from the port-1 side towards the port-2 side. When the network is
-    // attached to port 1 the first entry is nearest the VNA connector; when it is attached to
-    // port 2 the last entry is nearest the VNA connector (the network is mirrored), matching
-    // the reference implementation's forward/reverse products.
+    // List order runs from the selected VNA connector towards the DUT. In left-to-right
+    // ABCD order port 1 is N*DUT; port 2 is DUT*reverse(N).
     QVector<MatchingComponent> components;
+    MatchingChannels channels = MatchingChannels::Auto;
 };
 
 // 2x-thru de-embedding. measured2xThru is the measurement of two identical halves of a
@@ -56,25 +78,38 @@ struct MatchingNetworkOptions {
 //     measured2xThru = H * H,    data = H * DUT * H      (all in ABCD)
 // H is recovered as the square root of the fixture ABCD matrix and DUT = H^-1 * data * H^-1.
 // The measured fixture is projected onto the symmetric reciprocal subspace (S11/S22 and
-// S12/S21 are averaged) because the model assumes identical halves. Both S21 and S12 must be
+// S12/S21 are averaged). Reject |S11-S22| > 0.05 or |S21-S12| > 5% of the larger transmission
+// magnitude instead of silently absorbing large model errors. Both S21 and S12 must be
 // non-zero at every fixture point; data that cannot be converted to ABCD (S21 zero) is
 // rejected. Fixture points where the half network is singular (for example the exact
 // quarter-wave point of a lossless fixture, where A+1 == 0) cannot be recovered from that
-// point alone and are filled by linear ABCD interpolation from their neighbours. The fixture
-// half is interpolated linearly in ABCD to the data frequencies; data outside the fixture's
-// frequency span is rejected.
+// point alone and require bracketing neighbours and a successful H² check. The fixture half
+// is interpolated in dimensionless ABCD to the data frequencies. Extrapolation and ambiguous
+// or inconsistent interpolation are rejected. As with any sampled sweep, whole phase turns
+// between adjacent samples cannot be detected; capture a sufficiently dense grid.
 // port1/port2 must be (1, 2) or (2, 1). The result is always returned in the native
 // S11/S21/S12/S22 order; exchanging the ports does not reorder it.
 DeembeddingResult applyTwoThru(const QVector<SweepPoint> &data,
                                const QVector<SweepPoint> &measured2xThru, int port1 = 1,
                                int port2 = 2);
 
+// Full two-port fixture files, both in left-to-right (port 1 -> port 2) cascade order:
+// measured = left * DUT * right. Each flip exchanges both ports of that file. An empty
+// side is an ideal through; at least one side must be supplied. No symmetry or reciprocity
+// is assumed. deembed=true recovers DUT; false generates measured. DUT transmission may
+// vanish. Removal requires |S21| and |S12| > 1e-6 in each supplied fixture.
+// Fixture frequencies must increase strictly and cover the data. Off-grid, reflections
+// interpolate in the complex plane and transmissions in magnitude and shortest-arc phase
+// (steps >=90 degrees rejected; unobserved whole turns cannot be detected). Callers must
+// verify all four channels are present and referenced to the same impedance.
+DeembeddingResult applyFixtureNetworks(const QVector<SweepPoint> &data,
+                                       const QVector<SweepPoint> &left,
+                                       const QVector<SweepPoint> &right, bool flipLeft = false,
+                                       bool flipRight = false, bool deembed = true);
+
 // Embed (or de-embed) a lumped series/parallel R-L-C matching network at one VNA port. The
-// two-port path uses exact ABCD cascades. A sweep with no transmission at all (S21 = S12 = 0
-// and S22 = 0) is treated as a one-port measurement and is only supported at port 1; a
-// one-port dataset at port 2 is rejected. A two-port with zero transmission (isolated ports)
-// is handled by transforming only the selected port's reflection coefficient, which is exact
-// because the ports are uncoupled.
+// scattering cascade never divides by DUT transmission. Select channels explicitly whenever
+// known: unmeasured fields are ignored and preserved, and port 2 requires a full two-port.
 DeembeddingResult applyMatchingNetwork(const QVector<SweepPoint> &data,
                                        const MatchingNetworkOptions &options);
 
@@ -89,7 +124,8 @@ DeembeddingResult renormalizeSweep(const QVector<SweepPoint> &data, double newZ0
 // Divide S21 by the interpolated through's S21 and S12 by its S12 (independent complex
 // divisions). S11 and S22 are left untouched. The through sweep must be non-empty, finite and
 // strictly increasing in frequency, and must have non-zero S21 and S12 at every stored point.
-// Data frequencies are linearly interpolated in the through sweep; frequencies outside the
-// through's span, or an interpolated through value that is zero, are rejected.
+// Interpolate in the complex plane; reject extrapolation, zero divisors and transmission
+// phase steps >=90 degrees when interpolating. In forwardOnly mode just frequency and S21
+// are validated and only S21 is corrected. Unmeasured fields (including NaNs) are preserved.
 DeembeddingResult normalizeThrough(const QVector<SweepPoint> &data,
-                                   const QVector<SweepPoint> &thru);
+                                   const QVector<SweepPoint> &thru, bool forwardOnly = false);

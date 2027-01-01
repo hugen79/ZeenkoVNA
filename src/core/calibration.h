@@ -41,9 +41,10 @@ struct CalData {
 struct ErrorTerms {
     QVector<double> freqs;
     QVector<Complex> e00, e11, T;       // reflection terms
-    QVector<Complex> iso, tr, e22;      // transmission terms (e22 for enhanced response)
+    QVector<Complex> iso, tr, e22;      // e22: load match at the far end of a matched reciprocal thru
     QVector<Complex> thruTrue;
     bool valid = false;
+    bool enhancedResponse = false;      // actual solve mode, not just the requested setting
 };
 
 // Port-extension / de-embedding correction (WebVNA Correction).

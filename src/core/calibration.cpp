@@ -70,6 +70,10 @@ SOL3 solveSOLGeneral(const Complex meas[3], const Complex gam[3])
     QVector<QVector<Complex>> A(3, QVector<Complex>(3));
     QVector<Complex> b(3);
     for (int r = 0; r < 3; ++r) {
+        for (int j = 0; j < r; ++j) {
+            if (std::abs(gam[r] - gam[j]) <= 1e-9 || std::abs(meas[r] - meas[j]) <= 1e-9)
+                return {};
+        }
         A[r][0] = Complex(1, 0);
         A[r][1] = gam[r] * meas[r];
         A[r][2] = -gam[r];
@@ -183,9 +187,12 @@ bool calDataIsWellFormed(const CalData &cal, QString *error)
     const QVector<const QVector<Complex> *> arrays = {
         &cal.open, &cal.shrt, &cal.load, &cal.isolation, &cal.thru, &cal.thru11,
         &cal.stdOpen, &cal.stdShort, &cal.stdLoad, &cal.stdThru};
-    for (const auto *v : arrays)
+    for (const auto *v : arrays) {
         if (!exactOrEmpty(*v))
             return fail(QStringLiteral("Calibration data vector length does not match the frequency grid."));
+        if (!std::all_of(v->cbegin(), v->cend(), finiteComplex))
+            return fail(QStringLiteral("Calibration contains a non-finite measurement or standard."));
+    }
     const bool anyEcalRefl = !cal.stdOpen.isEmpty() || !cal.stdShort.isEmpty() || !cal.stdLoad.isEmpty();
     if (anyEcalRefl && (cal.stdOpen.isEmpty() || cal.stdShort.isEmpty() || cal.stdLoad.isEmpty()))
         return fail(QStringLiteral("Electronic calibration requires Open, Short, and Load standards."));
@@ -248,6 +255,8 @@ ErrorTerms computeErrorTerms(const CalData &cal)
                 t.e00[i] = cal.load[i];
                 t.e11[i] = (a + b) / amb;
                 t.T[i] = -2.0 * a * b / amb;
+                if (!finiteComplex(t.e11[i]) || !finiteComplex(t.T[i]))
+                    return ErrorTerms{};
             }
         } else {
             for (int i = 0; i < n; ++i) {
@@ -297,21 +306,25 @@ ErrorTerms computeErrorTerms(const CalData &cal)
             }
         }
         t.tr.resize(n);
-        t.e22.resize(n);
+        t.enhancedResponse = cal.enhancedResponse && !cal.thru11.isEmpty()
+            && !cal.open.isEmpty() && !cal.shrt.isEmpty() && !cal.load.isEmpty();
+        if (t.enhancedResponse)
+            t.e22.resize(n);
         for (int i = 0; i < n; ++i) {
             const Complex x = t.iso.isEmpty() ? cal.thru[i] : cal.thru[i] - t.iso[i];
             const Complex s21t = t.thruTrue[i];
             if (!finiteComplex(x) || !finiteComplex(s21t) || std::abs(s21t) <= 1e-12)
                 return ErrorTerms{};
-            t.e22[i] = Complex(0, 0);
-            if (cal.enhancedResponse && !cal.thru11.isEmpty() && !t.e00.isEmpty()) {
-                const Complex e22 = correctS11(cal.thru11[i], t.e00[i], t.e11[i], t.T[i]);
-                t.e22[i] = e22;
-                t.tr[i] = x * (Complex(1, 0) - (t.e11[i] * e22) * (s21t * s21t)) / s21t;
-            } else {
-                t.tr[i] = x / s21t;
+            t.tr[i] = x / s21t;
+            if (t.enhancedResponse) {
+                // SOL gives the input reflection of the terminated thru, already including
+                // both trips along the line. Use the same 1 - e11*Gamma_in as on the DUT.
+                const Complex input = correctS11(cal.thru11[i], t.e00[i], t.e11[i], t.T[i]);
+                t.e22[i] = input / (s21t * s21t);
+                if (!finiteComplex(t.e22[i])) return ErrorTerms{};
+                t.tr[i] *= 1.0 - t.e11[i] * input;
             }
-            if (!finiteComplex(t.e22[i]) || !finiteComplex(t.tr[i]) || std::abs(t.tr[i]) <= 1e-12)
+            if (!finiteComplex(t.tr[i]) || std::abs(t.tr[i]) <= 1e-12)
                 return ErrorTerms{};
         }
         t.valid = true;
@@ -365,7 +378,7 @@ QVector<SweepPoint> applyCalibration(const QVector<SweepPoint> &raw, const Error
         Complex x = terms.iso.isEmpty() ? p.s21 : p.s21 - at(terms.iso);
         if (!terms.tr.isEmpty()) {
             x = x / at(terms.tr);
-            if (!terms.e22.isEmpty() && !terms.e11.isEmpty())
+            if (terms.enhancedResponse)
                 x = x * (Complex(1, 0) - at(terms.e11) * s11);
         }
         s21 = x;

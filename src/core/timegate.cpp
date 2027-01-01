@@ -48,12 +48,114 @@ double gateWindow(int window, double x)
     }
 }
 
+struct GateGrid {
+    double df = 0;
+    int transformSize = 0;
+    bool uniform = true;
+};
+
+QString prepareGrid(const QVector<SweepPoint> &data, const TimeGateOptions &options, GateGrid &grid)
+{
+    if (data.size() < 2)
+        return QStringLiteral("time gate requires at least two sweep points");
+    if (options.channel < 0 || options.channel > 3)
+        return QStringLiteral("time gate channel must be 0 (S11), 1 (S21), 2 (S12) or 3 (S22)");
+    if (options.padFactor < 1 || options.padFactor > kMaxPadFactor)
+        return QStringLiteral("time gate padFactor must be between 1 and 64");
+    if (data.size() > kMaxTimeGateFftSize / options.padFactor)
+        return QStringLiteral("time gate transform exceeds the supported FFT size");
+    const int count = int(data.size());
+    grid.transformSize = nextPowerOfTwo(count * options.padFactor);
+
+    const double f0 = data.first().freqHz;
+    const double f1 = data.last().freqHz;
+    if (!std::isfinite(f0) || !std::isfinite(f1) || !(f1 > f0))
+        return QStringLiteral("time gate frequency grid must be finite and increasing");
+    const double df = (f1 - f0) / double(count - 1);
+    if (!std::isfinite(df) || !(df > 0.0) || !std::isfinite(1.0 / df))
+        return QStringLiteral("time gate frequency step is invalid");
+    grid.df = df;
+
+    for (int i = 0; i < count; ++i) {
+        if (!std::isfinite(data[i].freqHz)
+            || (i > 0 && !(data[i].freqHz > data[i - 1].freqHz)))
+            return QStringLiteral("time gate frequency grid must be finite and increasing");
+        if (!isFinite(channelValue(data[i], options.channel)))
+            return QStringLiteral("time gate selected channel contains a non-finite value");
+        // Limit displacement, not just local spacing: even a slow change in
+        // density can put multiple measured points into the same FFT bin.
+        const double offset = std::abs(data[i].freqHz - (f0 + double(i) * df));
+        if (offset > 0.25 * df)
+            return QStringLiteral("time gate requires an evenly spaced sweep without frequency gaps (maximum deviation: 1/4 step)");
+        if (offset > 1e-9 * df)
+            grid.uniform = false;
+    }
+    return {};
+}
+
+QVector<Complex> gateSpectrum(const QVector<SweepPoint> &data, int channel, const GateGrid &grid)
+{
+    // The displacement bound guarantees that the adjacent sample brackets
+    // each target frequency. The measured endpoints are already on the grid.
+    const int count = int(data.size());
+    const double f0 = data.first().freqHz;
+    QVector<Complex> spectrum(grid.transformSize, Complex(0.0, 0.0));
+    for (int i = 0; i < count; ++i) {
+        const Complex measured = channelValue(data[i], channel);
+        spectrum[i] = measured;
+        if (!grid.uniform && i > 0 && i + 1 < count) {
+            const double delta = (f0 + double(i) * grid.df) - data[i].freqHz;
+            const int neighbour = i + (delta < 0 ? -1 : 1);
+            const double t = delta / (data[neighbour].freqHz - data[i].freqHz);
+            spectrum[i] += (channelValue(data[neighbour], channel) - measured) * t;
+        }
+    }
+    return spectrum;
+}
+
 } // namespace
+
+TimeGatePreview timeGatePreview(const QVector<SweepPoint> &data, const TimeGateOptions &options)
+{
+    TimeGatePreview preview;
+    GateGrid grid;
+    preview.error = prepareGrid(data, options, grid);
+    if (!preview.error.isEmpty())
+        return preview;
+    const auto response = fft(gateSpectrum(data, options.channel, grid), true);
+    if (response.size() != grid.transformSize) {
+        preview.error = QStringLiteral("time gate inverse FFT failed");
+        return preview;
+    }
+    preview.magnitude.reserve(grid.transformSize);
+    for (const Complex &v : response) {
+        const double magnitude = std::abs(v);
+        if (!std::isfinite(magnitude)) {
+            preview.magnitude.clear();
+            preview.error = QStringLiteral("time gate produced a non-finite result");
+            return preview;
+        }
+        preview.magnitude.append(magnitude);
+    }
+    preview.periodSeconds = 1.0 / grid.df;
+    preview.resampled = !grid.uniform;
+    return preview;
+}
+
+double timeGatePassWeight(double delaySeconds, double periodSeconds, const TimeGateOptions &options)
+{
+    const double span = options.stopSeconds - options.startSeconds;
+    if (span >= periodSeconds * (1.0 - 1e-12))
+        return 1.0;
+    double u = std::fmod(delaySeconds - options.startSeconds, periodSeconds);
+    if (u < 0.0)
+        u += periodSeconds;
+    return u < span ? gateWindow(options.window, u / span) : 0.0;
+}
 
 TimeGateResult applyTimeGate(const QVector<SweepPoint> &data, const TimeGateOptions &options)
 {
     TimeGateResult result;
-
     if (!options.enabled) {
         result.ok = true;
         result.data = data;
@@ -66,16 +168,8 @@ TimeGateResult applyTimeGate(const QVector<SweepPoint> &data, const TimeGateOpti
         result.error = message;
         return result;
     };
-
-    const int count = int(data.size());
-    if (count < 2)
-        return fail(QStringLiteral("time gate requires at least two sweep points"));
-    if (options.channel < 0 || options.channel > 3)
-        return fail(QStringLiteral("time gate channel must be 0 (S11), 1 (S21), 2 (S12) or 3 (S22)"));
     if (options.window < 0 || options.window > 2)
         return fail(QStringLiteral("time gate window must be 0 (rectangular), 1 (Hann) or 2 (Hamming)"));
-    if (options.padFactor < 1 || options.padFactor > kMaxPadFactor)
-        return fail(QStringLiteral("time gate padFactor must be between 1 and 64"));
     if (!std::isfinite(options.startSeconds) || !std::isfinite(options.stopSeconds))
         return fail(QStringLiteral("time gate start and stop must be finite"));
     if (!(options.stopSeconds > options.startSeconds))
@@ -84,32 +178,17 @@ TimeGateResult applyTimeGate(const QVector<SweepPoint> &data, const TimeGateOpti
     if (!std::isfinite(span))
         return fail(QStringLiteral("time gate span is not finite"));
 
+    GateGrid grid;
+    const QString error = prepareGrid(data, options, grid);
+    if (!error.isEmpty())
+        return fail(error);
+    const auto [df, transformSize, uniform] = grid;
+    const int count = int(data.size());
     const double f0 = data.first().freqHz;
-    const double f1 = data.last().freqHz;
-    if (!std::isfinite(f0) || !std::isfinite(f1) || !(f1 > f0))
-        return fail(QStringLiteral("time gate frequency grid must be finite and increasing"));
-    const double df = (f1 - f0) / double(count - 1);
-    if (!std::isfinite(df) || !(df > 0.0) || !std::isfinite(1.0 / df))
-        return fail(QStringLiteral("time gate frequency step is invalid"));
-
-    for (int i = 0; i < count; ++i) {
-        if (!std::isfinite(data[i].freqHz)
-            || (i > 0 && !(data[i].freqHz > data[i - 1].freqHz)))
-            return fail(QStringLiteral("time gate frequency grid must be finite and increasing"));
-        if (!isFinite(channelValue(data[i], options.channel)))
-            return fail(QStringLiteral("time gate selected channel contains a non-finite value"));
-    }
-
-    const long long required = static_cast<long long>(count) * options.padFactor;
-    if (required > kMaxTimeGateFftSize)
-        return fail(QStringLiteral("time gate transform exceeds the supported FFT size"));
-    const int transformSize = nextPowerOfTwo(int(required));
-    if (transformSize <= 0 || transformSize > kMaxTimeGateFftSize)
-        return fail(QStringLiteral("time gate transform exceeds the supported FFT size"));
-
     const double period = 1.0 / df;
-    const bool fullGate = span >= period * (1.0 - 1e-12);
-    if (fullGate) {
+    result.bandwidthHz = data.last().freqHz - f0;
+    result.periodSeconds = period;
+    if (span >= period * (1.0 - 1e-12)) {
         result.data = data;
         if (options.bandStop) {
             for (int i = 0; i < count; ++i)
@@ -119,84 +198,38 @@ TimeGateResult applyTimeGate(const QVector<SweepPoint> &data, const TimeGateOpti
         return result;
     }
 
-    // A truly uniform sweep needs no resampling and keeps its exact sample values.
-    const double tolerance = std::max(
-        1e-9 * std::max(1.0, std::max(std::abs(f0), std::abs(f1))), 1e-12 * df);
-    bool uniform = true;
-    for (int i = 1; i + 1 < count; ++i) {
-        const double expected = f0 + double(i) * df;
-        if (!std::isfinite(expected) || std::abs(data[i].freqHz - expected) > tolerance) {
-            uniform = false;
-            break;
-        }
-    }
-
-    QVector<Complex> samples(count);
-    if (uniform) {
-        for (int i = 0; i < count; ++i)
-            samples[i] = channelValue(data[i], options.channel);
-    } else {
-        // Linear interpolation from the measured (non-uniform) grid onto f0 + i*df.
-        int lower = 0;
-        for (int i = 0; i < count; ++i) {
-            const double f = f0 + double(i) * df;
-            while (lower + 2 < count && data[lower + 1].freqHz < f)
-                ++lower;
-            const double fa = data[lower].freqHz;
-            const double fb = data[lower + 1].freqHz;
-            const double t = (fb > fa) ? std::clamp((f - fa) / (fb - fa), 0.0, 1.0) : 0.0;
-            const Complex a = channelValue(data[lower], options.channel);
-            const Complex b = channelValue(data[lower + 1], options.channel);
-            samples[i] = a + (b - a) * t;
-        }
-    }
-
-    // Zero-pad the baseband spectrum and move into the delay domain.
-    QVector<Complex> spectrum(transformSize, Complex(0.0, 0.0));
-    for (int i = 0; i < count; ++i)
-        spectrum[i] = samples[i];
+    result.resampled = !uniform;
+    const QVector<Complex> spectrum = gateSpectrum(data, options.channel, grid);
     QVector<Complex> response = fft(spectrum, true);
     if (response.size() != transformSize)
         return fail(QStringLiteral("time gate inverse FFT failed"));
 
     for (int n = 0; n < transformSize; ++n) {
         const double t = double(n) * period / double(transformSize);
-        double u = std::fmod(t - options.startSeconds, period);
-        if (u < 0.0)
-            u += period;
-        double pass = 0.0;
-        if (u < span)
-            pass = gateWindow(options.window, u / span);
-        const double gain = options.bandStop ? (1.0 - pass) : pass;
-        response[n] *= gain;
+        response[n] *= timeGatePassWeight(t, period, options);
     }
 
     const QVector<Complex> gated = fft(response, false);
     if (gated.size() != transformSize)
         return fail(QStringLiteral("time gate forward FFT failed"));
 
-    QVector<Complex> gatedUniform(count);
-    for (int i = 0; i < count; ++i)
-        gatedUniform[i] = gated[i];
-
     result.data = data;
-    if (uniform) {
-        for (int i = 0; i < count; ++i)
-            setChannelValue(result.data[i], options.channel, gatedUniform[i]);
-    } else {
-        // Interpolate the gated uniform response back onto the original frequencies.
-        int lower = 0;
-        for (int i = 0; i < count; ++i) {
-            const double f = data[i].freqHz;
-            while (lower + 2 < count && (f0 + double(lower + 1) * df) < f)
-                ++lower;
-            const double fa = f0 + double(lower) * df;
-            const double fb = f0 + double(lower + 1) * df;
-            const double t = (fb > fa) ? std::clamp((f - fa) / (fb - fa), 0.0, 1.0) : 0.0;
-            const Complex value = gatedUniform[lower]
-                                  + (gatedUniform[lower + 1] - gatedUniform[lower]) * t;
-            setChannelValue(result.data[i], options.channel, value);
+    for (int i = 0; i < count; ++i) {
+        const Complex measured = channelValue(data[i], options.channel);
+        Complex pass = gated[i];
+        if (!uniform && i > 0 && i + 1 < count) {
+            const double offset = (data[i].freqHz - (f0 + double(i) * df)) / df;
+            const int neighbour = i + (offset < 0 ? -1 : 1);
+            pass += (gated[neighbour] - gated[i]) * std::abs(offset);
+            const Complex restored = spectrum[i] + (spectrum[neighbour] - spectrum[i]) * std::abs(offset);
+            result.maxInterpolationError = std::max(result.maxInterpolationError,
+                                                     std::abs(restored - measured));
         }
+        // Complement on the original grid, not on a twice-interpolated copy.
+        const Complex value = options.bandStop ? measured - pass : pass;
+        if (!isFinite(value))
+            return fail(QStringLiteral("time gate produced a non-finite result"));
+        setChannelValue(result.data[i], options.channel, value);
     }
     result.ok = true;
     return result;

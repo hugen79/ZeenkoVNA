@@ -1,6 +1,6 @@
 # ZeenkoVNA
 
-A native Qt 6 desktop application for vector network analysers:
+ZeenkoVNA 1.4.0 is a native Qt 6 desktop application for vector network analysers:
 
 - **nanoVNA-H / nanoVNA-H4** (USB serial, v1 text protocol)
 - **LiteVNA** (USB CDC, binary protocol)
@@ -37,7 +37,9 @@ controls disappear as soon as real hardware is connected.
   the instrument's own limits. Custom **segmented sweeps** combine up to nine bands into one trace;
   unswept gaps are removed from the X axis, segment boundaries are drawn and labelled, and traces
   are broken at real gaps. Normal sweeps above a device's per-pass point limit are split and
-  stitched automatically in linear, logarithmic and CW modes.
+  stitched automatically in linear, logarithmic and CW modes. Each pass must be complete: LiteVNA
+  missing points are not filled by interpolation, and LibreVNA does not combine adjacent rounds
+  to complete a pass, even during continuous acquisition.
 - **37 trace formats**: LOGMAG, SWR, PHASE, UNWRAPPED PHASE, DELAY, SMITH, POLAR, LINEAR,
   REAL/IMAG, resistance/reactance, |Z|, Q, series/parallel L & C, conductance/susceptance,
   return loss, mismatch loss, gain.
@@ -47,8 +49,10 @@ controls disappear as soon as real hardware is connected.
   keeps its own Y scale (auto or scale/div + ref + ref position). Two- and three-chart layouts
   (left/right, top/bottom, four three-chart arrangements) are in **Display → Layout**; a slot holding
   both rectangular and circular traces becomes an overlay chart.
-- **Eight right-hand tabs** (Stimulus, Calibrate, Display, Markers, Measure, De-embedding, Device, Files) that work
-  like WebVNA's panels: opening one closes the others and highlights the active button.
+- **Seven right-hand tabs** (Stimulus, Calibrate, Display, Markers, Measure, Device, Files) that
+  work like WebVNA's panels: opening one closes the others and highlights the active button.
+  **De-embedding** and port extension are tabs in the **Calibrate → De-embedding** window, so the
+  extra tab no longer overlaps the sidebar.
 - **Per-chart tools**: **PNG** (save the plot as an image), **▣/❐** (fill the chart area / restore the
   layout) and **⛶** (fullscreen; `Esc` returns). Rectangular panes add a trace picker, `−`/`+`
   (1-2-5 scale/div), `▲`/`▼` (move the trace) and **Auto**; the mouse wheel over the Y-axis labels
@@ -58,29 +62,37 @@ controls disappear as soon as real hardware is connected.
   Keyboard frequency entry (MHz or `k/M/G`), step by one sweep point, per-marker tracking
   (max/min/peak/valley), search trace, `→ Start / Stop / Center / Span / E-delay` operations, and
   Δ readouts relative to a reference marker. Markers can be picked, dragged, double-clicked and
-  right-clicked on the rectangular **and** the Smith chart. A **Peak Table** lists local maxima
-  above a threshold, and linked marker groups A–D move together in frequency.
+  right-clicked on the rectangular **and** the Smith chart. **Peak table…** lists frequency-domain
+  maxima or TDR impulse candidates. Each linked group A–D shares a frequency and has at most one
+  tracking source.
 - **Measure analyses**, recomputed after every sweep: best match (SWR / return loss / |Z|) with the
   SWR < 2 band, series/parallel resonances with resistance, L-network match solutions, filter
   (IL, -3/-6/-60 dB edges, centre, Q, shape factor), crystal (fs/fp/Rm/Lm/Cm/Cp/Q), cable
   (delay, length from a velocity factor, loss) and series/shunt LC resonators.
 - **Limit test**: piecewise-linear upper/lower limit lines for one trace, drawn as dashed lines on
   the chart with a centred **PASS** / **FAIL · n** badge; one point is a flat line, several give a
-  sloped mask, and the limit test is saved with the settings.
+  sloped mask, and the limit test is saved with the settings. A failed processing step blocks
+  PASS/FAIL, measurement export and auto-save rather than falling back to uncorrected data.
 - **Log dock** (`View → Show log`, `Ctrl+L`) with app events and an optional **comms monitor** that
-  hex-dumps every serial transfer; **auto-save** writes each sweep into a chosen folder; the
+  hex-dumps every serial transfer; **auto-save** writes valid completed sweeps into a chosen folder; the
   calibration is **staged** (measure the standards, then **Done (apply)** or **Discard**).
 - **Calibration**: one-port **SOL / SOLT** with an ideal or measured cal-kit; **12-term SOLT** for
   the two-port LibreVNA (optional isolation); **electronic calibration** with a LibreCAL module
   (one- and two-port, using the module's own OPEN/SHORT/LOAD/THROUGH coefficients); **port
-  extension** (delay/loss, both ports); per-device-family **calibration slots** (save/recall JSON);
+  extension** as a dedicated Calibrate sub-window (delay/loss, both ports); device-specific
+  **calibration slots** (save/recall JSON);
   and “Use device's own calibration” for instruments that calibrate internally (LiteVNA
   `DATA_MODE 3`, nanoVNA masked `scan`) — that mode never stacks the app's calibration on top.
-- **Advanced de-embedding and time-domain processing**: **TDR time gate** (FFT round trip, band-pass/
-  band-stop, Hann/Hamming/rectangular), **Two-Thru** fixture de-embedding from a calibrated 2xThru,
-  **matching-network** embedding/de-embedding (series/shunt R, L, C), **reference-impedance**
-  renormalization (50/75 Ω or custom), and **through normalization** for S21/S12. Touchstone
-  files with a non-50 Ω reference are converted to the internal 50 Ω basis on import.
+- **De-embedding**: calibrated **Two-Thru**, bidirectional or **S21 only** through normalization,
+  standalone `.zref` reference files, left and/or right **S2P fixture networks**, series/shunt
+  RLC matching networks and reference-impedance renormalization.
+- **Per-trace math pipeline**: ordered median filtering, scalar arithmetic, normalization, memory
+  operations and `x`/`m` expressions. Chains alter display/analysis values only; measurement data,
+  calibration and exports stay unchanged. **Smith chart constants** optionally overlay VSWR,
+  normalized resistance/reactance and constant-Q curves.
+- **Graphical time gate**: edit a band-pass or band-stop gate with a Hann, Hamming or rectangular
+  window on one selected channel. The FFT round trip changes the frequency-domain measurement,
+  including exports. Use a uniform linear sweep without gaps.
 - **Device panel**: model, firmware, hardware, protocol, serial number, link counters; battery,
   screen capture, RTC, IF bandwidth / averaging, output power, channel mode, MCU temperature
   (LibreVNA); simulator DUT — every row only where the connected instrument really has it.
@@ -136,14 +148,15 @@ shortcuts, troubleshooting and the licence notices.
 
 ## Building
 
-Requirements: Qt 6 with *Qt Serial Port*, CMake 3.21+, a C++20 compiler, and **libusb-1.0**
+Requirements: Qt 6 with *Qt Serial Port*, *Qt Test* and the offscreen platform plugin, CMake 3.21+,
+a C++20 compiler, and **libusb-1.0**
 (with pkg-config) on Linux and macOS — it drives the LibreVNA bulk transport and the DFU
 firmware updater.
 
 ### Windows x64 — MSVC (Visual Studio 2022)
 
 ```
-build-msvc.bat            # configure + build + tst_core
+build-msvc.bat            # configure + build + CTest (Release)
 build-msvc.bat dist       # also stage dist-msvc\ and zip it as ZeenkoVNA-<version>-win64.zip
 ```
 
@@ -179,17 +192,18 @@ See [tools/setup-msvc-cross.sh](tools/setup-msvc-cross.sh) and
 cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH=<Qt>/6.10.3/mingw_64
 cmake --build build --parallel
-ctest --test-dir build --output-on-failure   # runs tst_core
+ctest --test-dir build --output-on-failure --no-tests=error
 ```
 
-`build.bat` wraps the MinGW build (add `dist` to also stage `dist\` and zip it as
+For manual testing, put the kit's `bin` directory on `PATH` and point `QT_PLUGIN_PATH` at its
+`plugins` directory. `build.bat` wraps the MinGW build (add `dist` to also stage `dist\` and zip it as
 `ZeenkoVNA-<version>-win64-mingw.zip`).
 
 ### Linux
 
 ```bash
 sudo apt install build-essential cmake pkg-config qt6-base-dev libqt6serialport6-dev \
-    libgl1-mesa-dev libusb-1.0-0-dev fonts-noto-cjk
+    libgl1-mesa-dev libusb-1.0-0-dev qt6-qpa-plugins fonts-noto-cjk
 ./build-linux.sh        # configure + build + ctest
 ```
 
@@ -221,7 +235,7 @@ python3 -m aqt install-qt mac desktop 6.10.3 clang_64 -O ~/Qt --archives qtbase
 python3 -m aqt install-qt mac desktop 6.10.3 clang_64 -O ~/Qt -m qtserialport
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/macos"
 cmake --build build --parallel
-./build/tst_core
+ctest --test-dir build --output-on-failure --no-tests=error
 ~/Qt/6.10.3/macos/bin/macdeployqt build/ZeenkoVNA.app -dmg
 ```
 
@@ -255,9 +269,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-windows-arm64.ps
 
 ### Tests
 
-`tst_core` (350+ assertions) covers the calibration maths, the device protocols, the DfuSe state
-machine against a mock bootloader, the simulator, settings migration and the UI helpers that do not
-need a window. Hardware smoke tests are built on demand:
+The Linux x86_64, Windows x64 (MSVC) and macOS CI and release jobs run all registered CTest suites.
+Failed tests or an empty test set stop the build. For a manual MSVC run, use the Qt kit's
+`bin` on `PATH` and `plugins` on `QT_PLUGIN_PATH`, then run:
+
+```
+ctest --test-dir build-windows-x64-msvc -C Release --output-on-failure --no-tests=error
+```
+
+The suites include `tst_core`, numerical and protocol regressions, mock DFU tests and an offscreen
+UI test. They do not establish accuracy on physical instruments. Hardware probes are separate and
+built on demand:
 
 ```
 cmake --build build-windows-x64-msvc --config Release --target tst_librevna_hw   # sweeps + standby
@@ -272,7 +294,57 @@ cmake --build build-windows-x64-msvc --config Release --target tst_ecal_hw      
 3. To calibrate: connect Open → **Open**, Short → **Short**, Load → **Load** (and Thru → **Thru** for
    S21; on a LibreVNA the Port 1/Port 2 SOL groups and the THROUGH give the full 12-term set), then
    **Done (apply)**.
-4. **Save S1P / S2P / CSV** exports the (calibrated) trace.
+4. Reconnect the DUT, run a new sweep, check the calibration status, then use **Save S1P / S2P / CSV**.
+
+**Capturing a reference:** in **Calibrate → De-embedding → De-embedding**, choose the method below. Connect the reference,
+run a fresh single sweep and wait until acquisition is idle. **Use current sweep as 2xThru** and
+**Use current sweep as through** capture that frame; neither starts a sweep or detects a cable
+change. Capturing one replaces the other. Reconnect the DUT and sweep again without changing
+the calibration or reference plane.
+
+- **Two-Thru** requires a valid 12-term calibration applied across the sweep and assumes identical
+  reciprocal fixture halves. It is not an IEEE P370 fixture extraction method.
+- **Through direction → Automatic** normalizes both S21 and S12 for a full two-port sweep, or just S21
+  for forward-only data. **S21 only** uses the forward S11/S21 reference and divides only S21 by
+  its through value, leaving S12 untouched. Each divisor must be non-zero. Clear the capture before
+  changing direction. This does not measure missing reverse data or replace calibration.
+
+**Reusing a reference:** **Save reference…** writes a separate `.zref` (JSON) file. To use it in
+another session, complete a sweep, pause and choose **Load reference…**. The app checks device
+identity, calibration and port-extension fingerprints, measurement direction, frequency coverage
+and numeric validity. Review the preview before confirming. Check the instrument manually if it
+has no serial number, and verify any device-side calibration on the instrument. References are not
+automatically activated on restart or settings import.
+
+**Known fixture networks:** load **Left S2P…** and/or **Right S2P…** under **Fixture networks (S2P)**.
+Orient each file from left to right (Port 1 → left fixture → DUT → right fixture → Port 2), using
+**Flip** on either side as needed. Disable Two-Thru and through normalization, choose **Embed** or
+**De-embed**, then tick **Apply S2P networks**. Use complete two-port sweeps only, including
+an offline Touchstone DUT replay. Live de-embedding requires an applied, valid 12-term calibration.
+Fixture files are not restored automatically. Unavailable fixture data or an ill-conditioned inverse
+blocks limit decisions and measurement exports, including auto-save.
+
+**Changing reference impedance:** a one-port reflection (S1P) or all four two-port parameters are
+needed. Forward-only S11/S21 data must stay at 50 Ω; reverse placeholders in an S2P do not count
+as measurements. Changing the reference can change SWR and transmission loss: a 50 Ω resistor
+has SWR 1 at 50 Ω and 1.5 at 75 Ω. Check the reference before comparing against a limit mask.
+
+**Time-domain tools:** select the gate channel, pause and open **Display → Edit time gate…**. Drag
+the two edges or enter **Start/Stop** or **Center/Span** in ns or metres. Reflection distance uses
+half the round-trip path; transmission uses the one-way path. A gate can cross the FFT period
+boundary. Cancel discards edits. In TDR mode, **Markers → Peak table…** filters impulse magnitudes
+by threshold and spacing within the guarded positive-time range. Double-click a candidate to mark
+its exact FFT sample. A candidate is not proof of a fault.
+
+**Trace math and Smith aids:** open **Display → Math pipeline…** to build an ordered scalar chain
+for the active trace. Memory stages require an identical frequency grid; expressions use `x` for
+the current displayed value and `m` for memory. Math chains apply to width-plotted trace values
+only and do not rewrite exports. Smith chart constant curves are enabled with the **C** button and
+are reading aids only. Neither feature has been verified as a metrology feature on physical
+instruments.
+
+The new 1.4.0 features have not been verified on physical instruments. The gate applies to a
+channel, not independently to each display trace.
 
 Each chart pane has its own tool strip in its header; the chart type of each of the four slots is
 chosen in the Display panel. Hovering a rectangular chart shows a crosshair readout, double-click

@@ -1,6 +1,7 @@
 #include "litevna.h"
 #include "imaging.h"
 #include "log.h"
+#include "sweeppass.h"
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QThread>
@@ -404,6 +405,11 @@ QVector<SweepPoint> LiteVna::sweepZeroSpan(qint64 startHz, int n, QString *error
         if (g_sweepYield)
             g_sweepYield();
     }
+    if (out.size() != n) {
+        if (error && error->isEmpty())
+            *error = QStringLiteral("Incomplete LiteVNA zero-span sweep: %1 of %2 samples.").arg(out.size()).arg(n);
+        return {};
+    }
     m_stats.lastSweepMs = double(timer.elapsed());
     return out;
 }
@@ -450,21 +456,14 @@ QVector<SweepPoint> LiteVna::sweep(double startHz, double stopHz, int points, QS
     write2(Reg::SWEEP_POINTS, quint16(n), error);
     write2(Reg::VALUES_PER_FREQ, 1, error);
 
-    // Complex S11/S21 per index, computed as soon as a record arrives. Repaired points interpolate
-    // these instead of the raw forward/reflected channels: dividing two independently interpolated
-    // channels can land outside the neighbouring points, which is what made a repaired point show
-    // up as a single-point notch.
-    QVector<Complex> s11v(n, Complex(0, 0)), s21v(n, Complex(0, 0));
-    QVector<quint8> have(n, 0);
-    int got = 0, reads = 0, stall = 0, firstIdx = -1, dups = 0;
-    int badRecords = 0, zeroRecords = 0, staleDropped = 0;
+    MeasuredSweepPass pass(n);
+    int reads = 0, stall = 0, firstIdx = -1, lastIdx = -1;
+    int badRecords = 0, zeroRecords = 0, skipped = 0, longest = 0;
     const int chunk = 16;
     const int perPoint = 40 * std::max(1, m_average);
 
     // Clear the device FIFO first, then drop whatever it had already pushed towards us (a record
-    // produced just before the clear otherwise arrives as part of the first chunk and fails the
-    // checksum, which cost the first frequency point: "the head of the trace twitches when the
-    // sweep ends" was that hole being interpolated).
+    // produced just before the clear can otherwise corrupt the first chunk).
     write1(Reg::VALUES_FIFO, 0, error);
     QThread::msleep(2);
     m_link.flush();
@@ -475,16 +474,16 @@ QVector<SweepPoint> LiteVna::sweep(double startHz, double stopHz, int points, QS
     prof.start();
     QString profile;
 
-    while (got < n) {
+    while (!pass.complete()) {
         if (sweepCancelled()) {
             if (error)
                 *error = QStringLiteral("Sweep cancelled.");
             return {};
         }
         if (++reads > int(std::ceil(double(n) / chunk)) * 4 + 4)
-            break;  // a few records were lost; interpolate the holes below
-        const int cnt = std::min(chunk, n - got);
-        const int gotBefore = got;
+            break;  // bounded resynchronisation, even for a stream with persistent gaps
+        const int cnt = std::min(chunk, n - pass.count());
+        bool advancing = false;
         m_link.send(bytes({Op::READFIFO, Reg::VALUES_FIFO, cnt}));
         // Once a chunk came back with nothing new the link is silent: retry with a short timeout so a
         // pulled cable is noticed in a few hundred ms instead of waiting out the full budget.
@@ -492,69 +491,50 @@ QVector<SweepPoint> LiteVna::sweep(double startHz, double stopHz, int points, QS
         const QByteArray d = m_link.readBytes(cnt * 32, readTimeout, error);
         for (int k = 0; k < cnt; ++k) {
             const int off = k * 32;
-            if (off + 32 > d.size())
+            if (off + 32 > d.size()) {
+                if (off < d.size())
+                    pass.discard();  // torn record
                 break;
+            }
             const quint8 *rec = reinterpret_cast<const quint8 *>(d.constData()) + off;
             ++m_stats.records;
-            // A checksum byte of 0 is a perfectly valid value (1 record in 256): rejecting it threw
-            // away a real measurement, which then came back as an interpolated point - the
-            // single-point notch the user saw while WebVNA (which accepts it) looked clean. Only a
-            // *mismatch* means a torn or empty record.
+            // Zero is a valid checksum. Only a mismatch invalidates the record.
             if (fifoChecksum(rec) != rec[31]) {
-                ++badRecords;    // torn or empty: payload and checksum disagree
+                pass.discard();
+                ++badRecords;
                 ++m_stats.badChecksum;
                 continue;
             }
             if (rec[31] == 0)
                 ++zeroRecords;   // informational: a valid record whose checksum happens to be 0
             const int fi = int(quint8(rec[24]) | (quint8(rec[25]) << 8));
-            if (fi < 0 || fi >= n)
-                continue;
-            // The device serves records in index order from a ring buffer, so a record whose index
-            // is far ahead of the points received so far cannot belong to this sweep: it is a leftover
-            // from the previous one (or the tail of a record the host already got past). Accepting it
-            // would plant a value from another sweep into this trace - the "random abnormal points".
-            // This used to be checked only during the first eight points, which let such records in
-            // later. The margin keeps a normal pipeline of one or two chunks from being dropped.
-            if (fi > got + 4 * chunk) {
-                ++staleDropped;
+            const auto i32 = [](const quint8 *p) {
+                return double(qint32(quint32(quint8(p[0]) | (quint8(p[1]) << 8) | (quint8(p[2]) << 16)
+                                           | (quint8(p[3]) << 24))));
+            };
+            const Complex fwd(i32(rec), i32(rec + 4));
+            if (fi >= n || fwd == Complex{}) {
+                pass.discard();
+                ++badRecords;
                 continue;
             }
-            if (!have[fi]) {
-                const auto i32 = [](const quint8 *p) {
-                    return double(qint32(quint32(quint8(p[0]) | (quint8(p[1]) << 8) | (quint8(p[2]) << 16)
-                                               | (quint8(p[3]) << 24))));
-                };
-                const Complex fwd(i32(rec), i32(rec + 4));
-                const double fw = std::hypot(fwd.real(), fwd.imag());
-                if (!(fw > 0)) {
-                    // A record whose forward channel is zero would divide into inf: leave the slot
-                    // empty so it is repaired like any other lost point.
-                    ++badRecords;
-                    continue;
-                }
-                ++got;
-                have[fi] = 1;
-                if (firstIdx < 0)
-                    firstIdx = fi;  // where the stream really started (0 = clean start)
-                s11v[fi] = Complex(i32(rec + 8), i32(rec + 12)) / fwd;
-                s21v[fi] = Complex(i32(rec + 16), i32(rec + 20)) / fwd;
-            } else {
-                // Keep the first record of a frequency point: the LiteVNA sometimes repeats a low
-                // index at the very end of a sweep with a different value, which made the head of
-                // the trace jump once the sweep finished.
-                ++dups;
-            }
+            if (firstIdx < 0)
+                firstIdx = fi;
+            // While resynchronising, an advancing tail can be much longer than
+            // the stall limit. Keep reading it at the normal per-point timeout.
+            advancing |= fi != lastIdx;
+            lastIdx = fi;
+            SweepPoint sample;
+            sample.freqHz = double(start) + fi * step;
+            sample.s11 = Complex(i32(rec + 8), i32(rec + 12)) / fwd;
+            sample.s21 = Complex(i32(rec + 16), i32(rec + 20)) / fwd;
+            if (!pass.append(fi, sample))
+                ++skipped;
+            longest = std::max(longest, pass.count());
         }
         if (profile.size() < 512 && prof.elapsed() > 150)
-            profile += QStringLiteral("%1/%2 ").arg(got).arg(prof.elapsed());
-        // If the device has nothing new for several reads in a row it may just be slow to refill its
-        // FIFO (the LiteVNA serves records from a small ring buffer, and a read can return records
-        // that were already taken). WebVNA keeps asking until its read cap in exactly this case, so
-        // do the same: giving up after four empty reads threw away the rest of the sweep and left
-        // long interpolated stretches in the trace. A pulled cable is still noticed here through
-        // linkLost(), and the read cap below ends a device that really has nothing more to give.
-        if (got == gotBefore) {
+            profile += QStringLiteral("%1/%2 ").arg(pass.count()).arg(prof.elapsed());
+        if (!advancing) {
             const bool lost = m_link.linkLost();
             if (lost) {
                 if (error)
@@ -571,20 +551,8 @@ QVector<SweepPoint> LiteVna::sweep(double startHz, double stopHz, int points, QS
         }
         // Let the UI draw what has arrived so far (WebVNA publishes onPartial after each chunk);
         // the chart then follows the sweep instead of freezing until the last point.
-        if (got > gotBefore && got < n && wantsPartial(got)) {
-            QVector<SweepPoint> partial;
-            partial.reserve(got);
-            for (int i = 0; i < n; ++i) {
-                if (!have[i])
-                    continue;
-                SweepPoint p;
-                p.freqHz = double(start) + i * step;
-                p.s11 = s11v[i];
-                p.s21 = s21v[i];
-                partial.append(p);
-            }
-            m_partial(partial);
-        }
+        if (advancing && pass.count() > 0 && !pass.complete() && wantsPartial(pass.count()))
+            m_partial(pass.preview());
         // Let the UI paint/repaint between transfer chunks (installed only while continuous).
         if (g_sweepYield)
             g_sweepYield();
@@ -597,80 +565,30 @@ QVector<SweepPoint> LiteVna::sweep(double startHz, double stopHz, int points, QS
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now - lastProfileMs > 10000) {
             lastProfileMs = now;
-            logLine(LogLevel::Info, QStringLiteral("LiteVNA sweep: %1 points in %2 ms, first idx %3, repeats %4 (points/ms: %5)")
-                                        .arg(got).arg(prof.elapsed()).arg(firstIdx).arg(dups).arg(profile.trimmed()));
+            logLine(LogLevel::Info, QStringLiteral("LiteVNA sweep: %1 points in %2 ms, first idx %3, skipped %4 (points/ms: %5)")
+                                        .arg(pass.count()).arg(prof.elapsed()).arg(firstIdx).arg(skipped).arg(profile.trimmed()));
         }
     }
 
-    // A dropped/bad-checksum record leaves a hole in the frequency series; fill it by
-    // interpolating (or copying) the nearest valid neighbours, so the sweep always returns the
-    // requested number of points instead of failing with "100 of 101".
-    int filled = 0;
-    QString filledIdx;
-    for (int i = 0; i < n; ++i) {
-        if (have[i])
-            continue;
-        if (filledIdx.size() < 80)
-            filledIdx += QStringLiteral("%1 ").arg(i);
-        int lo = i - 1, hi = i + 1;
-        while (lo >= 0 && !have[lo]) --lo;
-        while (hi < n && !have[hi]) ++hi;
-        if (lo >= 0 && hi < n) {
-            const double t = double(i - lo) / double(hi - lo);
-            s11v[i] = s11v[lo] + (s11v[hi] - s11v[lo]) * t;
-            s21v[i] = s21v[lo] + (s21v[hi] - s21v[lo]) * t;
-            have[i] = 1;
-        } else if (lo >= 0) {
-            s11v[i] = s11v[lo]; s21v[i] = s21v[lo]; have[i] = 1;
-        } else if (hi < n) {
-            s11v[i] = s11v[hi]; s21v[i] = s21v[hi]; have[i] = 1;
-        }
-        if (have[i])
-            ++filled;
-    }
-    if (filled > 0)
-        logLine(LogLevel::Warn, QStringLiteral("LiteVNA sweep: interpolated %1 of %2 points (idx %3)")
-                                    .arg(filled).arg(n).arg(filledIdx.trimmed()));
-    // One line whenever this sweep had to repair or discard records: this is the evidence needed to
-    // tell a host-side problem (repeats, corrupted payloads) from a device that simply stopped.
-    if (filled > 0 || dups > 0 || badRecords > 0 || zeroRecords > 0 || staleDropped > 0 || got < n
-        || firstIdx > 0) {
+    if (skipped > 0 || badRecords > 0 || zeroRecords > 0 || !pass.complete() || firstIdx > 0) {
         static qint64 lastAnomalyMs = 0;
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now - lastAnomalyMs > 2000) {
             lastAnomalyMs = now;
             logLine(LogLevel::Warn,
-                    QStringLiteral("LiteVNA sweep: %1/%2 points, first idx %3, repeats %4, bad records %5, "
-                                   "zero-checksum %6, stale dropped %7, interpolated %8 (%9 ms)")
-                        .arg(got).arg(n).arg(firstIdx).arg(dups).arg(badRecords).arg(zeroRecords)
-                        .arg(staleDropped).arg(filled).arg(timer.elapsed()));
+                    QStringLiteral("LiteVNA sweep: longest pass %1/%2 points, first idx %3, skipped %4, "
+                                   "bad records %5, zero-checksum %6 (%7 ms)")
+                        .arg(longest).arg(n).arg(firstIdx).arg(skipped).arg(badRecords).arg(zeroRecords)
+                        .arg(timer.elapsed()));
         }
     }
-    // A sweep that got nothing, or had to invent a large part of itself, means the device stopped
-    // answering mid-transfer (cable pulled). Reporting "success" here hid the disconnect: the app
-    // kept showing a live-looking UI fed by interpolated points.
-    if (got == 0) {
-        if (error)
-            *error = QStringLiteral("no data from the device (cable unplugged?)");
+    if (!pass.complete()) {
+        if (error && error->isEmpty())
+            *error = firstIdx < 0 ? QStringLiteral("no data from the device (cable unplugged?)")
+                                  : QStringLiteral("Incomplete LiteVNA sweep: longest pass %1 of %2 points.")
+                                        .arg(longest).arg(n);
         return {};
-    }
-    if (filled * 2 > n) {
-        if (error)
-            *error = QStringLiteral("device stopped answering (%1 of %2 points missing)").arg(filled).arg(n);
-        return {};
-    }
-
-    QVector<SweepPoint> out;
-    out.reserve(n);
-    for (int i = 0; i < n; ++i) {
-        if (!have[i])
-            continue;
-        SweepPoint p;
-        p.freqHz = double(start) + i * step;
-        p.s11 = s11v[i];
-        p.s21 = s21v[i];
-        out.append(p);
     }
     m_stats.lastSweepMs = double(timer.elapsed());
-    return out;
+    return pass.takeComplete();
 }

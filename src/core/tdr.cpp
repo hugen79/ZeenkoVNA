@@ -68,9 +68,8 @@ QVector<double> windowCoefficients(int type, int count, bool centred)
     return w;
 }
 
-// Linear extrapolation of the first few real samples back to DC, forced real. Used only
-// for low-pass transforms whose sweep does not start at 0 Hz.
-Complex extrapolatedDC(const QVector<Complex> &values)
+// Linear extrapolation of the first few real samples back to DC, forced real.
+Complex extrapolatedDC(const QVector<Complex> &values, double firstBin)
 {
     if (values.isEmpty())
         return Complex(0.0, 0.0);
@@ -88,8 +87,29 @@ Complex extrapolatedDC(const QVector<Complex> &values)
         return Complex(std::clamp(values.first().real(), -1.0, 1.0), 0.0);
     const double slope = (n * sumXY - sumX * sumY) / denom;
     const double intercept = (sumY - slope * sumX) / n;
-    const double dc = intercept - slope;   // one sample interval below the first point
+    const double dc = intercept - firstBin * slope;
     return Complex(std::clamp(dc, -1.0, 1.0), 0.0);
+}
+
+// Shift a uniformly sampled complex sweep from (i + offset)*df to i*df.
+// In signed delay bins, remove the starting-frequency phase of each echo.
+// Linear interpolation of the complex samples would strongly attenuate echoes
+// near the half-period, even on an otherwise perfect sweep. Zero padding keeps
+// the two measured band edges apart; use only harmonics in the measured band.
+QVector<Complex> harmonicSamples(const QVector<Complex> &values, double offset)
+{
+    const int count = int(values.size());
+    const int size = nextPowerOfTwo(2 * count);
+    QVector<Complex> spectrum(size, Complex(0.0, 0.0));
+    std::copy(values.cbegin(), values.cend(), spectrum.begin());
+    QVector<Complex> delays = fft(spectrum, true);
+    for (int i = 0; i < size; ++i) {
+        const int bin = i < size / 2 ? i : i - size;
+        delays[i] *= std::polar(1.0, 2.0 * kPi * offset * double(bin) / double(size));
+    }
+    auto shifted = fft(delays);
+    shifted.resize(count);
+    return shifted;
 }
 
 // Bound all FFT-dependent allocations, including the output points and temporary FFT copy.
@@ -122,23 +142,35 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
 
     const int pad = std::clamp(opts.padFactor, 1, 16);
     const bool lowpass = (opts.mode == 0 || opts.mode == 1);
-    int k0 = 0;
-    if (lowpass) {
-        const double ratio = f0 / df;
-        // Check before rounding or converting, and before any spectrum allocation.
-        if (!std::isfinite(ratio) || ratio > double(kMaxTdrFftSize)) {
-            result.status = TdrStatus::ResourceLimit;
-            return result;
-        }
-        k0 = int(std::llround(ratio));
+    const double firstBin = lowpass ? f0 / df : 0.0;
+    // Before converting to an integer, enforce the allocation limit even for
+    // high-start sweeps that would need many missing low-frequency bins.
+    if (!std::isfinite(firstBin) || firstBin > kMaxTdrFftSize) {
+        result.status = TdrStatus::ResourceLimit;
+        return result;
     }
-    const long long harmonicCount64 = static_cast<long long>(k0) + n;
-    const long long required = harmonicCount64 * 2 * pad;
+    constexpr double binTolerance = 1e-9;
+    const int harmonicCount = n + int(std::floor(firstBin + binTolerance));
+    const int required = harmonicCount * 2 * pad;
     if (required > kMaxTdrFftSize) {
         result.status = TdrStatus::ResourceLimit;
         return result;
     }
-    const int size = nextPowerOfTwo(int(required));
+    if (lowpass) {
+        // DC is the only bin we can estimate. Never invent the missing band
+        // of a high-start sweep or apply a uniform delay shift to a sparse grid.
+        if (firstBin > 1.0 + binTolerance) {
+            result.status = TdrStatus::UnsupportedGrid;
+            return result;
+        }
+        for (int i = 1; i + 1 < n; ++i) {
+            if (std::abs(data[i].freqHz - (f0 + i * df)) > 1e-3 * df) {
+                result.status = TdrStatus::UnsupportedGrid;
+                return result;
+            }
+        }
+    }
+    const int size = nextPowerOfTwo(required);
     if (size <= 0 || size > kMaxTdrFftSize) {
         result.status = TdrStatus::ResourceLimit;
         return result;
@@ -165,23 +197,22 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
     const double v = kC * std::clamp(opts.vf, 0.0, 1.0);
 
     if (lowpass) {
-        // Build a one-sided harmonic grid 0, df, 2df ... so the spectrum can be made
-        // conjugate-symmetric and the impulse response comes out real. If the sweep starts
-        // above DC, fill the missing low band from an extrapolated DC point (or zero).
-        const int harmonicCount = int(harmonicCount64);
-        QVector<Complex> oneSided(harmonicCount, Complex(0.0, 0.0));
-        if (k0 > 0) {
-            const Complex dc = opts.extrapolateDC ? extrapolatedDC(g) : Complex(0.0, 0.0);
-            oneSided[0] = dc;
-            for (int k = 1; k < k0; ++k) {
-                const double t = double(k) / double(k0);
-                oneSided[k] = dc * (1.0 - t) + g[0] * t;
+        // Keep only true harmonics up to the last measured frequency. The
+        // fractional shift must not implicitly extrapolate the DC point.
+        QVector<Complex> oneSided;
+        if (f0 == 0.0) {
+            oneSided = g;
+            oneSided[0] = Complex(g.first().real(), 0.0);
+        } else {
+            const Complex dc = opts.extrapolateDC ? extrapolatedDC(g, firstBin) : Complex(0.0, 0.0);
+            if (harmonicCount == n + 1) {
+                oneSided = g;
+                oneSided.prepend(dc);
+            } else {
+                oneSided = harmonicSamples(g, firstBin);
+                oneSided[0] = dc;
             }
         }
-        for (int i = 0; i < n; ++i)
-            oneSided[k0 + i] = g[i];
-        if (k0 == 0)
-            oneSided[0] = Complex(oneSided[0].real(), 0.0);   // DC must be real
 
         const QVector<double> win = windowCoefficients(opts.window, harmonicCount, false);
         double windowSum = 0.0;
@@ -230,7 +261,7 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
             }
             result.points << p;
         }
-        result.bandwidth = f1;
+        result.bandwidth = (harmonicCount - 1) * df;
     } else {
         const QVector<double> win = windowCoefficients(opts.window, n, true);
         double windowSum = 0.0;
@@ -324,6 +355,15 @@ double tdrDisplayValue(const TdrPoint &p, const TdrOptions &opts)
 int tdrZeroIndex(const TdrOptions &opts, int tdrCount)
 {
     return (opts.mode == 0 || opts.mode == 1) ? tdrCount / 2 : 0;
+}
+
+int tdrIndexAtDelay(const TdrOptions &opts, double seconds, double df, int tdrCount)
+{
+    const double sample = seconds * df * tdrCount;
+    const int zero = tdrZeroIndex(opts, tdrCount);
+    if (!(df > 0) || !(sample >= 0) || sample >= tdrCount - zero - 0.5)
+        return -1;
+    return zero + int(std::llround(sample));
 }
 
 int tdrPointForDataIndex(const TdrOptions &opts, int dataIndex, int dataCount, int tdrCount)

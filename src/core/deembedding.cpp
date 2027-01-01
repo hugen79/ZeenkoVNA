@@ -12,6 +12,8 @@ constexpr double kZ0 = 50.0;
 // measurements are many orders of magnitude above this; exactly zero is the case the
 // callers must reject instead of dividing by it.
 constexpr double kMinTransmission = 1e-12;
+// Removing a matched attenuator amplifies reflection errors by 1/(S21*S12).
+constexpr double kMinFixtureTransmission = 1e-6;
 constexpr double kPi = 3.14159265358979323846;
 
 struct SParams {
@@ -129,6 +131,11 @@ SParams paramsOf(const SweepPoint &p)
     return SParams{p.s11, p.s12, p.s21, p.s22};
 }
 
+SParams reversed(const SParams &s)
+{
+    return {s.s22, s.s21, s.s12, s.s11};
+}
+
 void assign(SweepPoint *p, const SParams &s)
 {
     p->s11 = s.s11;
@@ -153,7 +160,7 @@ DeembeddingResult succeed(QVector<SweepPoint> points)
     return result;
 }
 
-bool checkSweep(const QVector<SweepPoint> &points, QString *error)
+bool checkSweep(const QVector<SweepPoint> &points, QString *error, bool forwardOnly = false)
 {
     if (points.isEmpty()) {
         *error = QStringLiteral("sweep is empty");
@@ -165,7 +172,7 @@ bool checkSweep(const QVector<SweepPoint> &points, QString *error)
             *error = QStringLiteral("invalid frequency at point %1").arg(i);
             return false;
         }
-        if (!finite(paramsOf(p))) {
+        if (forwardOnly ? !finite(p.s21) : !finite(paramsOf(p))) {
             *error = QStringLiteral("non-finite S parameter at point %1").arg(i);
             return false;
         }
@@ -174,9 +181,9 @@ bool checkSweep(const QVector<SweepPoint> &points, QString *error)
 }
 
 bool checkIncreasingFrequency(const QVector<SweepPoint> &points, const QString &name,
-                              QString *error)
+                              QString *error, bool forwardOnly = false)
 {
-    if (!checkSweep(points, error)) {
+    if (!checkSweep(points, error, forwardOnly)) {
         *error = name + QStringLiteral(": ") + *error;
         return false;
     }
@@ -187,6 +194,60 @@ bool checkIncreasingFrequency(const QVector<SweepPoint> &points, const QString &
                          .arg(i);
             return false;
         }
+    }
+    return true;
+}
+
+enum class ReferenceKind { Fixture, Through, ForwardThrough };
+
+bool interpolateTransmission(Complex a, Complex b, double t, ReferenceKind kind, Complex *out)
+{
+    // A perfectly isolated direction can be embedded, but has no phase to interpolate.
+    if (a == Complex{} || b == Complex{}) {
+        *out = {};
+        return a == b;
+    }
+    const double phase = std::arg(a);
+    const double step = std::remainder(std::arg(b) - phase, 2.0 * kPi);
+    if (std::abs(step) >= kPi / 2.0 - 1e-12)
+        return false;
+    // Preserve constant loss and linear phase on lines; keep the established complex
+    // linear interpolation for through normalization.
+    *out = kind == ReferenceKind::Fixture
+        ? std::polar((1.0 - t) * std::abs(a) + t * std::abs(b), phase + t * step)
+        : a + (b - a) * t;
+    return finite(*out);
+}
+
+// The caller has checked that the grid is finite, nonempty and strictly increasing.
+bool referenceAt(const QVector<SweepPoint> &grid, int index, double f, ReferenceKind kind,
+                 SParams *out, QString *error)
+{
+    if (index >= grid.size() || grid.at(index).freqHz != f) {
+        const auto it = std::lower_bound(grid.cbegin(), grid.cend(), f,
+            [](const SweepPoint &p, double frequency) { return p.freqHz < frequency; });
+        index = int(it - grid.cbegin());
+    }
+    if (index < grid.size() && grid.at(index).freqHz == f) {
+        *out = paramsOf(grid.at(index));
+        return true;
+    }
+    if (index == 0 || index == grid.size()) {
+        *error = QStringLiteral("data frequency is outside the reference range");
+        return false;
+    }
+    const auto &a = grid.at(index - 1);
+    const auto &b = grid.at(index);
+    const double t = (f - a.freqHz) / (b.freqHz - a.freqHz);
+    if (!interpolateTransmission(a.s21, b.s21, t, kind, &out->s21)
+        || (kind != ReferenceKind::ForwardThrough
+            && !interpolateTransmission(a.s12, b.s12, t, kind, &out->s12))) {
+        *error = QStringLiteral("ambiguous transmission phase; use a denser reference grid");
+        return false;
+    }
+    if (kind == ReferenceKind::Fixture) {
+        out->s11 = a.s11 + (b.s11 - a.s11) * t;
+        out->s22 = a.s22 + (b.s22 - a.s22) * t;
     }
     return true;
 }
@@ -239,18 +300,57 @@ bool abcdToS(const Mat2 &m, double z0, SParams *out, QString *error)
     return true;
 }
 
+// Store ABCD as [A B/Z0; C*Z0 D] throughout Two-Thru (i.e. convert with z0=1). Only
+// dimensionless coordinates may be added when comparing roots or testing conditioning.
+double overlap(const Mat2 &x, const Mat2 &y)
+{
+    return (std::conj(x.a00) * y.a00 + std::conj(x.a01) * y.a01
+            + std::conj(x.a10) * y.a10 + std::conj(x.a11) * y.a11).real();
+}
+
+bool phaseAmbiguous(const Mat2 &x, const Mat2 &y, const SParams &a, const SParams &b)
+{
+    // Require <90 degrees of measured transmission phase between the bracketing
+    // samples and reject equally plausible half-root signs, even near an endpoint.
+    return (std::conj(a.s21) * b.s21).real() <= 0.0
+           || overlap(x, y) <= 1e-6 * std::sqrt(overlap(x, x) * overlap(y, y));
+}
+
+SParams projected(const SweepPoint &p)
+{
+    const Complex r = (p.s11 + p.s22) / 2.0;
+    const Complex t = (p.s12 + p.s21) / 2.0;
+    return {r, t, t, r};
+}
+
+bool checkCascade(const Mat2 &half, const SParams &reference, double tolerance,
+                  double *maximum, QString *error)
+{
+    SParams s;
+    if (!abcdToS(mul(half, half), 1.0, &s, error))
+        return false;
+    const double residual = std::max({std::abs(s.s11 - reference.s11), std::abs(s.s12 - reference.s12),
+                                      std::abs(s.s21 - reference.s21), std::abs(s.s22 - reference.s22)});
+    *maximum = std::max(*maximum, residual);
+    if (!std::isfinite(residual) || residual > tolerance) {
+        *error = QStringLiteral("2x-thru re-cascade error %1 exceeds %2; use a denser fixture grid")
+                     .arg(residual).arg(tolerance);
+        return false;
+    }
+    return true;
+}
+
 // Recover the two identical fixture halves H from the measured 2x-thru M = H*H.
 // The fixture is projected onto the symmetric reciprocal subspace first (S11=S22,
 // S12=S21), which makes its ABCD matrix have A == D and det == 1. For such a matrix the
 // square root is [[a, B/(2a)], [C/(2a), a]] with a^2 = (A+1)/2. The sign of a is a global
-// sign of H; because ABCD->S is invariant under H -> -H, the half network's S parameters (and
-// hence all de-embedded results) do not depend on that branch. The sign is still tracked so
-// that the ABCD entries {a,b,c} can be interpolated continuously across frequency.
+// sign of H. This reverses the sign of its transmission but cancels in H^-1*M*H^-1.
+// Align adjacent roots before interpolation; otherwise a spurious half-turn can result.
 // Points where a is numerically zero cannot be recovered from M alone (a quarter-wave
 // lossless half has A = -1 and M = -I, which loses the characteristic impedance); those rare
 // points are filled by linear interpolation from their neighbours.
 bool buildFixtureHalf(const QVector<SweepPoint> &fixture, QVector<double> *frequencies,
-                      QVector<Mat2> *halves, QString *error)
+                      QVector<Mat2> *halves, TwoThruDiagnostics *diag, QString *error)
 {
     if (!checkIncreasingFrequency(fixture, QStringLiteral("2x-thru"), error))
         return false;
@@ -258,124 +358,97 @@ bool buildFixtureHalf(const QVector<SweepPoint> &fixture, QVector<double> *frequ
     const int n = fixture.size();
     frequencies->resize(n);
     halves->resize(n);
-    QVector<bool> valid(n, false);
-    Mat2 previous;
-    bool havePrevious = false;
+    QVector<int> valid;
+    valid.reserve(n);
+    diag->minHz = fixture.front().freqHz;
+    diag->maxHz = fixture.back().freqHz;
 
     for (int i = 0; i < n; ++i) {
         const SweepPoint &p = fixture.at(i);
         const SParams s = paramsOf(p);
         (*frequencies)[i] = p.freqHz;
+        if (i > 0)
+            diag->maxStepHz = std::max(diag->maxStepHz, p.freqHz - fixture.at(i - 1).freqHz);
         if (std::abs(s.s21) <= kMinTransmission || std::abs(s.s12) <= kMinTransmission) {
             *error = QStringLiteral("2x-thru S21/S12 is zero or too small at %1 Hz")
                          .arg(p.freqHz);
             return false;
         }
 
-        SParams symmetric = s;
-        symmetric.s11 = symmetric.s22 = (s.s11 + s.s22) / 2.0;
-        symmetric.s21 = symmetric.s12 = (s.s21 + s.s12) / 2.0;
+        const double symmetry = std::abs(s.s11 - s.s22);
+        const double reciprocity = std::abs(s.s21 - s.s12);
+        diag->maxSymmetryError = std::max(diag->maxSymmetryError, symmetry);
+        diag->maxReciprocityError = std::max(diag->maxReciprocityError, reciprocity);
+        if (symmetry > 0.05 || reciprocity > 0.05 * std::max(std::abs(s.s21), std::abs(s.s12))) {
+            *error = QStringLiteral("2x-thru is not symmetric/reciprocal at %1 Hz "
+                                    "(|S11-S22|=%2, |S21-S12|=%3)")
+                         .arg(p.freqHz).arg(symmetry).arg(reciprocity);
+            return false;
+        }
 
         Mat2 m;
-        if (!sToAbcd(symmetric, kZ0, &m, error)) {
+        const SParams symmetric = projected(p);
+        if (!sToAbcd(symmetric, 1.0, &m, error)) {
             *error = QStringLiteral("2x-thru at %1 Hz: %2").arg(p.freqHz).arg(*error);
             return false;
         }
         // sToAbcd of a reciprocal symmetric network already yields A == D; average to remove
         // the last floating-point difference before taking the square root.
         const Complex aDiag = (m.a00 + m.a11) / 2.0;
-        m.a00 = aDiag;
-        m.a11 = aDiag;
-
         const Complex a = std::sqrt((aDiag + 1.0) / 2.0);
-        if (std::abs(a) > 1e-14) {
-            Mat2 h{a, m.a01 / (2.0 * a), m.a10 / (2.0 * a), a};
-            if (finite(h)) {
-                const Mat2 hh = mul(h, h);
-                const double tolerance = 1e-8 * magnitudeScale(m);
-                const bool square = std::abs(hh.a00 - m.a00) <= tolerance
-                                    && std::abs(hh.a01 - m.a01) <= tolerance
-                                    && std::abs(hh.a10 - m.a10) <= tolerance
-                                    && std::abs(hh.a11 - m.a11) <= tolerance;
-                if (square) {
-                    if (havePrevious) {
-                        const Complex dot =
-                            std::conj(previous.a00) * h.a00 + std::conj(previous.a01) * h.a01
-                            + std::conj(previous.a10) * h.a10
-                            + std::conj(previous.a11) * h.a11;
-                        if (dot.real() < 0.0)
-                            h = negate(h);
-                    }
-                    if (!normalizeDeterminant(&h, error))
-                        return false;
-                    previous = h;
-                    havePrevious = true;
-                    (*halves)[i] = h;
-                    valid[i] = true;
-                }
-            }
+        if (std::abs(a) < 1e-7)
+            continue; // A+1 lost precision near -I; repair only with bracketing samples.
+        Mat2 h{a, m.a01 / (2.0 * a), m.a10 / (2.0 * a), a};
+        if (!normalizeDeterminant(&h, error)
+            || !checkCascade(h, symmetric, 1e-7, &diag->maxCascadeError, error)) {
+            *error = QStringLiteral("2x-thru at %1 Hz: %2").arg(p.freqHz).arg(*error);
+            return false;
         }
+        if (!valid.isEmpty() && overlap(halves->at(valid.last()), h) < 0.0)
+            h = negate(h);
+        (*halves)[i] = h;
+        valid.append(i);
     }
 
-    bool anyValid = false;
-    for (int i = 0; i < n; ++i)
-        anyValid = anyValid || valid[i];
-    if (!anyValid) {
-        *error = QStringLiteral("2x-thru half network is singular at every frequency");
+    if (valid.isEmpty() || valid.first() != 0 || valid.last() != n - 1) {
+        *error = QStringLiteral("singular 2x-thru at %1 Hz requires bracketing fixture points")
+                     .arg(valid.isEmpty() || valid.first() != 0 ? diag->minHz : diag->maxHz);
         return false;
     }
 
-    for (int i = 0; i < n; ++i) {
-        if (valid[i])
+    // Each gap has one pre-indexed pair of neighbours. Never sort the whole grid per
+    // singular sample or feed a repaired point back into subsequent estimates.
+    for (int j = 1; j < valid.size(); ++j) {
+        const int left = valid.at(j - 1);
+        const int right = valid.at(j);
+        if (right == left + 1)
             continue;
-        // Interpolate this point from up to four surrounding valid points. For a smooth
-        // fixture a cubic fit is far more accurate across the singular quarter-wave point
-        // than a straight line between the two neighbours (and the determinant
-        // normalisation afterward restores the reciprocal half network exactly for a
-        // dispersionless line).
-        QVector<int> nodes;
-        nodes.reserve(n);
-        for (int j = 0; j < n; ++j) {
-            if (valid[j])
-                nodes.append(j);
-        }
-        std::sort(nodes.begin(), nodes.end(), [&](int x, int y) {
-            const double dx = std::abs((*frequencies)[x] - (*frequencies)[i]);
-            const double dy = std::abs((*frequencies)[y] - (*frequencies)[i]);
-            if (dx != dy)
-                return dx < dy;
-            return x < y;
-        });
-        if (nodes.size() > 4)
-            nodes.resize(4);
-        std::sort(nodes.begin(), nodes.end());
-        if (nodes.size() == 1) {
-            (*halves)[i] = (*halves)[nodes.first()];
-            continue;
-        }
-        Complex entries[4] = {Complex(0, 0), Complex(0, 0), Complex(0, 0), Complex(0, 0)};
-        for (int a : nodes) {
-            Complex weight(1.0, 0.0);
-            for (int b : nodes) {
-                if (b == a)
-                    continue;
-                weight *= ((*frequencies)[i] - (*frequencies)[b])
-                          / ((*frequencies)[a] - (*frequencies)[b]);
-            }
-            entries[0] += weight * (*halves)[a].a00;
-            entries[1] += weight * (*halves)[a].a01;
-            entries[2] += weight * (*halves)[a].a10;
-            entries[3] += weight * (*halves)[a].a11;
-        }
-        (*halves)[i] = Mat2{entries[0], entries[1], entries[2], entries[3]};
-        if (!normalizeDeterminant(&(*halves)[i], error))
+        const Mat2 &x = halves->at(left);
+        const Mat2 &y = halves->at(right);
+        if (phaseAmbiguous(x, y, projected(fixture.at(left)), projected(fixture.at(right)))) {
+            *error = QStringLiteral("ambiguous 2x-thru phase at %1 Hz; use a denser grid")
+                         .arg(frequencies->at(left + 1));
             return false;
+        }
+        for (int i = left + 1; i < right; ++i) {
+            const double t = (frequencies->at(i) - frequencies->at(left))
+                             / (frequencies->at(right) - frequencies->at(left));
+            Mat2 h = lerp(x, y, t);
+            if (!normalizeDeterminant(&h, error)
+                || !checkCascade(h, projected(fixture.at(i)), 1e-5, &diag->maxCascadeError, error)) {
+                *error = QStringLiteral("2x-thru at %1 Hz: %2").arg(frequencies->at(i)).arg(*error);
+                return false;
+            }
+            (*halves)[i] = h;
+            ++diag->interpolatedPoints;
+        }
     }
     return true;
 }
 
-bool interpolateHalf(const QVector<double> &frequencies, const QVector<Mat2> &halves, double f,
-                     Mat2 *out, QString *error)
+bool interpolateHalf(const QVector<double> &frequencies, const QVector<Mat2> &halves,
+                     const QVector<SweepPoint> &fixture, double f, Mat2 *out,
+                     TwoThruDiagnostics *diag, QString *error)
 {
     if (frequencies.isEmpty() || !std::isfinite(f) || f < frequencies.front()
         || f > frequencies.back()) {
@@ -399,8 +472,17 @@ bool interpolateHalf(const QVector<double> &frequencies, const QVector<Mat2> &ha
         return false;
     }
     const double t = (f - frequencies.at(lower)) / denominator;
-    *out = lerp(halves.at(lower), halves.at(index), t);
-    return normalizeDeterminant(out, error);
+    const Mat2 &x = halves.at(lower);
+    const Mat2 &y = halves.at(index);
+    const SParams a = projected(fixture.at(lower));
+    const SParams b = projected(fixture.at(index));
+    if (phaseAmbiguous(x, y, a, b)) {
+        *error = QStringLiteral("ambiguous 2x-thru phase; use a denser fixture grid");
+        return false;
+    }
+    *out = lerp(x, y, t);
+    return normalizeDeterminant(out, error)
+           && checkCascade(*out, lerp(a, b, t), 0.05, &diag->maxInterpolationError, error);
 }
 
 bool componentAbcd(const MatchingComponent &component, double frequencyHz, Mat2 *out,
@@ -468,65 +550,80 @@ bool componentAbcd(const MatchingComponent &component, double frequencyHz, Mat2 
     return false;
 }
 
-// Build the network ABCD facing the VNA connector. Components are listed from the port-1
-// side towards the port-2 side: port 1 uses the list order, port 2 uses the mirrored order.
-bool networkAbcd(const MatchingNetworkOptions &options, double frequencyHz, Mat2 *out,
-                 QString *error)
+// Work looking into the selected connector, so the first component always faces the VNA.
+// Port 2 is mirrored by exchanging DUT ports, not by reversing this product a second time.
+bool networkS(const MatchingNetworkOptions &options, double frequencyHz, SParams *out,
+              QString *error)
 {
     Mat2 n = identity();
-    if (options.port == 1) {
-        for (const MatchingComponent &component : options.components) {
-            Mat2 c;
-            if (!componentAbcd(component, frequencyHz, &c, error))
-                return false;
-            n = mul(n, c);
-        }
-    } else {
-        for (int i = options.components.size() - 1; i >= 0; --i) {
-            Mat2 c;
-            if (!componentAbcd(options.components.at(i), frequencyHz, &c, error))
-                return false;
-            n = mul(n, c);
-        }
+    for (const MatchingComponent &component : options.components) {
+        Mat2 c;
+        if (!componentAbcd(component, frequencyHz, &c, error))
+            return false;
+        n = mul(n, c);
     }
-    *out = n;
+    if (!abcdToS(n, kZ0, out, error))
+        return false;
+    // Every lumped element is reciprocal. Avoid cancellation in AD-BC for deep stop bands.
+    out->s12 = out->s21;
     return true;
 }
 
-// Reflection coefficient seen through a network (or its inverse) terminated by gammaIn.
-bool reflectThroughNetwork(const Mat2 &network, Complex gammaIn, double z0, Complex *gammaOut,
-                           QString *error)
+// Solve the interface waves directly. Inverting the cascade equations rather than the
+// network's S matrix also works when the inverse network alone has an S-parameter pole.
+bool cascadeAtLeft(const SParams &n, const SParams &s, bool remove, SParams *out)
 {
-    const double eps = 1e-12;
-    Complex inputImpedance;
-    if (std::abs(1.0 - gammaIn) <= eps) {
-        // Open termination: take the limit of (A Z_L + B)/(C Z_L + D) as Z_L -> infinity.
-        if (std::abs(network.a10) > eps) {
-            inputImpedance = network.a00 / network.a10;
-        } else if (std::abs(network.a00) <= eps) {
-            inputImpedance = network.a01 / network.a11;
-        } else {
-            *gammaOut = 1.0;
-            return true;
+    const Complex product = n.s12 * n.s21;
+    const Complex delta = s.s11 - n.s11;
+    const Complex base = remove ? product : Complex{1.0};
+    const Complex denominator = base + n.s22 * (remove ? delta : -s.s11);
+    if (!finite(denominator) || std::abs(denominator) <= 1e-12 * std::max(1.0, std::abs(base))
+        || (remove && std::abs(product) <= 1e-12))
+        return false;
+    out->s11 = remove ? delta / denominator : n.s11 + product * s.s11 / denominator;
+    out->s12 = (remove ? n.s21 : n.s12) * s.s12 / denominator;
+    out->s21 = (remove ? n.s12 : n.s21) * s.s21 / denominator;
+    out->s22 = s.s22 + (remove ? -n.s22 : n.s22) * s.s12 * s.s21 / denominator;
+    return finite(*out);
+}
+
+bool applyFixtureSide(QVector<SweepPoint> &data, const QVector<SweepPoint> &fixture,
+                      bool right, bool flip, bool remove, QString *error)
+{
+    if (fixture.isEmpty())
+        return true;
+    const QString name = right ? QStringLiteral("right fixture") : QStringLiteral("left fixture");
+    if (!checkIncreasingFrequency(fixture, name, error))
+        return false;
+    if (remove) {
+        for (const auto &p : fixture) {
+            if (std::abs(p.s21) <= kMinFixtureTransmission
+                || std::abs(p.s12) <= kMinFixtureTransmission) {
+                *error = QStringLiteral("%1 S21/S12 is zero or too small to invert at %2 Hz")
+                             .arg(name).arg(p.freqHz);
+                return false;
+            }
         }
-    } else {
-        const Complex load = z0 * (1.0 + gammaIn) / (1.0 - gammaIn);
-        const Complex denominator = network.a10 * load + network.a11;
-        const double scale = std::max({1.0, std::abs(network.a10 * load),
-                                       std::abs(network.a11)});
-        if (std::abs(denominator) <= eps * scale) {
-            *error = QStringLiteral("matching network drives the port impedance to infinity");
+    }
+    for (int i = 0; i < data.size(); ++i) {
+        SweepPoint &p = data[i];
+        SParams network;
+        if (!referenceAt(fixture, i, p.freqHz, ReferenceKind::Fixture, &network, error)) {
+            *error = QStringLiteral("%1 at %2 Hz: %3").arg(name).arg(p.freqHz).arg(*error);
             return false;
         }
-        inputImpedance = (network.a00 * load + network.a01) / denominator;
+        // Looking in from port 2 reverses the entire cascade, including the file:
+        // reverse(DUT * R) = reverse(R) * reverse(DUT). User flips are independent.
+        if (right != flip)
+            network = reversed(network);
+        const SParams input = paramsOf(p);
+        SParams output;
+        if (!cascadeAtLeft(network, right ? reversed(input) : input, remove, &output)) {
+            *error = QStringLiteral("%1 cascade is singular at %2 Hz").arg(name).arg(p.freqHz);
+            return false;
+        }
+        assign(&p, right ? reversed(output) : output);
     }
-    const Complex denominator = inputImpedance + z0;
-    const double scale = std::max({1.0, std::abs(inputImpedance), z0});
-    if (std::abs(denominator) <= eps * scale) {
-        *gammaOut = -1.0;
-        return true;
-    }
-    *gammaOut = (inputImpedance - z0) / denominator;
     return true;
 }
 
@@ -544,7 +641,8 @@ DeembeddingResult applyTwoThru(const QVector<SweepPoint> &data,
 
     QVector<double> frequencies;
     QVector<Mat2> halves;
-    if (!buildFixtureHalf(measured2xThru, &frequencies, &halves, &error))
+    TwoThruDiagnostics diag;
+    if (!buildFixtureHalf(measured2xThru, &frequencies, &halves, &diag, &error))
         return fail(error);
 
     const bool reversed = port1 == 2;
@@ -560,8 +658,11 @@ DeembeddingResult applyTwoThru(const QVector<SweepPoint> &data,
     for (int i = 0; i < work.size(); ++i) {
         const SweepPoint &in = work.at(i);
         Mat2 half;
-        if (!interpolateHalf(frequencies, halves, in.freqHz, &half, &error))
-            return fail(error);
+        // The normal live case uses the capture grid: reuse the prepared root directly.
+        if (i < frequencies.size() && frequencies.at(i) == in.freqHz)
+            half = halves.at(i);
+        else if (!interpolateHalf(frequencies, halves, measured2xThru, in.freqHz, &half, &diag, &error))
+            return fail(QStringLiteral("data at %1 Hz: %2").arg(in.freqHz).arg(error));
 
         Mat2 halfInverse;
         if (!inverse(half, &halfInverse)) {
@@ -570,14 +671,14 @@ DeembeddingResult applyTwoThru(const QVector<SweepPoint> &data,
         }
 
         Mat2 measured;
-        if (!sToAbcd(paramsOf(in), kZ0, &measured, &error)) {
+        if (!sToAbcd(paramsOf(in), 1.0, &measured, &error)) {
             return fail(QStringLiteral("data at %1 Hz: %2").arg(in.freqHz).arg(error));
         }
 
         // data = H * DUT * H  =>  DUT = H^-1 * data * H^-1
         const Mat2 deembedded = mul(mul(halfInverse, measured), halfInverse);
         SParams out;
-        if (!abcdToS(deembedded, kZ0, &out, &error)) {
+        if (!abcdToS(deembedded, 1.0, &out, &error)) {
             return fail(QStringLiteral("data at %1 Hz: %2").arg(in.freqHz).arg(error));
         }
         result[i] = in;
@@ -590,7 +691,31 @@ DeembeddingResult applyTwoThru(const QVector<SweepPoint> &data,
             std::swap(p.s21, p.s12);
         }
     }
-    return succeed(result);
+    DeembeddingResult response = succeed(std::move(result));
+    response.twoThru = diag;
+    return response;
+}
+
+DeembeddingResult applyFixtureNetworks(const QVector<SweepPoint> &data,
+                                       const QVector<SweepPoint> &left,
+                                       const QVector<SweepPoint> &right, bool flipLeft,
+                                       bool flipRight, bool deembed)
+{
+    if (left.isEmpty() && right.isEmpty())
+        return fail(QStringLiteral("at least one fixture is required"));
+    QString error;
+    if (!checkSweep(data, &error))
+        return fail(error);
+    QVector<SweepPoint> result = data;
+    // Undo the last (right) cascade first. This keeps the intermediate network
+    // identical in both directions, even if DUT * right alone would have a pole.
+    if (deembed && !applyFixtureSide(result, right, true, flipRight, true, &error))
+        return fail(error);
+    if (!applyFixtureSide(result, left, false, flipLeft, deembed, &error))
+        return fail(error);
+    if (!deembed && !applyFixtureSide(result, right, true, flipRight, false, &error))
+        return fail(error);
+    return succeed(std::move(result));
 }
 
 DeembeddingResult applyMatchingNetwork(const QVector<SweepPoint> &data,
@@ -602,67 +727,57 @@ DeembeddingResult applyMatchingNetwork(const QVector<SweepPoint> &data,
     if (options.port != 1 && options.port != 2)
         return fail(QStringLiteral("matching network port must be 1 or 2"));
 
+    if (data.isEmpty())
+        return fail(QStringLiteral("sweep is empty"));
+    MatchingChannels channels = options.channels;
+    if (channels == MatchingChannels::Auto) {
+        // Preserve legacy S11-only callers, including NanoVNA's missing S21 marker. Do not
+        // classify a small but finite transmission as missing, nor hide a single bad sample.
+        const bool missing = std::isnan(data.first().s21.real()) && std::isnan(data.first().s21.imag());
+        const bool single = std::all_of(data.cbegin(), data.cend(), [missing](const SweepPoint &p) {
+            const bool noS21 = missing ? std::isnan(p.s21.real()) && std::isnan(p.s21.imag())
+                                       : p.s21 == Complex{};
+            return noS21 && p.s12 == Complex{} && p.s22 == Complex{};
+        });
+        channels = single ? MatchingChannels::ReflectionOnly : MatchingChannels::TwoPort;
+    }
+    const bool full = channels == MatchingChannels::TwoPort;
+    const bool forward = full || channels == MatchingChannels::Forward;
+    if (!forward && channels != MatchingChannels::ReflectionOnly)
+        return fail(QStringLiteral("unknown matching channel selection"));
+    if (!full && options.port == 2)
+        return fail(QStringLiteral("port 2 matching requires a complete two-port sweep"));
+
     QString error;
-    if (!checkSweep(data, &error))
-        return fail(error);
-
-    bool singlePort = true;
-    for (const SweepPoint &p : data) {
-        if (std::abs(p.s21) > kMinTransmission || std::abs(p.s12) > kMinTransmission
-            || std::abs(p.s22) > kMinTransmission) {
-            singlePort = false;
-            break;
-        }
-    }
-    if (singlePort && options.port == 2) {
-        return fail(QStringLiteral(
-            "single-port sweep has no port 2; matching network can only be attached at port 1"));
-    }
-
     QVector<SweepPoint> result(data.size());
     for (int i = 0; i < data.size(); ++i) {
         const SweepPoint &in = data.at(i);
-        Mat2 network;
-        if (!networkAbcd(options, in.freqHz, &network, &error)) {
+        if (!std::isfinite(in.freqHz) || in.freqHz < 0.0)
+            return fail(QStringLiteral("invalid frequency at point %1").arg(i));
+        SParams input{in.s11, full ? in.s12 : Complex{}, forward ? in.s21 : Complex{},
+                      full ? in.s22 : Complex{}};
+        if (!finite(input))
+            return fail(QStringLiteral("non-finite S parameter at point %1").arg(i));
+        if (options.port == 2)
+            input = reversed(input);
+        SParams network;
+        if (!networkS(options, in.freqHz, &network, &error)) {
             return fail(QStringLiteral("%1 (point %2)").arg(error).arg(i));
         }
-
-        Mat2 effective = network;
-        if (options.deembed && !inverse(network, &effective)) {
+        SParams output;
+        if (!cascadeAtLeft(network, input, options.deembed, &output)) {
             return fail(QStringLiteral("matching network is singular at %1 Hz").arg(in.freqHz));
         }
-
-        const SParams input = paramsOf(in);
-        SParams output = input;
-
-        if (std::abs(input.s21) > kMinTransmission) {
-            Mat2 measured;
-            if (!sToAbcd(input, kZ0, &measured, &error)) {
-                return fail(QStringLiteral("data at %1 Hz: %2").arg(in.freqHz).arg(error));
-            }
-            const Mat2 transformed =
-                options.port == 1 ? mul(effective, measured) : mul(measured, effective);
-            SParams converted;
-            if (!abcdToS(transformed, kZ0, &converted, &error)) {
-                return fail(QStringLiteral("data at %1 Hz: %2").arg(in.freqHz).arg(error));
-            }
-            output = converted;
-        } else {
-            // No transmission (one-port or isolated two-port): the ports are uncoupled. Only
-            // the selected port's reflection coefficient is changed by the network.
-            const Complex gamma = options.port == 1 ? input.s11 : input.s22;
-            Complex transformedGamma;
-            if (!reflectThroughNetwork(effective, gamma, kZ0, &transformedGamma, &error)) {
-                return fail(QStringLiteral("data at %1 Hz: %2").arg(in.freqHz).arg(error));
-            }
-            if (options.port == 1)
-                output.s11 = transformedGamma;
-            else
-                output.s22 = transformedGamma;
-        }
-
+        if (options.port == 2)
+            output = reversed(output);
         result[i] = in;
-        assign(&result[i], output);
+        result[i].s11 = output.s11;
+        if (forward)
+            result[i].s21 = output.s21;
+        if (full) {
+            result[i].s12 = output.s12;
+            result[i].s22 = output.s22;
+        }
     }
     return succeed(result);
 }
@@ -705,63 +820,39 @@ DeembeddingResult renormalizeSweep(const QVector<SweepPoint> &data, double newZ0
 }
 
 DeembeddingResult normalizeThrough(const QVector<SweepPoint> &data,
-                                   const QVector<SweepPoint> &thru)
+                                   const QVector<SweepPoint> &thru, bool forwardOnly)
 {
     QString error;
-    if (!checkSweep(data, &error))
-        return fail(error);
-    if (!checkIncreasingFrequency(thru, QStringLiteral("through"), &error))
+    if (!checkSweep(data, &error, forwardOnly)
+        || !checkIncreasingFrequency(thru, QStringLiteral("through"), &error, forwardOnly))
         return fail(error);
 
+    const auto kind = forwardOnly ? ReferenceKind::ForwardThrough : ReferenceKind::Through;
+    const auto channels = forwardOnly ? QStringLiteral("S21") : QStringLiteral("S21/S12");
     for (const SweepPoint &p : thru) {
-        if (std::abs(p.s21) <= kMinTransmission || std::abs(p.s12) <= kMinTransmission) {
-            return fail(QStringLiteral("through S21/S12 is zero or too small at %1 Hz")
-                            .arg(p.freqHz));
+        if (std::abs(p.s21) <= kMinTransmission
+            || (!forwardOnly && std::abs(p.s12) <= kMinTransmission)) {
+            return fail(QStringLiteral("through %1 is zero or too small at %2 Hz")
+                            .arg(channels).arg(p.freqHz));
         }
     }
 
-    QVector<SweepPoint> result(data.size());
-    for (int i = 0; i < data.size(); ++i) {
-        const SweepPoint &in = data.at(i);
-        const double f = in.freqHz;
-        if (f < thru.front().freqHz || f > thru.back().freqHz) {
-            return fail(QStringLiteral("data frequency %1 Hz is outside the through range")
-                            .arg(f));
-        }
-
-        auto it = std::lower_bound(thru.begin(), thru.end(), f,
-                                   [](const SweepPoint &p, double frequency) {
-                                       return p.freqHz < frequency;
-                                   });
-        const int index = int(it - thru.begin());
+    QVector<SweepPoint> result = data;
+    for (int i = 0; i < result.size(); ++i) {
+        SweepPoint &p = result[i];
         SParams through;
-        if (index < thru.size() && thru.at(index).freqHz == f) {
-            through = paramsOf(thru.at(index));
-        } else {
-            if (index <= 0 || index >= thru.size()) {
-                return fail(QStringLiteral(
-                    "data frequency %1 Hz is outside the through range").arg(f));
-            }
-            const SweepPoint &low = thru.at(index - 1);
-            const SweepPoint &high = thru.at(index);
-            const double t = (f - low.freqHz) / (high.freqHz - low.freqHz);
-            through = lerp(paramsOf(low), paramsOf(high), t);
-        }
-
+        if (!referenceAt(thru, i, p.freqHz, kind, &through, &error))
+            return fail(QStringLiteral("through at %1 Hz: %2").arg(p.freqHz).arg(error));
         if (std::abs(through.s21) <= kMinTransmission
-            || std::abs(through.s12) <= kMinTransmission) {
-            return fail(QStringLiteral("interpolated through S21/S12 is zero at %1 Hz").arg(f));
+            || (!forwardOnly && std::abs(through.s12) <= kMinTransmission)) {
+            return fail(QStringLiteral("interpolated through %1 is too small at %2 Hz")
+                            .arg(channels).arg(p.freqHz));
         }
-
-        const SParams s = paramsOf(in);
-        SParams out = s;
-        out.s21 = s.s21 / through.s21;
-        out.s12 = s.s12 / through.s12;
-        if (!finite(out)) {
-            return fail(QStringLiteral("through normalization overflowed at %1 Hz").arg(f));
-        }
-        result[i] = in;
-        assign(&result[i], out);
+        p.s21 /= through.s21;
+        if (!forwardOnly)
+            p.s12 /= through.s12;
+        if (!finite(p.s21) || (!forwardOnly && !finite(p.s12)))
+            return fail(QStringLiteral("through normalization overflowed at %1 Hz").arg(p.freqHz));
     }
-    return succeed(result);
+    return succeed(std::move(result));
 }

@@ -50,7 +50,22 @@ struct Result {
 // False when the settings or the module cannot support this capture, with `error` explaining why.
 bool validate(const Settings &settings, QString *error = nullptr);
 
+// Validate before reporting completion and again before replacing an active calibration.
+// twoPort is the requested mode, not inferred from a possibly missing solution.
+bool validateCandidate(const CalData &cal, const std::optional<calibration12::TwelveTerm> &full,
+                       bool twoPort, QString *error = nullptr);
+
 Result capture(LibreCal &module, const Settings &settings, const SweepFn &sweep,
+               const ProgressFn &progress = {});
+
+// Transport boundary for hardware-independent capture tests. identity() is empty when disconnected.
+struct ModuleIO {
+    std::function<QString()> identity;
+    std::function<bool(int, const QString &, int, QString *)> setPort;
+    std::function<bool(const QString &, const QString &, LibreCalCoefficients *, QString *)> getCoefficients;
+    std::function<void(int)> waitMs;
+};
+Result capture(const ModuleIO &module, const Settings &settings, const SweepFn &sweep,
                const ProgressFn &progress = {});
 
 // Median absolute difference between two traces over all four parameters; used to confirm that a

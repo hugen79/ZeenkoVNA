@@ -18,6 +18,7 @@
 #include "protocol.h"
 #include "librecal.h"
 #include "litevna.h"
+#include "sweeppass.h"
 #include "ecalcapture.h"
 #include "librevna/protocol.h"
 #include "markerpixmap.h"
@@ -194,6 +195,48 @@ static void testLibreVnaProtocol()
     check(decodeOne(&trigger, &triggerFrame, &triggerBad) && triggerFrame.type == Packet::InitiateSweep
               && triggerFrame.payload.isEmpty() && trigger.isEmpty() && triggerBad == 0,
           "librevna: the sweep trigger is packet type 32 with an empty payload");
+}
+
+// LiteVNA FIFO and LibreVNA free-running datapoints share this pass collector.
+// Tag all channels by pass so that an apparently complete but mixed grid fails.
+static void testMeasuredSweepPass()
+{
+    const auto point = [](int pass, int i) {
+        const double tag = 10 * pass + i;
+        return SweepPoint{1e6 + i, {tag, 1}, {tag, 2}, {tag, 3}, {tag, 4}};
+    };
+    for (const QVector<int> &indices : {QVector<int>{0, 1, 1, 3, 4}, QVector<int>{1, 2, 3, 4},
+                                        QVector<int>{0, 1, 2, 3}, QVector<int>{0, 1, 3, 4, 2}}) {
+        MeasuredSweepPass pass(5);
+        for (int i : indices)
+            pass.append(i, point(1, i));
+        check(!pass.complete() && pass.takeComplete().isEmpty(),
+              "litevna: no interpolation, endpoint copying or late filling of a missing index");
+    }
+
+    MeasuredSweepPass pass(5);
+    for (int i : {3, 4})
+        pass.append(i, point(1, i));
+    for (int i : {0, 1, 2})
+        pass.append(i, point(2, i));
+    check(pass.preview().size() == 3 && nearCal12Point(pass.preview().first(), point(2, 0))
+              && pass.takeComplete().isEmpty(),
+          "librevna: a mid-pass probe plus the next prefix is preview only");
+    for (int i : {0, 1, 2, 3, 4})
+        pass.append(i, point(3, i));
+    const auto result = pass.takeComplete();
+    bool samePass = result.size() == 5;
+    for (int i = 0; i < result.size(); ++i)
+        samePass &= nearCal12Point(result[i], point(3, i));
+    check(samePass, "binary sweep: a new zero replaces the old prefix on all four channels");
+
+    MeasuredSweepPass corrupt(3);
+    corrupt.append(0, point(1, 0));
+    corrupt.discard();  // e.g. the next zero failed its checksum
+    corrupt.append(1, point(2, 1));
+    corrupt.append(2, point(2, 2));
+    check(corrupt.takeComplete().isEmpty(),
+          "binary sweep: a corrupt record cannot hide the start of another pass");
 }
 
 static void testCalibration12()
@@ -1217,6 +1260,7 @@ int main()
     testMarkerTrianglePlacement();
     testSmithMarkerPicking();
     testLibreVnaProtocol();
+    testMeasuredSweepPass();
     testDisplayDefaults();
     testEcalCapture();
     testAsyncScreenshot();

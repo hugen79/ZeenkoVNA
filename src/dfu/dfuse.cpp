@@ -1,5 +1,6 @@
 #include "dfuse.h"
 #include <QElapsedTimer>
+#include <QSet>
 #include <QThread>
 #include <algorithm>
 
@@ -14,6 +15,8 @@ enum State { dfuIDLE = 2, dfuDNLOAD_SYNC = 3, dfuDNBUSY = 4, dfuDNLOAD_IDLE = 5,
 // times, as dfu-util does. The time limit still prevents an endless loop on a wedged device.
 constexpr int kStatusTimeoutMs = 10000;
 constexpr int kStallRetries = 3;
+// Block 0 is a command, 1 is reserved. Sequential transfers must never wrap back to 0.
+constexpr int kMaxTransferBytes = (65536 - 2) * DfuSe::kTransfer;
 // The legacy STTub30 driver can answer GETSTATUS with a transient appIDLE (0) while the
 // bootloader is still executing a request. Wait briefly and poll again instead of treating that as
 // a fatal byte from the device; the DFU bootloader has no appIDLE state of its own.
@@ -26,6 +29,11 @@ constexpr int kAppIdleRetryMs = 10;
 // the interface and checks for the device disappearing when this wait runs out.
 constexpr int kManifestTimeoutMs = 2000;
 constexpr int kManifestPollIntervalMs = 5;
+
+static void waitForPoll(int ms, QDeadlineTimer deadline)
+{
+    QThread::msleep(std::min<qint64>(ms, deadline.remainingTime()));
+}
 
 static QString statusText(int s)
 {
@@ -42,12 +50,13 @@ static QByteArray le32(quint32 v)
     return QByteArray(1, char(v)) + char(v >> 8) + char(v >> 16) + char(v >> 24);
 }
 
-DfuSe::DfuSe(DfuTransport &t, Progress progress) : m_t(t), m_progress(std::move(progress))
+DfuSe::DfuSe(DfuTransport &t, Progress progress, ReadTimeouts timeouts)
+    : m_t(t), m_progress(std::move(progress)),
+      m_timeouts{std::max(1, timeouts.blockMs), std::max(1, timeouts.operationMs)}
 {
     bool ok = false;
     m_flash = parseFlashLayout(t.layout(), &ok);
-    if (!ok)
-        m_flash.sectors = {{64, 2048}};  // unknown: assume a small 128 KB flash
+    // Never guess sector boundaries for an erase. Leave/restart remains available without a map.
     // STTub30 + the F303 bootloader (256 KB) can misreport a status poll issued immediately while
     // dfuDNBUSY as appIDLE (0). The working tinySA-app waits bwPollTimeout there. Keep the F072 H
     // bootloader (128 KB) on the fast path: its timeouts are huge and waiting makes updates slow.
@@ -74,18 +83,17 @@ bool DfuSe::status(Status *s)
     return true;
 }
 
-bool DfuSe::idle()
+bool DfuSe::idle(QDeadlineTimer deadline)
 {
     // Clear an error and abort leftover states, but never ABORT an erase/write that is still in
     // progress: on the STM32F072 that leaves the bootloader stuck in dfuDNBUSY until a power cycle.
     // Wait for it instead (fast polling, with the same stall tolerance as download()).
-    QElapsedTimer timer;
-    timer.start();
+    deadline = std::min(deadline, QDeadlineTimer(kStatusTimeoutMs));
     int stalls = 0;
     bool aborted = false;
     for (;;) {
-        if (timer.elapsed() > kStatusTimeoutMs)
-            return fail("the bootloader does not return to idle (unplug and re-plug it if the update does not finish)");
+        if (deadline.hasExpired())
+            return fail("bootloader idle timeout (unplug and re-plug it if the update does not finish)");
         Status s;
         if (!status(&s)) {
             if (m_t.stall && stalls < kStallRetries) {
@@ -107,8 +115,12 @@ bool DfuSe::idle()
             // dfu-util's dfu_abort_to_idle() waits the bwPollTimeout reported by the status after
             // the abort before going on (e.g. into the leave sequence). Without that wait the
             // STM32F072 bootloader can remain in DFU after the leave request.
-            if (aborted && s.pollMs > 0)
+            if (aborted && s.pollMs > 0) {
+                if (s.pollMs > deadline.remainingTime())
+                    return fail("bootloader idle delay exceeds the remaining timeout");
                 QThread::msleep(s.pollMs);
+            }
+            if (deadline.hasExpired()) return fail("bootloader idle timeout");
             m_error.clear();
             return true;
         }
@@ -118,13 +130,13 @@ bool DfuSe::idle()
         }
         if (s.state == dfuDNBUSY || s.state == dfuDNLOAD_SYNC) {
             if (m_paced)
-                QThread::msleep(std::clamp(s.pollMs, 1, 1000));
+                waitForPoll(std::clamp(s.pollMs, 1, 1000), deadline);
             continue;   // an operation from before is still finishing
         }
         if (s.state == 0 && m_t.pacedStatusPolling()) {
             // STTub30 can report appIDLE on an immediate poll while the operation is still in
             // progress. Never ABORT over a transient value: wait for the next status.
-            QThread::msleep(kAppIdleRetryMs);
+            waitForPoll(kAppIdleRetryMs, deadline);
             continue;
         }
         m_t.out(ABORT, 0, {});
@@ -134,16 +146,16 @@ bool DfuSe::idle()
 
 // Download request, then poll GETSTATUS until the bootloader has done the work. The reported
 // bwPollTimeout is deliberately not slept (dfu-util's ":fast"); see the comment on the constants.
-bool DfuSe::download(quint16 block, const QByteArray &data)
+bool DfuSe::download(quint16 block, const QByteArray &data, QDeadlineTimer deadline)
 {
+    if (deadline.hasExpired()) return fail("flash read timeout");
     if (!m_t.out(DNLOAD, block, data))
         return fail("download request failed");
-    QElapsedTimer timer;
-    timer.start();
+    deadline = std::min(deadline, QDeadlineTimer(kStatusTimeoutMs));
     int stalls = 0;
     for (;;) {
-        if (timer.elapsed() > kStatusTimeoutMs)
-            return fail("the bootloader stays busy (unplug and re-plug it if the update does not finish)");
+        if (deadline.hasExpired())
+            return fail("bootloader busy timeout (unplug and re-plug it if the update does not finish)");
         Status s;
         if (!status(&s)) {
             if (m_t.stall && stalls < kStallRetries) {
@@ -160,43 +172,42 @@ bool DfuSe::download(quint16 block, const QByteArray &data)
         }
         if (s.state == 0 && m_t.pacedStatusPolling()) {
             // Same legacy STTub30 transient as in idle(): the write/erase is still running.
-            QThread::msleep(kAppIdleRetryMs);
+            waitForPoll(kAppIdleRetryMs, deadline);
             continue;
         }
         if (s.state != dfuDNBUSY && s.state != dfuDNLOAD_SYNC)
             return fail(QString("unexpected bootloader state %1").arg(s.state));
         if (m_paced)
-            QThread::msleep(std::clamp(s.pollMs, 1, 1000));
+            waitForPoll(std::clamp(s.pollMs, 1, 1000), deadline);
     }
 }
 
-bool DfuSe::command(const QByteArray &payload)
+bool DfuSe::setAddress(quint32 a, QDeadlineTimer deadline)
 {
-    return download(0, payload);
-}
-
-bool DfuSe::setAddress(quint32 a)
-{
-    return command(char(0x21) + le32(a));
+    return download(0, char(0x21) + le32(a), deadline);
 }
 
 // Read a range back. One address command for the whole range and sequential block numbers after
 // it (the reference implementation does the same): a SET_ADDRESS round trip per chunk was what made the verify pass slow,
 // and the bootloader advances its pointer by the length it just sent anyway.
-bool DfuSe::upload(quint32 address, int length, QByteArray *data)
+bool DfuSe::upload(quint32 address, int length, QByteArray *data, QDeadlineTimer deadline)
 {
-    data->clear();
-    if (!idle() || !setAddress(address) || !idle())
+    if (length <= 0 || length > kMaxTransferBytes)
+        return fail("missing or unsupported STM32 internal flash layout");
+    if (!idle(deadline) || !setAddress(address, deadline) || !idle(deadline))
         return false;
+    QByteArray result;
     quint16 block = 2;
-    while (data->size() < length) {
-        const int n = std::min(kTransfer, length - int(data->size()));
+    while (result.size() < length) {
+        const int n = std::min(kTransfer, length - int(result.size()));
+        const auto until = std::min(deadline, QDeadlineTimer(m_timeouts.blockMs));
         // One status read per block: it is what tells the bootloader the previous upload is
         // consumed and lets the next block be requested. Use the same stall/appIDLE tolerance as
         // download(): verification must not fail just because the status pipe stalled once.
         Status s;
         int stalls = 0;
         for (;;) {
+            if (until.hasExpired()) return fail("flash read status timeout");
             if (!status(&s)) {
                 if (m_t.stall && stalls < kStallRetries) {
                     ++stalls;
@@ -207,45 +218,55 @@ bool DfuSe::upload(quint32 address, int length, QByteArray *data)
             if (s.status != 0)
                 return fail("bootloader: " + statusText(s.status));
             if (s.state == 0 && m_t.pacedStatusPolling()) {
-                QThread::msleep(kAppIdleRetryMs);
+                waitForPoll(kAppIdleRetryMs, until);
                 continue;
             }
             break;
         }
+        if (until.hasExpired()) return fail("flash read status timeout");
         QByteArray chunk;
         if (!m_t.in(UPLOAD, block, n, &chunk) || chunk.size() != n)
-            return fail(QString("read failed at 0x%1").arg(address + data->size(), 8, 16, QChar('0')));
-        *data += chunk;
+            return fail(QString("read failed at 0x%1").arg(address + result.size(), 8, 16, QChar('0')));
+        if (until.hasExpired()) return fail("flash read timeout");
+        result += chunk;
         ++block;
         if (m_progress)
-            m_progress(int(100 * data->size() / length), "Reading");
+            m_progress(int(100LL * result.size() / length), "Reading");
     }
-    return idle();
+    if (!idle(deadline)) return false;
+    *data = std::move(result);
+    return true;
 }
 
 bool DfuSe::readFlash(QByteArray *data)
 {
-    return upload(m_flash.base, m_flash.size(), data);
+    return data && upload(m_flash.base, m_flash.size(), data, QDeadlineTimer(m_timeouts.operationMs));
 }
 
 bool DfuSe::write(const FirmwareImage &img, bool verify, bool restart)
 {
+    m_restarted = false;
+    if (!img.validateSegments(&m_error)) return false;
     const quint64 flashBegin = m_flash.base;
-    const quint64 flashEnd = flashBegin + quint64(m_flash.size());
-    if (img.segments.isEmpty() || flashEnd > (quint64(1) << 32))
-        return fail(QStringLiteral("Invalid or empty firmware image or flash layout."));
+    const int flashSize = m_flash.size();
+    if (flashSize <= 0 || flashSize > kMaxTransferBytes)
+        return fail("missing or unsupported STM32 internal flash layout");
+    const quint64 flashEnd = flashBegin + quint64(flashSize);
     QList<quint32> pages;
+    QSet<quint32> seen;
     for (const FirmwareSegment &seg : img.segments) {
         const quint64 begin = seg.address;
         const quint64 end = begin + quint64(seg.data.size());
-        if (seg.data.isEmpty() || begin < flashBegin || end > flashEnd || end <= begin)
+        if (begin < flashBegin || end > flashEnd)
             return fail(QString("the image does not fit the flash (0x%1)").arg(seg.address, 8, 16, QChar('0')));
         for (quint64 a = m_flash.pageStart(seg.address); a < end;) {
             const int pageSize = m_flash.pageSize(quint32(a));
-            if (pageSize <= 0)
+            if (pageSize <= 0 || a + quint64(pageSize) > flashEnd)
                 return fail(QString("the image does not fit the flash (0x%1)").arg(a, 8, 16, QChar('0')));
-            if (!pages.contains(quint32(a)))
+            if (!seen.contains(quint32(a))) {
+                seen.insert(quint32(a));
                 pages << quint32(a);
+            }
             a += quint64(pageSize);
         }
     }
@@ -257,12 +278,12 @@ bool DfuSe::write(const FirmwareImage &img, bool verify, bool restart)
     auto step = [&](const QString &what, int units = 1) {
         done += units;
         if (m_progress)
-            m_progress(std::min(100, 100 * done / std::max(1, work)), what);
+            m_progress(int(100LL * done / work), what);
     };
     if (!idle())
         return false;
     for (quint32 page : pages) {  // only what the image covers: stored config survives
-        if (!command(char(0x41) + le32(page)))
+        if (!download(0, char(0x41) + le32(page)))
             return false;
         step("Erasing");
     }
@@ -280,7 +301,9 @@ bool DfuSe::write(const FirmwareImage &img, bool verify, bool restart)
             step("Writing");
         }
     }
-    if (verify)
+    QDeadlineTimer deadline = QDeadlineTimer::Forever;
+    if (verify) {
+        deadline.setRemainingTime(m_timeouts.operationMs);
         for (const FirmwareSegment &seg : img.segments) {
             const int segChunks = int((seg.data.size() + kTransfer - 1) / kTransfer);
             const int before = done;
@@ -292,11 +315,11 @@ bool DfuSe::write(const FirmwareImage &img, bool verify, bool restart)
                 if (!outer)
                     return;
                 const int units = (p * segChunks) / 100;
-                outer(std::min(100, 100 * (before + units) / std::max(1, work)),
+                outer(int(100LL * (before + units) / work),
                       QStringLiteral("Verifying"));
             };
             QByteArray back;
-            const bool ok = upload(seg.address, int(seg.data.size()), &back);
+            const bool ok = upload(seg.address, int(seg.data.size()), &back, deadline);
             m_progress = outer;
             if (!ok)
                 return false;
@@ -305,9 +328,10 @@ bool DfuSe::write(const FirmwareImage &img, bool verify, bool restart)
                     return fail(QString("verify failed at 0x%1").arg(seg.address + i, 8, 16, QChar('0')));
             done = before + segChunks;
             if (m_progress)
-                m_progress(std::min(100, 100 * done / std::max(1, work)), QStringLiteral("Verifying"));
+                m_progress(int(100LL * done / work), QStringLiteral("Verifying"));
         }
-    if (!idle())
+    }
+    if (!idle(deadline))
         return false;
     // The image is in place: tell the bootloader to manifest and start it. A failure here does not
     // mean the flash went wrong (the device usually resets while the manifest state is polled), so

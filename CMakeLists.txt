@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ZeenkoVNA VERSION 1.3.0 LANGUAGES CXX)
+project(ZeenkoVNA VERSION 1.4.0 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)   # windres compiles res/zeenkovna.rc (exe icon + version info)
@@ -67,6 +67,8 @@ qt_add_library(vna_core STATIC
     src/core/timegate.cpp
     src/core/peaks.cpp
     src/core/deembedding.cpp
+    src/core/tracepipeline.cpp
+    src/core/referencefile.cpp
     src/core/settings.cpp
     src/core/calslot.cpp
     src/core/librecal.cpp
@@ -113,6 +115,11 @@ endif()
 # --- the application UI (also linked by the offscreen regression tests) ---
 qt_add_library(vna_ui STATIC
     src/ui/mainwindow.cpp
+    src/ui/measurement.cpp
+    src/ui/mathpipeline.cpp
+    src/ui/advancedtools.cpp
+    src/ui/gateeditor.cpp
+    src/ui/tdrpeaks.cpp
     src/ui/smithchart.cpp
     src/ui/smithoverlay.cpp
     src/ui/chartpane.cpp
@@ -221,7 +228,7 @@ add_test(NAME tst_core COMMAND tst_core)
 # Regression suites for the review fixes and the 1.3.0 advanced features. These exercise
 # malformed data and numerical edge cases without requiring any connected instrument.
 find_package(Qt6 REQUIRED COMPONENTS Test)
-foreach(suite numerics devices tdr touchstone librevna_cancel timegate peaks deembedding)
+foreach(suite numerics devices tdr touchstone librevna_cancel timegate peaks deembedding referencefile)
     add_executable(tst_review_${suite} test/tst_review_${suite}.cpp)
     target_include_directories(tst_review_${suite} PRIVATE src)
     target_link_libraries(tst_review_${suite} PRIVATE vna_core vna_dfu Qt6::Test)
@@ -235,6 +242,12 @@ add_executable(tst_review_profiles test/tst_review_profiles.cpp)
 target_link_libraries(tst_review_profiles PRIVATE vna_ui)
 add_test(NAME tst_review_profiles COMMAND tst_review_profiles)
 set_tests_properties(tst_review_profiles PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=")
+foreach(suite gateeditor tdrpeaks smith)
+    add_executable(tst_review_${suite} test/tst_review_${suite}.cpp)
+    target_link_libraries(tst_review_${suite} PRIVATE vna_ui Qt6::Test)
+    add_test(NAME tst_review_${suite} COMMAND tst_review_${suite})
+    set_tests_properties(tst_review_${suite} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=")
+endforeach()
 # Hardware probes are built and run explicitly (Linux/macOS need the udev rules for the USB devices).
 add_executable(tst_librevna_hw EXCLUDE_FROM_ALL test/librevna_hw_smoke.cpp)
 target_link_libraries(tst_librevna_hw PRIVATE vna_core)

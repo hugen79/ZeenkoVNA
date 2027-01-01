@@ -31,6 +31,18 @@ struct SmithReadoutLine {
     QColor color;
 };
 
+struct SmithConstantOptions {
+    bool enabled = false;
+    bool vswr = true;
+    bool resistance = true;
+    bool reactance = true;
+    bool q = true;
+    bool operator==(const SmithConstantOptions &o) const {
+        return enabled == o.enabled && vswr == o.vswr && resistance == o.resistance
+            && reactance == o.reactance && q == o.q;
+    }
+};
+
 // Where the unit circle sits inside a drawing area: centre and radius in device pixels.
 struct SmithGeometry {
     QPointF center;
@@ -45,7 +57,9 @@ QPointF smithPixel(const SmithGeometry &g, const Complex &gamma);
 // Painting helpers. The caller owns the painter clip; the grid additionally clips itself to the
 // unit circle, exactly like the browser canvas version. `admittance` adds the mirrored Y grid
 // (WebVNA's "Y grid" button), `polar` draws the polar grid instead of the impedance one.
-void smithPaintGrid(QPainter &p, const SmithGeometry &g, bool polar, bool admittance = false);
+void smithPaintGrid(QPainter &p, const SmithGeometry &g, bool polar, bool admittance = false,
+                    const SmithConstantOptions &constants = SmithConstantOptions{});
+void smithPaintConstants(QPainter &p, const SmithGeometry &g, const SmithConstantOptions &constants);
 void smithPaintTrace(QPainter &p, const SmithGeometry &g, const QVector<Complex> &gamma,
                      const QColor &color, bool dashed = false);
 void smithPaintMarker(QPainter &p, const SmithGeometry &g, const Complex &gamma, int number,
@@ -61,6 +75,7 @@ public:
     void setTraces(const QVector<SmithTrace> &traces);
     void setPolar(bool on);
     void setAdmittance(bool on);
+    void setConstants(const SmithConstantOptions &options);
     void setReadoutLines(const QVector<SmithReadoutLine> &lines);
     void setMarkers(const QVector<SmithMarker> &marks, int activeNumber);
     // The circle the traces and markers are drawn in (same geometry as paintEvent()).
@@ -100,8 +115,10 @@ private:
     int m_dragNumber = 0;   // marker being dragged, 0 = none
     bool m_polar = false;
     bool m_admittance = false;
+    SmithConstantOptions m_constants;
     QPixmap m_grid;
     QSize m_gridSize;
     bool m_gridPolar = false, m_gridAdmittance = false;
+    SmithConstantOptions m_gridConstants;
     QColor m_gridBg;
 };

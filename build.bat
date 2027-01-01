@@ -3,7 +3,7 @@ rem Configure + build + unit-test with the workspace MinGW-w64 GCC 13 toolchain.
 rem This is the fallback build; the MSVC package (build-msvc.bat) is smaller and is what release
 rem builds use.
 rem
-rem   build.bat        configure (MinGW Makefiles), build, run tst_core
+rem   build.bat        configure (MinGW Makefiles), build, run CTest
 rem   build.bat dist   additionally stage dist\ and zip it as ZeenkoVNA-<version>-win64-mingw.zip
 setlocal
 cd /d "%~dp0"
@@ -20,13 +20,13 @@ if errorlevel 1 exit /b 1
 cmake --build build --parallel
 if errorlevel 1 exit /b 1
 
-rem runtime DLLs so build\*.exe run standalone (tst_core + ZeenkoVNA)
-for %%d in (Qt6Core Qt6Gui Qt6Widgets Qt6SerialPort Qt6PrintSupport) do copy /y "%QTDIR%\bin\%%d.dll" build\ >nul
+rem Runtime DLLs and platform plugins for the app and the offscreen regression tests.
+for %%d in (Qt6Core Qt6Gui Qt6Widgets Qt6SerialPort Qt6PrintSupport Qt6Test) do copy /y "%QTDIR%\bin\%%d.dll" build\ >nul || exit /b 1
 for %%d in (libgcc_s_seh-1 libstdc++-6 libwinpthread-1) do copy /y "%MINGW%\bin\%%d.dll" build\ >nul
 if not exist build\platforms mkdir build\platforms
-copy /y "%QTDIR%\plugins\platforms\qwindows.dll" build\platforms\ >nul
+for %%p in (qwindows qoffscreen) do copy /y "%QTDIR%\plugins\platforms\%%p.dll" build\platforms\ >nul || exit /b 1
 
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure --no-tests=error
 if errorlevel 1 exit /b 1
 
 if /i not "%1"=="dist" exit /b 0
@@ -43,7 +43,7 @@ rem Qt6Network. Skipping both keeps the package at roughly half the size.
 if errorlevel 1 exit /b 1
 
 rem Keep in sync with project(VERSION) in CMakeLists.txt; default only if the line is missing.
-set "APPVER=1.3.0"
+set "APPVER=1.4.0"
 for /f "tokens=3" %%v in ('findstr /b /c:"project(ZeenkoVNA VERSION" CMakeLists.txt') do set "APPVER=%%v"
 powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; Compress-Archive -Path dist\* -DestinationPath ZeenkoVNA-%APPVER%-win64-mingw.zip -Force"
 if errorlevel 1 exit /b 1

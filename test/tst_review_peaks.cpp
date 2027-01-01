@@ -97,8 +97,8 @@ int main()
         const auto neg = findPeaks(negative, makeSweep(negative.size()), -2.0);
         check(neg.size() == 2, "negative peaks compared with the threshold");
     }
-    // Non-finite samples are ignored: they never become peaks and finite
-    // samples on either side of them are compared directly.
+    // Gaps separate runs. Peaks with both neighbours intact retain their
+    // original indices, but endpoints on either side of a gap are not peaks.
     {
         const double nan = std::numeric_limits<double>::quiet_NaN();
         const double inf = std::numeric_limits<double>::infinity();
@@ -113,8 +113,15 @@ int main()
 
         const QVector<double> gapped = {0, nan, 3, nan, 0};
         const auto aroundGap = findPeaks(gapped, makeSweep(gapped.size()), 0.0);
-        check(aroundGap.size() == 1 && samePeak(aroundGap[0], 2, 3),
-              "peak between ignored samples is found");
+        check(aroundGap.isEmpty(), "isolated point between gaps is not a peak");
+        for (double gap : {nan, inf, -inf}) {
+            check(findPeaks({0, 1, gap, 0}, makeSweep(4), 0.0).isEmpty(),
+                  "missing right neighbour is not skipped");
+            check(findPeaks({0, gap, 1, 0}, makeSweep(4), 0.0).isEmpty(),
+                  "missing left neighbour is not skipped");
+            check(findPeaks({0, 1, 1, gap, 1, 1, 0}, makeSweep(7), 0.0).isEmpty(),
+                  "no plateau across a gap");
+        }
         const QVector<double> missing = {nan, nan, nan, nan};
         check(findPeaks(missing, makeSweep(missing.size()), -1e300).isEmpty(),
               "no peaks without finite samples");
@@ -131,7 +138,16 @@ int main()
         const QVector<double> values = {0, 5, 0};
         const auto peaks = findPeaks(values, data, 0.0);
         check(peaks.isEmpty(), "peak with a non-finite frequency is ignored");
+        data = makeSweep(8);
+        data[2].freqHz = nan;
+        const auto split = findPeaks({0, 4, 4, 4, 0, 1, 1, 0}, data, 0.0);
+        check(split.size() == 1 && samePeak(split[0], 5, 1),
+              "missing frequency breaks plateau without hiding a later valid peak");
     }
+    check(findPeaks({0, 5, 0, 0}, makeSweep(4), 0, 64, {{1,2,2},{9,10,2}}).isEmpty(),
+          "a peak cannot borrow a neighbour from another band");
+    check(findPeaks({0, 5, 0}, makeSweep(3), 0, 64, {{1,2,2},{2,3,2}}).size() == 1,
+          "a shared endpoint remains a valid peak");
     // maxCount truncates after sorting by value; zero/negative returns nothing.
     {
         const QVector<double> values = {0, 1, 5, 1, 0, 4, 0, 3, 0};

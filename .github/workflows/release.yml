@@ -99,7 +99,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/Qt/6.10.3/macos"
           cmake --build build --parallel 3
-          ./build/tst_core
+          ctest --test-dir build --output-on-failure --no-tests=error
       - name: Deploy application bundle
         run: |
           APP="build/ZeenkoVNA.app"
@@ -159,59 +159,31 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.3.0 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA ${{ github.ref_name }} — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
-            Changes in this release:
+            Changes in 1.4.0:
 
-            - **Advanced measurement features**:
-              - **TDR time gate**: band-pass/band-stop gate with start/stop time, rectangular/Hann/
-                Hamming window and an FFT round trip back to frequency-domain traces and exports.
-              - **Two-Thru fixture de-embedding**: capture a calibrated 2xThru measurement and remove
-                identical reciprocal fixture halves with an ABCD square-root half network.
-              - **Matching network**: embed/de-embed cascaded series/shunt R, L and C at port 1 or
-                port 2, including the one-port reflection case.
-              - **Reference impedance renormalization**: display/analyze/export at 50 Ω, 75 Ω or a
-                custom reference impedance; non-50 Ω Touchstone input is converted to the internal
-                50 Ω basis and exported headers use the selected reference.
-              - **Through normalization**: normalize S21/S12 against a calibrated through measurement.
-              - **Markers**: Peak Table with threshold and click-to-marker, plus linked marker groups
-                A–D that move together.
-            - **Stability and data integrity**: reject incomplete NanoVNA sweeps, malformed or truncated
-              HEX images, and invalid SOL calibrations. Limit tests distinguish failed, invalid and
-              untested data. Non-50 Ω Touchstone references are now renormalized instead of rejected.
-            - **Calibration isolation**: active calibrations and named slots are separated by device
-              identity and from simulators. Legacy family-level calibrations are retained but not
-              automatically applied; devices without a serial need recalibration on each connection.
-            - **Measurement fixes**: correct resonance, nonuniform port-extension delay, trace math,
-              reverse cable VF, marker searches, and automatic capture of forward transmission.
-            - **TDR safety**: bound transform memory; candidate peaks are not proof of a fault, and
-              the periodic boundary exclusion is explicitly displayed.
+            - **Through direction**: Automatic normalizes both directions for a complete two-port sweep or
+              just S21 for forward-only data. S21 only leaves S12 unchanged. Clear the capture to change
+              direction. This does not provide reverse measurements or enable forward-only renormalization.
+            - **Portable references**: save a 2xThru or through capture as a separate `.zref` (JSON).
+              Complete a sweep, pause, load the file and confirm the compatibility preview. Check the
+              instrument manually if it has no serial number. No automatic activation across sessions.
+            - **Fixture networks (S2P)**: load, orient and explicitly enable a left and/or right fixture
+              for embedding or de-embedding a full two-port sweep, including an offline Touchstone DUT.
+              Live de-embedding requires a valid applied 12-term calibration. Disable 2xThru and through
+              normalization first. Unavailable fixture data or an ill-conditioned inverse blocks limit
+              decisions, measurement exports and auto-save.
+            - **Graphical time gate**: drag the edges or enter Start/Stop or Center/Span in ns or metres,
+              including gates across the FFT period boundary. Cancel leaves the gate unchanged.
+            - **TDR peak table**: filter impulse candidates by magnitude and spacing in the guarded
+              positive-time range. Double-click to mark the exact FFT sample.
+            - **Trace math and Smith aids**: per-trace ordered scalar math pipelines (median,
+              arithmetic, normalization, memory and expressions) and optional Smith-chart constant
+              VSWR/R/X/Q curves. These change display/analysis values, not measurements or exports.
 
-            - **Two-port LibreVNA support**:
-              - **Reverse transmission port extension (S12)** has its own delay and offset; it is no longer
-                forced to share the forward S21 settings. The values are stored in calibration slots and
-                loaded/exported with the rest of the correction.
-              - **Auto delay** now supports S11, S21, S12 and S22. Marker → E-delay adds the group delay of
-                the marker's trace to the correct channel (S11/S21/S12/S22); S22 no longer writes the S11
-                delay.
-              - **Measure → Direction** selects Forward (S11/S21) or Reverse (S22/S12) for every analysis
-                mode. Reflection analyses use S22 and transmission analyses use S12 in reverse mode.
-              - **TDR channel** selects S11 or S22 for the time-domain reflection transform; markers,
-                search/tracking, the info read-out and Largest discontinuity follow the chosen channel.
-                The Display panel and Measure panel hide reverse controls when the connected device does
-                not measure the reverse direction.
-              - The Measure mode labels now show both channels (e.g. Filter (S21/S12), Cable (S11/S22)).
-              - Two-port calibration-slot JSON and the active calibration JSON round-trip the S12
-                correction fields.
-            - **Documentation**: Chinese and English user guides updated for the time gate,
-              Two-Thru, matching network, reference impedance, through normalization and Peak Table.
-            - **Includes everything from 1.2.6**: TDR window-gain correction, complete marker details/
-              Delta, S21/S12 transmission impedance formats, four filter topologies with cutoffs/roll-off,
-              search enhancements, Auto Delay, outlier-discarding averaging, and robust Touchstone import.
-
-            Not included in this build (feature requests still open from the thread): per-segment
-            power/IFBW/averaging settings, START>STOP>STEP entry, frequency-list sweeps, automatic
-            LibreCAL port identification, and circular-arc interpolation on the Smith chart.
+            These changes have not been tested on physical instruments. Two-Thru assumes identical
+            reciprocal halves, not IEEE P370 extraction. Gates are not independent per display trace.
 
             Assets:
 

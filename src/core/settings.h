@@ -2,6 +2,7 @@
 // Application settings snapshot: the JSON document used by the Export tab's
 // "Export settings" / "Import settings" so a full setup can be saved/restored.
 #include "analysis.h"
+#include "tracepipeline.h"
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -19,6 +20,7 @@ struct TraceSetting {
     double ref = 0.0;
     double refPos = 11.0;
     bool autoScale = true;
+    QVector<TraceMathOperation> mathPipeline;
 };
 
 // One band of a segmented sweep. Frequencies are stored in MHz like the normal start/stop fields;
@@ -52,6 +54,7 @@ struct AppSettings {
     // Smith chart: marker readout format (SmithReadout enum) and the admittance ("Y") grid.
     int smithReadout = 0;
     bool smithAdmittance = false;
+    bool smithConstants = false;
     TraceSetting traces[8];
     bool logX = false;
     double markerHz[8] = {};

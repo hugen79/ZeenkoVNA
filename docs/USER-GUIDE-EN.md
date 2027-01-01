@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.3.0 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.4.0 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -50,12 +50,19 @@ What it gives you:
 - A complete calibration chain: one-port SOL/SOLT, **two-port 12-term SOLT**, **LibreCAL electronic
   calibration**, port extension, calibration slots per device identity, and the device's own
   calibration.
-- Advanced processing: **TDR time gate** (frequency-domain round trip), **Two-Thru fixture
-  de-embedding**, **matching-network embedding/de-embedding**, **reference-impedance
-  renormalization**, **through normalization**, Peak Table and linked markers.
+- Advanced processing: graphical time gate, frequency and time-domain peak tables, linked markers,
+  Two-Thru, through normalization, standalone `.zref` files, embedding and de-embedding of left/right
+  S2P fixtures and matching networks, and reference-impedance renormalization.
+- Display aids: per-trace ordered math pipelines (median filtering, scalar arithmetic, normalization,
+  Memory and expressions) and Smith-chart constant VSWR, normalized resistance/reactance and Q
+  curves, with an optional admittance grid.
 - Markers, measurements (SWR / resonances / L-network match / filter / crystal / cable / LC), a limit
   test, Touchstone and CSV export, and firmware updates (DFU / serial bootloader / `.vnafw`).
-- A built-in simulator and a “LibreVNA demo”, so every workflow can be exercised without hardware.
+- A built-in simulator and a “LibreVNA demo” for practising sweeps, calibration and analysis.
+  Simulated results do not establish accuracy on a real instrument.
+
+**Validation:** The new features in 1.4.0 have not been tested on physical instruments. Check the
+results against a known device before using them for limit decisions.
 
 ---
 
@@ -80,7 +87,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.3.0-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.4.0-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -133,8 +140,13 @@ udev rule above is still required.
 ![The main window: header bar, rectangular chart, the panel buttons on the right, the marker table and the analysis panel below](images/main.png)
 
 
-- The panel buttons (including the new **De-embedding** tab) behave like WebVNA's tabs: opening one closes the others and the active
-  button stays highlighted. Each panel is a separate window you can move, float and resize.
+- The main panel buttons (Stimulus, Calibrate, Display, Markers, Measure, Device, Files) behave
+  like WebVNA's tabs: opening one closes the others and the active button stays highlighted.
+  **De-embedding** is no longer a top-level button; together with port extension it is integrated
+  into the **Calibrate → De-embedding** window, with
+  **Port extension** and **De-embedding** tabs. This avoids the extra button overlapping the main
+  panel and keeps calibration/advanced de-embedding workflow together. Each panel is a separate
+  window you can move, float and resize.
 - The header **calibration badge** opens the Calibrate panel. Its colour tells what the calibration
   means for the data on screen:
   - green — applied point for point;
@@ -177,18 +189,29 @@ unmeasured bands; close the gaps or use a normal sweep first.
 
 **Automatic splicing**: a normal linear, logarithmic or CW sweep that asks for more points than one
 device transfer can carry is split into contiguous passes and joined into one complete trace. Partial
-traces refresh as the passes arrive.
+traces are previews only.
+
+**Each pass must be complete in a single round.** A LiteVNA pass with missing points is rejected;
+neighbouring samples are not copied or interpolated to fill the holes. LibreVNA does not merge
+adjacent rounds, even in continuous mode. This is separate from joining planned segments or
+averaging complete sweeps. If points repeatedly go missing, check the USB connection and retry
+with fewer points per pass.
 
 ---
 
 ## 7. Display: traces, scales, memory, TDR
 
-![Display panel: layout, the channel/format/chart/colour of all eight traces, scale, memory slots, reference files and TDR](images/panel2.png)
+<figure>
+<img src="images/panel2.png" alt="Display panel" style="max-height: 205mm;">
+<figcaption>Display panel: layout, the channel/format/chart/colour of all eight traces, scale, memory slots, reference files and TDR</figcaption>
+</figure>
 
 ### 7.1 Layout and traces
 
 - **Layout**: single, left-right, top-bottom, two-on-top-one-below, one-on-top-two-below,
   two-on-the-left-one-on-the-right, one-on-the-left-two-on-the-right, four charts (2×2).
+- The trace list has a small header row: **Trace / Param / Format / Chart / Color / Smooth**,
+  aligned with the TR button, S-parameter, format, chart slot, colour button and smoothing points.
 - Up to 8 traces (TR1–TR8). Each trace selects:
   - **channel**: S11 / S21 (S12 / S22 on a two-port instrument);
   - **chart slot**: C1–C4 or off;
@@ -199,12 +222,34 @@ traces refresh as the passes arrive.
   - **colour**, and either auto scale or **scale/div + reference + reference position** (per trace).
 - A slot holding both rectangular and circular traces automatically becomes an **overlay** chart
   (the Smith grid is drawn on top of the rectangular plot).
+- The **C** button in the Smith chart tool strip or **Show Smith constant curves** in the Display
+  panel overlays constant VSWR, normalized resistance, normalized reactance and constant-Q curves;
+  **Show admittance grid** overlays the admittance grid. These are reading aids only and do not
+  change measurements, calibration or exports; the Display checkboxes also work on overlay charts.
+
+![Smith constant aids and the Smith display options in the Display panel](images/smith-options.png)
 
 ### 7.2 Memory traces (A–D) and math
 
 - **Store A/B/C/D** copies the active trace into that memory slot; **Clear** empties it.
 - **TRn shows**: data / data + memory / memory only; **Normalize** and **Normalize peak** scale the
   trace (subtracting a memory trace shows the change).
+- **Math pipeline…** builds an ordered per-trace scalar chain: median filtering, add/subtract/
+  multiply/divide by a constant, normalize to the first point or peak, add/subtract/divide by
+  Memory, and expressions using `x` (current displayed value) and `m` (Memory) with `abs`, `sqrt`,
+  `log10`, `log`, `exp`, `sin`, `cos`, `tan`, `min`, `max` and `pow`. Non-finite results become NaN.
+  The chain changes displayed and analysed trace values only; it does not alter measurement data,
+  calibration or exported files. Memory must use exactly the same frequency grid. Scalar math
+  chains are not available on Smith/POLAR circular formats. The quick memory math selector and
+  the chain are mutually exclusive: while a chain is active the selector shows Data and is
+  disabled; clear the chain to use the quick selector again.
+  In LOGMAG/S21 Gain formats, multiply/divide by a constant operates as a linear magnitude ratio
+  converted to dB (dividing by 2 subtracts 6.02 dB); add/subtract remain current displayed-scalar
+  operations. Memory slots are not stored in settings files: importing settings or clearing a
+  Memory removes memory-dependent math stages (with a warning); store Memory and re-add those
+  stages when needed.
+
+![Trace math pipeline dialog with median, expression and peak-normalization examples](images/math-pipeline.png)
 
 ### 7.3 Reference files
 
@@ -215,10 +260,10 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 
 - Transform: low-pass impulse, low-pass step or band-pass, computed with a zero-padded FFT.
 - Windows: rectangular, Kaiser 6, Kaiser 13, Hann, Hamming, Blackman and Blackman-Harris.
-- The window's coherent gain is compensated, so non-rectangular windows do not attenuate impulse
-  magnitudes or the largest-discontinuity read-out.
-- **Zero padding** ×1/×2/×4/×8/×16 refines the time axis; **Extrapolate to DC** estimates the
-  missing DC/low-band terms for low-pass transforms whose sweep does not start near 0 Hz.
+- Coherent gain is compensated, but window shape, bandwidth and sampling still affect peak readings.
+- **Zero padding** ×1/×2/×4/×8/×16 refines the time axis without adding bandwidth. **Extrapolate
+  to DC** estimates missing near-DC terms for low-pass transforms; it cannot replace low-frequency
+  measurements. Use band-pass mode if the sweep starts too high.
 - The X axis can be time or distance; set the **velocity factor** (or pick a common cable from the
   catalogue). A maximum distance of 0 means all.
 - On a two-port instrument the **Channel** selector chooses S11 (port 1) or S22 (port 2) as the
@@ -235,19 +280,40 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - In TDR mode the marker table's second column becomes **distance** or **time**, and
   Search/Tracking operate on the transformed time-domain response. Markers are placed on the
   positive-time curve (band-pass and both low-pass modes).
-- **TDR time gate** (a separate Display group): choose S11/S21/S12/S22, band-pass or band-stop,
-  start/stop time (ns) and a rectangular/Hann/Hamming window. It changes the **frequency-domain
-  data** through an FFT round trip, so charts, markers, analyses and exports all see the gated data.
-  Time zero is the calibration/reference plane; negative delays wrap around the periodic FFT
-  interval. A gate that excludes the main response also removes it from exports.
+
+#### Graphical time gate
+
+An FFT round trip changes the **frequency-domain data of the selected channel**. Gates are not
+independent per display trace. Charts, markers, analyses and exports all use the gated data. To
+keep the main response, include it in a band-pass gate or exclude it from a band-stop gate.
+
+1. In the **Display** time gate group, select S11, S21, S12 or S22, choose band-pass or band-stop
+   and a rectangular, Hann or Hamming window. Complete a sweep, pause and click **Edit time gate…**.
+   The editor shows the original and weighted impulse magnitudes from a complex baseband IFFT,
+   not the low-pass TDR curve. Close the editor to change channels.
+2. Drag either edge or enter **Start/Stop** or **Center/Span** in ns or metres. Check the velocity
+   factor VF first. For delay t in seconds, reflection distance (S11/S22) is `c × VF × t / 2`
+   for the round trip. Transmission distance (S21/S12) is `c × VF × t` for a one-way path.
+   Here c is the speed of light in vacuum.
+3. Time zero is the reference plane. Negative delays wrap to the end of the period. The gate
+   includes Start but excludes Stop. Set Stop beyond the FFT period T to span the boundary;
+   shading appears at both ends. For example, a 1 MHz step gives T = 1000 ns. Set 980 to 1020 ns
+   to cover 20 ns on each side of zero. If Span is at least T, band-pass keeps everything and
+   band-stop removes everything, regardless of the window.
+4. **Apply gate** applies and enables the gate. **Cancel** discards the edits.
+
+**Frequency grid:** use a continuous linear sweep. Large gaps or deviations greater than a quarter
+of the mean step from the uniform grid between the endpoints cause the gate to reject the sweep.
+Even mild resampling can alter narrow peaks. Bandwidth limits time resolution; the unambiguous
+period is approximately `T = 1/Δf`, where Δf is the frequency step.
 
 ### 7.5 Misc
 
 - **Logarithmic frequency axis** (also in the `View` menu).
-- **Reference impedance** (De-embedding panel): 50 Ω by default; 75 Ω or another value changes the
-  display/analysis/export reference while calibration keeps its internal 50 Ω basis. A Touchstone
-  file with any positive reference impedance is converted to the internal 50 Ω basis first and then
-  to the current display value; exported headers use the current reference impedance.
+- **Reference impedance** (Calibrate → De-embedding): calibration uses 50 Ω internally. You can convert
+  a one-port reflection (e.g. S1P) or a complete measured two-port matrix to 75 Ω or another
+  reference. Forward-only S11/S21 data must stay at 50 Ω. Reverse placeholders cannot supply the
+  missing measurements. Check the reference before comparing, analysing or exporting traces.
 - The small `C1…C4` chip in a chart's corner is its slot number.
 
 ---
@@ -268,11 +334,17 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - **Search**: Max / Min / Peak left / Peak right / Valley left / Valley right / −N dB lower/upper /
   Resonance (X = 0) / Peak next / Target left/right.
 - **Δ ref**: with a reference marker set, the other markers show differences.
-- **Link**: put markers into Group A–D; enabled markers in the same group move to the same
-  frequency together.
-- **Peak Table…**: lists local maxima of the current Search on trace above a threshold (up to 256),
-  sorted by value; double-click a row to place the active marker there. Peak Table works on the
-  frequency-domain trace values; TDR's largest candidate peak remains in the Display TDR read-out.
+- **Link**: enabled markers in each group A–D share a frequency. Each group can have at most one
+  tracking source; the other members follow it. Selecting another marker does not change the source.
+- **Markers → Peak table…**: in the frequency domain, lists up to 256 local maxima above a
+  threshold on the **Search on** trace, sorted by value. Double-click to mark a peak.
+- **Peak table in TDR mode**: searches the positive-time **impulse magnitude** of the selected
+  reflection channel, not the step response. The optional threshold is absolute (magnitude 1 is
+  0 dB). Minimum separation uses ns or metres to match the axis and defaults to zero. If peaks
+  are too close, the stronger one wins. The distance axis respects the maximum distance. In
+  band-pass mode the last `4 / bandwidth` seconds of the period remain visible but are excluded
+  from the search. Double-click one of the strongest 256 candidates to mark its exact FFT sample.
+  Sidelobes and reference-plane leakage can also produce peaks; a candidate is not proof of a fault.
 - **Marker details**: the card in the Markers panel shows all derived values for the active marker
   (magnitude, return loss, VSWR, R+jX, |Z|, Q, series/parallel L and C, admittance, and for S21/S12
   the series/shunt impedance and L/C). A channel selector chooses S11/S21/S12/S22, defaulting to the
@@ -323,20 +395,30 @@ The Measure panel also offers a **Cable** preset (RG-58, RG-213, RG-316, LMR-240
 RG-6, etc. — selecting one fills the velocity factor) and a **Known length** field; **Use VF from
 length** derives the velocity factor from the measured delay.
 
-The analyses that use impedance, matching networks or crystal parameters use the current
-**Reference impedance** (De-embedding panel, 50 Ω by default). SWR and transmission-loss
-quantities are ratio-based and are not affected.
+**Reference impedance affects readings.** A 50 Ω resistor has SWR 1 at a 50 Ω reference. At 75 Ω
+its reflection coefficient is −0.2 and its SWR is 1.5. A two-port network's S21 and transmission
+loss can also change. Before testing limits, check that **Reference impedance** in the
+Calibrate → De-embedding matches the specification for the mask.
 
 **Limit test**: pick a trace, enter upper and lower limit points (one point is a flat line, several
 make a sloped mask). The lines are drawn dashed with a **PASS** / **FAIL · n** badge and the
 signed **Worst margin** (positive = smallest remaining margin, negative = largest violation); the
-mask is saved with the settings.
+mask is saved with the settings. Only valid measurements receive a PASS or FAIL. If an enabled
+stage such as time gating, de-embedding or renormalization fails, the frame receives no verdict
+and cannot be exported or auto-saved. Uncorrected data are not substituted. Check the error,
+correct the settings or disable the unwanted stage, then confirm the result.
+If a channel declared as measured contains a non-finite sample, the whole acquisition is marked
+failed rather than silently downgraded to a one-port frame. Skipped exports and auto-saves report
+their reason in the UI or log.
 
 ---
 
 ## 10. Calibrate
 
-![Calibrate panel: OPEN/SHORT/LOAD on port 1, ISOLATION/THRU, the cal-kit definition, port extension and the calibration slots](images/panel5.png)
+<figure>
+<img src="images/panel5.png" alt="Calibrate panel" style="max-height: 205mm;">
+<figcaption>Calibrate panel: OPEN/SHORT/LOAD on port 1, ISOLATION/THRU, the cal-kit definition, the De-embedding entry and the calibration slots</figcaption>
+</figure>
 
 ### 10.1 Basics
 
@@ -348,7 +430,8 @@ mask is saved with the settings.
   The current nanoVNA text-protocol driver does not read a serial number: its active calibration
   is session-only and named slots are unavailable. Use **Export file / Import file** to back up
   and restore a calibration explicitly, after verifying that it belongs to the current device.
-- Every view that shows data uses the calibration (charts, Smith chart, exports, analyses).
+- Charts, analyses and exports reflect the calibration used for the measurement. Run a fresh
+  sweep after changing the device calibration mode.
 - Standard capture is refused while a custom segmented plan has gaps. Close the gaps, or calibrate
   first with a normal sweep; a calibration captured on a full sweep still applies to segmented data.
 - While a standard is being captured the Calibrate panel shows an indeterminate **Measuring …**
@@ -362,7 +445,7 @@ mask is saved with the settings.
 1. Connect the **open** standard to the measured port, click **Open**.
 2. Connect the **short**, click **Short**.
 3. Connect the **load**, click **Load**.
-4. For S21 connect a **through** and click **Thru** (Enhanced response improves one-port S21).
+4. For S21 connect a **through** and click **Thru** (optionally select **Enhanced response**).
 5. Click **Done (apply)**.
 
 > On a LibreVNA the Calibrate panel splits into Port 1 and Port 2 groups; terminate the other port
@@ -388,12 +471,19 @@ an actionable message instead of a silently accepted bad calibration.
 - Flow: choose the LibreCAL port mapping and **coefficient set** (e.g. FACTORY), pick one-port or
   two-port, and the app switches the module's relays, captures each standard and solves the
   calibration (SOL for one port, 12-term for two).
-- The status line shows “Reading P1 OPEN…” style progress. Every relay switch is verified (the trace
-  must change), with retries, so a stuck relay cannot silently capture the same standard twice.
+- The status line shows progress such as “Reading P1 OPEN…”. The app can check for a change in
+  response and retry. This is not relay position feedback or proof of correct wiring. If switching
+  or solving fails, check the port mapping, cables and coefficient set before repeating the capture.
+  Verify the result with a known device not used in the calibration.
 - The capture always uses the **device's raw data** — solving against already-calibrated data would
   produce wrong error terms.
 
 ### 10.5 Port extension
+
+Port extension and advanced de-embedding share the **Calibrate → De-embedding**
+window, with **Port extension** and **De-embedding** tabs. The De-embedding tab no longer maintains
+a second set of port-extension controls, so the entry points cannot diverge; edits apply
+immediately to processing and display.
 
 Per port: delay (s), extension length (m), DC loss (dB), loss (dB) and the loss reference frequency.
 **Open / Short** buttons measure a standard at the far end of the extension and derive the delay.
@@ -401,37 +491,100 @@ Per port: delay (s), extension length (m), DC loss (dB), loss (dB) and the loss 
 marker when enabled, otherwise the whole sweep). Use it to move the calibration plane to the end of
 a cable.
 
+![Port extension tab of the De-embedding window: per-port delay/loss, Open/Short, Auto delay and reset](images/port-extension.png)
+
 ### 10.6 Advanced de-embedding, reference impedance and through normalization
 
-These stages live in the **De-embedding** panel. Their order is: calibration → through
-normalization → port extension → Two-Thru → matching network → reference-impedance
-renormalization → time gate. Calibration and port extension still use the internal 50 Ω basis.
+Live processing order: calibration → through normalization → port extension (Port extension tab in Calibrate → De-embedding) → Two-Thru or
+independent S2P fixtures → matching network → reference-impedance renormalization → time gate.
+Processing uses 50 Ω internally until renormalization. Open **Calibrate → De-embedding** and select the **De-embedding** tab for the following steps.
 
-- **Two-Thru fixture de-embedding**: calibrate at the fixture reference plane, connect the two
-  fixture halves together (2xThru) and click **Measure 2xThru** to capture the calibrated data,
-  then enable the option. The software assumes identical, reciprocal fixture halves, extracts a
-  half network with the ABCD square root of the 2xThru measurement and applies `H⁻¹ M H⁻¹`.
-  The fixture capture is session data: capture it again after a restart or settings import.
-  Frequencies outside the captured fixture range are rejected and the correction is skipped for
-  that sweep. The capture uses calibration-only data and excludes port extension; set port
-  extension to zero before capturing 2xThru (or otherwise make the capture plane match the
-  application plane).
+**Capability-specific panels:** the Port extension tab always shows Port 1. A full two-port
+instrument (LibreVNA, LibreVNA demo or a full S2P replay) additionally shows Port 2, S12 and the
+S21/S22/S12 terms; forward-only or one-port devices hide Port 2/S12, and S21 terms appear only when
+the device or replay file actually supplies transmission data. In the De-embedding tab, Two-Thru
+and left/right S2P fixtures appear only with full two-port capability; through normalization is
+hidden without transmission, and reference-impedance changes are enabled only for one-port
+reflection or complete two-port data. Hidden functions do not participate in processing and leave
+no duplicate controls behind.
+
+![De-embedding tab under Calibrate → De-embedding: reference impedance, 2xThru, through normalization, reference files, left/right S2P and matching network](images/deembedding-window.png)
+
+#### Choose and capture a reference
+
+- **Identical reciprocal fixture halves:** use Two-Thru. Apply a valid 12-term calibration across
+  the entire sweep, set port extension and connect the two halves directly. Measure all four
+  S-parameters. The app takes the ABCD matrix square root of the 2xThru to obtain a half network H
+  and applies `H⁻¹ M H⁻¹` to the measurement matrix M. This is not IEEE P370 extraction and cannot
+  separate arbitrary different fixtures from a single measurement.
+- **Remove the through response:** connect the through standard and set **Through direction**.
+  **Automatic** divides the measured S21 and S12 by their respective through values on a full
+  four-parameter sweep. On a forward-only sweep it selects **S21 only**. You can also select
+  **S21 only** explicitly: the reference contains S11/S21, the result is `S21 measured / S21 through`
+  and any measured S12 stays unchanged. Neither mode changes reflections. The through signal in
+  each direction used must not be zero or too small. Normalization does not replace calibration
+  or supply missing reverse data. A forward-only sweep still cannot be matrix-renormalized.
+
+1. Stop continuous acquisition. With the reference connected, click **Sweep** once and wait for
+   a complete, successful sweep without gaps and idle acquisition.
+2. Click **Use current sweep as 2xThru** or **Use current sweep as through**. Both use the current
+   frame; neither starts a sweep or detects a cable change. Capturing one successfully replaces the
+   other. Capture locks the through direction. Click **Clear** before changing it and recapturing.
+3. Check the reference type, frequency range and enabled status, then connect the device under test
+   (DUT) and sweep again. Keep the instrument, calibration and reference plane unchanged. Recapture
+   after changing calibration or port extension.
+
+#### Save and load a reference (.zref)
+
+1. Keep the connection, calibration and reference plane unchanged. Click **Save reference…** to
+   write the current 2xThru or through capture to a standalone `.zref` (JSON) file. It is neither a
+   calibration slot nor a Touchstone overlay.
+2. References are not automatically activated on restart or settings import. Reconnect the original
+   instrument, restore the same calibration and port extension, complete a sweep, pause and click
+   **Load reference…**. The app checks device identity, the reference-plane fingerprint (including
+   calibration, source and port extension), measurement direction, frequency coverage and numeric
+   validity. Simulator references are not for hardware. File replay cannot capture or load a `.zref`.
+3. Review the reference type, capture time, instrument, point count and frequency range in the
+   preview. **Confirm to replace the current reference and apply the file.** If there is no serial
+   number, check the instrument yourself. If using internal calibration, also verify its state on
+   the device. If unsure about the cables, calibration or reference plane, cancel and remeasure.
+   A transient scan timeout or acquisition failure does not delete the captured reference; a later
+   valid frame continues to use it while instrument identity, calibration and reference plane still
+   match. It becomes invalid only when the plane changes, a different instrument is connected, or
+   the user clears it.
+
+#### Fixture networks (S2P)
+
+Use this option when the individual fixtures have known two-port models. They can be different,
+and you can process either side on its own.
+
+1. Use a full two-port sweep with all four measured parameters or replay a full Touchstone `.s2p`
+   as the offline DUT (section 14). Live de-embedding requires an applied, valid 12-term calibration
+   covering the sweep. Disable Two-Thru and through normalization first.
+2. Load **Left S2P…**, **Right S2P…** or both. An empty side is an ideal through. Orient each file
+   left to right: **Port 1 → left fixture → DUT → right fixture → Port 2**. Port 1 of the left file
+   faces the instrument; port 1 of the right file faces the DUT. Use **Flip** on either side whose
+   file has the opposite orientation.
+3. Choose **Embed** to simulate adding the fixtures or **De-embed** to remove them, then tick
+   **Apply S2P networks**. Tick it again after loading or clearing either side. Reload and enable
+   the files in a new session.
+
+**Grid and numerical checks:** each fixture file must contain four parameters at 2 to 65,535
+frequencies and fit within 32 MiB. Use strictly increasing frequencies covering the DUT. Imported
+data is processed at 50 Ω. Prefer the same dense grid for references, fixtures and DUT. There
+is no extrapolation. Interpolation requires a transmission phase step below 90° between adjacent
+samples in each direction used. Whole turns missed between samples cannot be detected. To remove
+a fixture, both its S21 and S12 magnitudes must exceed `1e-6` (−120 dB) across the band. This
+numerical safeguard is not a dynamic range specification and does not exclude DUT transmission
+zeros. Unavailable reference or fixture data, missing coverage or an ill-conditioned inverse blocks
+limit decisions, measurement exports and auto-save for that frame.
+
+#### Matching networks and reference impedance
+
 - **Matching network**: add a cascade of series/shunt R, L and C at Port 1 or Port 2 and choose
   **Embed** or **De-embed**. Two-port cascades are supported; a one-port dataset only supports the
   Port 1 reflection correction. The UI units are Ω, nH and pF.
-- **Reference impedance**: changes the display/analysis reference. Stored Memory traces are
-  renormalized too, so they keep representing the same physical device.
-- **Through normalization**: divides S21 and S12 by an already-calibrated through measurement
-  (S11/S22 are unchanged). Data must lie within the captured through range and the through
-  S21/S12 must be non-zero. Unlike 12-term SOLT it only corrects the transmission ratio and does
-  not replace a full calibration.
-
-Two-Thru and through-normalization capture frames are not restored on every start; settings
-files save the matching-network parameters and enable flags, but the fixture/through frames must
-be captured again and their switches reset when settings are loaded.
-Touchstone replay and reference curves are treated as finished measurements: current
-Two-Thru/matching-network/through corrections are not applied to them, while reference impedance
-and display still follow the current settings.
+- **Reference impedance**: conversion requires one-port reflection or full two-port data (section 7.5).
 
 ### 10.7 Calibration slots
 
@@ -442,6 +595,7 @@ and display still follow the current settings.
 ### 10.8 The device's own calibration
 
 Enable **Use device's own calibration**:
+
 - LiteVNA uses `DATA_MODE 3`; a nanoVNA (firmware ≥ 7.0.1) uses the masked `scan` command, so the
   **device firmware** returns already-calibrated data;
 - the app's calibration is then **not** stacked on top (that would calibrate twice) and the
@@ -523,14 +677,18 @@ through the serial-bootloader window; the device restarts into the new firmware 
 |---|---|
 | **Touchstone format** | `Real/Imag`, `Mag/Angle` or `dB/Angle` |
 | **File name prefix** | prefix of exported file names (default `ZeenkoVNA`) |
-| **Save every sweep as Touchstone** | auto-save: one file per sweep into the chosen folder |
+| **Save every sweep as Touchstone** | auto-save only successfully processed, complete sweeps into the chosen folder |
 | Auto-save format | S2P when S21 is available; unmeasured reverse parameters are labeled placeholders |
 | **Auto-save folder…** | choose that folder |
-| **Save S1P / S2P / CSV** | manual export of the current, **calibrated** data; a one-direction instrument writes `.s2p` with S12 = S21 and S22 = 0 (the panel says so) |
-| **Import .s1p/.s2p as reference…** | overlay as a dashed reference curve; unordered frequencies are sorted, Touchstone files with a non-50 Ω reference are converted to the internal 50 Ω basis, and malformed rows/non-S parameters are rejected with a clear error |
+| **Save S1P / S2P / CSV** | export the current valid measurement; check calibration status first. For forward-only `.s2p` exports, S12 = S21 and S22 = 0 are placeholders, not measured reverse data |
+| **Import .s1p/.s2p as reference…** | overlay as a dashed curve; frequencies are sorted. Non-50 Ω S1P and full two-port S2P are converted to 50 Ω internally. Forward-only S2P cannot be renormalized. Malformed rows and non-S parameters are rejected |
 | **Export / Import settings…** | whole settings set as JSON (traces, markers, calibration slot index, …) |
 | **Reset all settings** | back to the per-family factory defaults |
 | **Language** | English, 中文, Español, Français, Português, Русский, 日本語, 한국어, Deutsch, Polski, Українська, Nederlands |
+
+Settings files do not include Memory slots. If a trace math chain depends on Memory, importing
+settings or clearing Memory removes those stages and logs a warning; store Memory again and re-add
+the stages when needed.
 
 ---
 
@@ -546,8 +704,10 @@ No hardware needed:
   point count follow the file). Files with more than 1,001 points are replayed verbatim (up to
   65,535 points) instead of being interpolated down to the simulator's default 1,001-point
   ceiling. Disconnect real hardware first. Replay is treated as a finished measurement: the
-  current calibration, Two-Thru, matching-network and through correctors are not applied;
-  reference impedance and display still follow the current settings.
+  current calibration, port extension, Two-Thru, matching-network and through corrections are not
+  applied. You can manually load and enable independent S2P fixtures for a full two-port DUT or
+  enable a time gate on a measured channel. Reference impedance and display still follow the current
+  settings.
 
 `ZeenkoVNA.exe --sim --run` starts straight into a continuously sweeping simulator, handy for demos
 and screenshots.
@@ -581,6 +741,7 @@ and screenshots.
 | Screenshot slow or failing | the device answered with a picture file instead of pixels (its own screenshot format); follow the on-screen hint and switch it back |
 | Device still in DFU after an update | click **Restart device**, otherwise power-cycle it (section 12) |
 | UI feels slow | turn off continuous sweep, or lower points/averaging; `ZEENKOVNA_LOG_TIMING=1` shows the paint cost |
+| Trace blank, export refused or INVALID shown | check the math-pipeline expression (for example `x +`), whether Memory is selected, any math chain left on a Smith/POLAR trace, and whether acquisition reported a non-finite channel sample; read the INVALID banner and the log. |
 | LibreVNA protocol mismatch | firmware and app disagree — update the firmware or the app |
 
 ---
@@ -620,6 +781,25 @@ Z phase, return loss, mismatch loss, gain.
   the trademarks or product names of their respective owners and are used only to describe
   compatibility; no affiliation or endorsement is implied.
 - The full license texts are in the application's **About** window and the project `README.md`.
+
+### 17.5 Changes in 1.4.0
+
+- Per-trace ordered math pipelines: median filtering, scalar arithmetic, normalization, Memory
+  operations and expressions, with settings persistence, expression validation and Memory-stage
+  cleanup.
+- Smith-chart constant VSWR, normalized resistance, normalized reactance and Q curves, plus
+  Display-panel switches for Smith constants and the admittance grid; overlay charts are covered.
+- Reference-plane state is separated from display accumulation so a transient acquisition failure
+  does not delete a captured 2xThru/through reference. Channels declared as measured are checked at
+  every point, and non-finite frame data cannot be exported. Clearing through normalization
+  restores Automatic direction.
+- Port extension and advanced de-embedding are consolidated into the two tabs of the
+  **Calibrate → De-embedding** window, removing split or duplicate controls and
+  showing capability-specific content for one-port, forward-only and full two-port instruments.
+- **De-embedding** is no longer a top-level sidebar button, removing the overlapping button from
+  the main panel.
+- TRL, waterfall plots, LibreVNA power sweeps and P1dB compression measurement are not included in
+  this release. Software tests do not establish accuracy on a physical instrument.
 
 ---
 

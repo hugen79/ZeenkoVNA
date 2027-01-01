@@ -5,6 +5,53 @@
 #include <algorithm>
 #include <cmath>
 
+namespace {
+
+QJsonArray mathPipelineToJson(const QVector<TraceMathOperation> &pipeline)
+{
+    QJsonArray out;
+    for (const TraceMathOperation &op : pipeline) {
+        if (out.size() >= kMaxTraceMathOps)
+            break;
+        QJsonObject o;
+        o["type"] = int(op.type);
+        o["value"] = std::isfinite(op.value) ? op.value : 1.0;
+        o["width"] = std::clamp(op.width, 3, 51);
+        o["expr"] = op.expression.left(kMaxTraceMathExpression);
+        out.append(o);
+    }
+    return out;
+}
+
+QVector<TraceMathOperation> mathPipelineFromJson(const QJsonValue &value)
+{
+    QVector<TraceMathOperation> out;
+    const QJsonArray arr = value.toArray();
+    for (const QJsonValue &v : arr) {
+        if (out.size() >= kMaxTraceMathOps)
+            break;
+        const QJsonObject o = v.toObject();
+        const int type = o["type"].toInt(-1);
+        if (type < 0 || type > int(TraceMathType::Expression))
+            continue;
+        TraceMathOperation op;
+        op.type = TraceMathType(type);
+        const double operand = o["value"].toDouble(1.0);
+        op.value = std::isfinite(operand) ? operand : 1.0;
+        int width = o["width"].toInt(3);
+        if (width < 3) width = 3;
+        if (width > 51) width = 51;
+        if ((width & 1) == 0) ++width;
+        if (width > 51) width = 51;
+        op.width = width;
+        op.expression = o["expr"].toString(QStringLiteral("x")).left(kMaxTraceMathExpression);
+        out.append(op);
+    }
+    return out;
+}
+
+} // namespace
+
 QJsonObject settingsToJson(const AppSettings &s)
 {
     QJsonObject o;
@@ -52,6 +99,7 @@ QJsonObject settingsToJson(const AppSettings &s)
     d["logX"] = s.logX;
     d["smithReadout"] = s.smithReadout;
     d["smithAdmittance"] = s.smithAdmittance;
+    d["smithConstants"] = s.smithConstants;
     QJsonArray tr;
     for (int i = 0; i < 8; ++i) {
         const TraceSetting &t = s.traces[i];
@@ -65,6 +113,7 @@ QJsonObject settingsToJson(const AppSettings &s)
         o2["ref"] = t.ref;
         o2["refPos"] = t.refPos;
         o2["auto"] = t.autoScale;
+        o2["mathPipeline"] = mathPipelineToJson(t.mathPipeline);
         tr.append(o2);
     }
     d["traces"] = tr;
@@ -215,6 +264,7 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
     s->logX = d["logX"].toBool(false);
     s->smithReadout = d["smithReadout"].toInt(0);
     s->smithAdmittance = d["smithAdmittance"].toBool(false);
+    s->smithConstants = d["smithConstants"].toBool(false);
     const QJsonArray tr = d["traces"].toArray();
     for (int i = 0; i < 8 && i < tr.size(); ++i) {
         const QJsonObject t = tr[i].toObject();
@@ -227,6 +277,7 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
         s->traces[i].ref = t["ref"].toDouble(0.0);
         s->traces[i].refPos = t["refPos"].toDouble(11.0);
         s->traces[i].autoScale = t["auto"].toBool(true);
+        s->traces[i].mathPipeline = mathPipelineFromJson(t["mathPipeline"]);
     }
     const QJsonArray mk = o["markers"].toArray();
     for (int i = 0; i < 8 && i < mk.size(); ++i) {
@@ -474,6 +525,7 @@ AppSettings defaultAppSettingsForProfile(int family)
     s.displayLayout = 1;  // two charts, left / right
     s.smithReadout = 0;
     s.smithAdmittance = false;
+    s.smithConstants = false;
     // the reference implementation's `default_traces()`: TR1 S11 LOGMAG and TR4 S21 LOGMAG on chart 1, TR3 S11 SMITH
     // on chart 2, the rest switched off.
     struct TraceDefault { int channel; Format fmt; int chart; };

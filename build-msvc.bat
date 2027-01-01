@@ -1,7 +1,7 @@
 @echo off
 rem Windows x64 release built with MSVC (Visual Studio 2022) - the recommended package.
 rem
-rem   build-msvc.bat           configure + build + run tst_core
+rem   build-msvc.bat           configure + build + run the Release CTest suite
 rem   build-msvc.bat dist      also stage dist-msvc\ and zip it as ZeenkoVNA-<version>-win64.zip
 rem
 rem Requires: VS 2022 build tools and the Qt 6 msvc2022_64 kit with the SerialPort module

@@ -104,15 +104,11 @@ if (-not (Test-Path $exe)) {
 }
 Write-Host "binary: $exe"
 
-$testExe = Join-Path $build "Release\tst_core.exe"
-if (-not (Test-Path $testExe)) {
-    Write-Host "build finished but tst_core.exe was not found under $build" -ForegroundColor Red
-    exit 1
-}
-# The test binary is linked against the shared Qt DLLs; unlike the MinGW build there is no copy
-# of them next to the exe yet, so put the kit's bin directory on PATH for this run.
+# Use the matching CTest and Qt kit before deployment, including the offscreen platform plugin.
+$ctest = Join-Path (Split-Path $cmake -Parent) "ctest.exe"
 $env:PATH = (Join-Path $qt "bin") + ";" + $env:PATH
-& $testExe | Select-Object -Last 2
+$env:QT_PLUGIN_PATH = Join-Path $qt "plugins"
+& $ctest --test-dir $build -C Release --output-on-failure --no-tests=error
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Package) {

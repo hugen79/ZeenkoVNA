@@ -14,6 +14,8 @@ struct FirmwareSegment {
 struct FirmwareImage {
     QList<FirmwareSegment> segments;
     int size() const;
+    // Shared by the container reader and the last safety check before any USB requests.
+    bool validateSegments(QString *error) const;
 };
 
 // Returns false and sets *error on failure. baseAddress is used for .bin files.
@@ -29,4 +31,5 @@ struct FlashLayout {
     quint32 pageStart(quint32 address) const;  // start of the sector holding address
     int pageSize(quint32 address) const;       // 0 outside the flash
 };
+// Only the STM32 internal flash target is supported. Never infer sectors from a partial layout.
 FlashLayout parseFlashLayout(const QString &s, bool *ok = nullptr);

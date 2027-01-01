@@ -4,41 +4,40 @@
 #include <cmath>
 
 QVector<Peak> findPeaks(const QVector<double> &values, const QVector<SweepPoint> &data,
-                        double threshold, int maxCount)
+                        double threshold, int maxCount, const QVector<SweepSegment> &segments)
 {
     QVector<Peak> peaks;
     const int count = std::min(values.size(), data.size());
     if (count < 3 || maxCount <= 0)
         return peaks;
 
-    // Compact away non-finite samples so they neither form peaks nor hide a
-    // local maximum next to them. Index and frequency stay those of the source.
-    QVector<int> valid;
-    valid.reserve(count);
-    for (int i = 0; i < count; ++i) {
-        if (std::isfinite(values[i]) && std::isfinite(data[i].freqHz))
-            valid.append(i);
+    auto valid = [&](int i) {
+        return std::isfinite(values[i]) && std::isfinite(data[i].freqHz);
+    };
+    // A non-shared segment boundary is a break even if both endpoints are finite.
+    QVector<int> breaks;
+    int offset = 0;
+    for (int i = 0; i < segments.size(); ++i) {
+        if (i && segments[i].startHz > segments[i - 1].stopHz)
+            breaks << offset;
+        else if (i)
+            --offset;
+        offset += segments[i].points;
     }
-    if (valid.size() < 3)
-        return peaks;
-
-    for (int i = 1; i + 1 < valid.size();) {
-        const int here = valid[i];
-        if (!(values[here] > values[valid[i - 1]])) {
+    auto linked = [&](int right) { return !breaks.contains(right); };
+    for (int i = 1; i + 1 < count;) {
+        if (!linked(i) || !valid(i - 1) || !valid(i) || values[i] <= values[i - 1]) {
             ++i;
             continue;
         }
-        // The rising edge enters a plateau; extend over all equal neighbours.
+        // A gap also terminates a plateau; never look past it for a falling edge.
         int end = i;
-        while (end + 1 < valid.size()
-               && values[valid[end + 1]] == values[here]) {
+        while (end + 1 < count && linked(end + 1) && valid(end + 1) && values[end + 1] == values[i])
             ++end;
-        }
-        if (end + 1 < valid.size()
-            && values[here] > values[valid[end + 1]]) {
-            const int center = valid[(i + end) / 2];
-            if (values[center] >= threshold)
-                peaks.append(Peak{data[center].freqHz, values[center], center});
+        if (end + 1 < count && linked(end + 1) && valid(end + 1) && values[i] > values[end + 1]
+            && values[i] >= threshold) {
+            const int center = i + (end - i) / 2;
+            peaks.append(Peak{data[center].freqHz, values[center], center});
         }
         i = end + 1;
     }

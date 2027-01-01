@@ -22,10 +22,12 @@
 // If the interval span covers the full period T (or more), the gate is fully open
 // for bandpass and fully closed for bandstop; the window taper is not applied.
 //
-// Other S-parameters and the original frequency values are preserved. A non-uniform
-// (but strictly increasing) frequency grid is resampled linearly onto the N-point
-// uniform grid for the transform, and the gated response is interpolated back onto
-// the original frequencies.
+// Other S-parameters and the original frequency values are preserved. Only mild
+// jitter (each point within 1/4 bin of its nominal position) is resampled linearly
+// onto the N-point uniform grid. The pass response is interpolated back onto the
+// measured frequencies; stop is its complement relative to the measured values.
+// Larger deviations are rejected, even for full-period gates. A caller with a
+// segmented sweep plan must also reject known gaps not apparent from the samples.
 //
 // enabled=false returns the input unchanged. Invalid input returns ok=false, an empty
 // data vector and a non-empty error; otherwise ok=true and error is empty. Input is
@@ -52,6 +54,28 @@ struct TimeGateResult {
     bool ok = false;
     QVector<SweepPoint> data;
     QString error;
+    bool resampled = false;
+    double bandwidthHz = 0;  // end minus start frequency of the measured sweep
+    double periodSeconds = 0; // delay period 1/df
+    // Maximum absolute complex difference after interpolation to the FFT grid
+    // and back, before applying the gate. A diagnostic, not an error bound.
+    double maxInterpolationError = 0;
 };
 
 TimeGateResult applyTimeGate(const QVector<SweepPoint> &data, const TimeGateOptions &options);
+
+// The same padded complex baseband IFFT as applyTimeGate, before weighting.
+// Only channel and padFactor affect this cache; dragging the gate needs no FFT.
+// A non-empty error means there is no usable response.
+struct TimeGatePreview {
+    QVector<double> magnitude;
+    double periodSeconds = 0;
+    bool resampled = false;
+    QString error;
+};
+
+TimeGatePreview timeGatePreview(const QVector<SweepPoint> &data, const TimeGateOptions &options);
+
+// Pass weight at a delay within [0,T), for valid gate options and T > 0.
+// For a stop gate, display the complement (1 - pass) in the time domain.
+double timeGatePassWeight(double delaySeconds, double periodSeconds, const TimeGateOptions &options);

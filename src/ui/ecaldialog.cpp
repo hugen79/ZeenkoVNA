@@ -263,20 +263,36 @@ void ECalDialog::runCalibration()
     const bool full = settings.twoPort;
     const double previousPower = m_device->outputPowerDbm();
     const QString serial = m_device->serial();
+    const auto kind = m_device->kind();
+    const QString model = m_device->info().model;
+    // Progress updates pump the event loop. A reconnect (even with the same or an
+    // empty serial) must not let retries combine standards from different sessions.
+    bool interrupted = false;
+    QObject captureSession;
+    const auto interrupt = [&interrupted] { interrupted = true; };
+    connect(m_device, &DeviceService::deviceLost, &captureSession, interrupt);
+    connect(m_device, &DeviceService::closed, &captureSession, interrupt);
+    connect(m_device, &DeviceService::opened, &captureSession, interrupt);
+    const auto sameDevice = [&] {
+        if (!m_device->isOpen() || m_device->kind() != kind || m_device->serial() != serial
+            || m_device->info().model != model || m_device->isLibreVna() != full)
+            interrupted = true;
+        return !interrupted;
+    };
     const double calibrationPower = m_powerSpin ? m_powerSpin->value() : previousPower;
     struct RestorePower {
         DeviceService *device;
         double power;
-        QString serial;
+        const decltype(sameDevice) &stillConnected;
         ~RestorePower()
         {
-            if (device && device->isLibreVna() && device->serial() == serial)
+            if (device && stillConnected())
                 device->setLibrePowerDbm(power);
         }
-    } restore{full ? m_device : nullptr, previousPower, serial};
+    } restore{full ? m_device : nullptr, previousPower, sameDevice};
 
     const auto sweep = [&](double startHz, double stopHz, int points, QString *sweepError) {
-        if (!m_device->isOpen() || (full && m_device->serial() != serial)) {
+        if (!sameDevice()) {
             if (sweepError)
                 *sweepError = trx(QStringLiteral("The VNA disconnected during the calibration."));
             return QVector<SweepPoint>{};
@@ -288,7 +304,10 @@ void ECalDialog::runCalibration()
         request.stopHz = stopHz;
         request.points = points;
         request.rawData = true;   // the 12-term solve needs the device's uncalibrated data
-        return m_device->sweep(request, sweepError);
+        auto trace = m_device->sweep(request, sweepError);
+        if (!sameDevice())
+            return QVector<SweepPoint>{};
+        return trace;
     };
     const auto progress = [this](const ecal::StepText &step, int percent) {
         setStep(trArgs(step.text, step.args));
@@ -297,7 +316,13 @@ void ECalDialog::runCalibration()
     };
 
     const ecal::Result captured = ecal::capture(m_librecal, settings, sweep, progress);
+    if (!sameDevice()) {
+        m_progress->setValue(0);
+        setStep(QStringLiteral("The VNA disconnected during the calibration."));
+        return;
+    }
     if (!captured.ok) {
+        m_progress->setValue(0);
         if (!captured.solveError.text.isEmpty())
             setStep(trArgs(captured.solveError.text, captured.solveError.args));
         else
@@ -309,4 +334,3 @@ void ECalDialog::runCalibration()
     m_progress->setValue(100);
     accept();
 }
-

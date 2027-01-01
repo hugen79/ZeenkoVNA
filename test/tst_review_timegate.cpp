@@ -345,7 +345,7 @@ int main()
         for (int i = 0; exact && i < data.size(); ++i)
             exact = full.data[i].freqHz == data[i].freqHz
                     && full.data[i].s11 == data[i].s11 && full.data[i].s21 == data[i].s21;
-        check(exact, "non-uniform full-open gate preserves the grid exactly");
+        check(exact && !full.resampled, "non-uniform full-open gate preserves the grid exactly");
 
         options.startSeconds = 0.0;
         options.stopSeconds = 64.0 * kDt;
@@ -355,6 +355,54 @@ int main()
             gridPreserved = partial.data[i].freqHz == data[i].freqHz
                             && partial.data[i].s21 == data[i].s21;
         check(gridPreserved, "non-uniform partial gate preserves the original grid");
+        check(partial.resampled && partial.periodSeconds == period
+                  && partial.bandwidthHz == (data.size() - 1) * kDf
+                  && partial.maxInterpolationError > 0.0 && partial.maxInterpolationError < 0.1,
+              "partial gate reports resampling, span, period and round-trip discrepancy");
+        options.bandStop = true;
+        const auto stop = applyTimeGate(data, options);
+        bool complementary = gridPreserved && stop.ok && stop.data.size() == data.size();
+        for (int i = 0; complementary && i < data.size(); ++i)
+            complementary = near(partial.data[i].s11 + stop.data[i].s11, data[i].s11, 1e-12);
+        check(complementary, "partial pass and stop reconstruct the measured jittered grid");
+    }
+
+    // A peak 1/4 step late becomes 0.8 on the FFT grid and 0.6 after a
+    // round trip, independently of the chosen time window.
+    {
+        auto data = makeSweep(3);
+        data[1].freqHz += 0.25 * kDf;
+        data[1].s11 = Complex(0, 1);
+        TimeGateOptions options;
+        options.enabled = true;
+        options.stopSeconds = period / 2;
+        const auto r = applyTimeGate(data, options);
+        check(r.ok && r.resampled && std::abs(r.maxInterpolationError - 0.4) < 1e-12,
+              "interpolation diagnostic reports actual complex round-trip difference");
+        data[1].freqHz += 1.0;
+        checkError(applyTimeGate(data, options), "jitter beyond a quarter step rejected");
+    }
+
+    // The nominal grid [1,11,21,31] MHz would miss the 2 MHz peak entirely.
+    {
+        auto data = makeSweep(4, 1e6, 1e6);
+        data[3].freqHz = 31e6;
+        data[1].s11 = Complex(1, 0);
+        TimeGateOptions options;
+        options.enabled = true;
+        options.window = 0;
+        options.padFactor = 4;
+        for (bool stop : {false, true}) {
+            options.bandStop = stop;
+            options.stopSeconds = 40e-9;
+            checkError(applyTimeGate(data, options), "gapped partial gate rejected");
+            options.stopSeconds = 100e-9;
+            checkError(applyTimeGate(data, options), "full period cannot bypass gap check");
+        }
+        // A high carrier must not inflate a frequency-step-relative tolerance.
+        data = makeSweep(5, 1e10, 1.0);
+        data[2].freqHz += 0.5;
+        checkError(applyTimeGate(data, options), "grid tolerance is relative to df, not carrier");
     }
 
     // --- invalid input is reported instead of producing a silently empty result. ---

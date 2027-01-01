@@ -452,6 +452,19 @@ QWidget *ChartPane::buildSmithTools()
             m_smithLayer->setAdmittance(on);
         emit smithAdmittanceChanged(on);
     });
+    m_smithConstantsBtn = new QToolButton(w);
+    m_smithConstantsBtn->setObjectName(QStringLiteral("chartTool"));
+    m_smithConstantsBtn->setText(QStringLiteral("C"));
+    m_smithConstantsBtn->setToolTip(QStringLiteral("Show Smith constant VSWR, R, X and Q curves"));
+    m_smithConstantsBtn->setCheckable(true);
+    m_smithConstantsBtn->setChecked(m_smithConstants.enabled);
+    m_smithConstantsBtn->setFocusPolicy(Qt::NoFocus);
+    h->addWidget(m_smithConstantsBtn);
+    connect(m_smithConstantsBtn, &QToolButton::toggled, this, [this](bool on) {
+        m_smithConstants.enabled = on;
+        setSmithConstants(m_smithConstants);
+        emit smithConstantsChanged(on);
+    });
     return w;
 }
 
@@ -726,16 +739,18 @@ int ChartPane::markerNumberAt(const QPointF &pos) const
     for (const MarkerMark &mm : m_marks) {
         if (mm.index < 0 || mm.index >= m_data.size())
             continue;
-        const double px = m_plot->xAxis->coordToPixel(xAt(m_data, mm.index));
         if (m_tdr.enabled && !m_tdrY.isEmpty()) {
-            const int ti = tdrPointForDataIndex(m_tdr, mm.index, int(m_data.size()), int(m_tdrY.size()));
+            const int ti = mm.tdrSeconds < 0 ? tdrPointForDataIndex(m_tdr, mm.index, int(m_data.size()), int(m_tdrY.size()))
+                : tdrIndexAtDelay(m_tdr, mm.tdrSeconds, (m_data.last().freqHz - m_data.first().freqHz) / (m_data.size() - 1), int(m_tdrY.size()));
             if (ti < 0 || ti >= m_tdrY.size())
                 continue;
+            const double px = m_plot->xAxis->coordToPixel(m_tdrX[ti]);
             const double py = m_plot->yAxis->coordToPixel(m_tdrY[ti]);
             const double d = std::hypot(pos.x() - px, pos.y() - py);
             if (d < bestD) { bestD = d; bestNumber = mm.number; }
             continue;
         }
+        const double px = m_plot->xAxis->coordToPixel(xAt(m_data, mm.index));
         for (int i = 0; i < m_traces.size() && i < m_traceValues.size(); ++i) {
             if (!m_plot->graph(i)->visible())
                 continue;
@@ -1077,6 +1092,7 @@ void ChartPane::pushSmith()
         m_smith->setTraces(traces);
         m_smith->setPolar(polar);
         m_smith->setAdmittance(m_admittance);
+        m_smith->setConstants(m_smithConstants);
         m_smith->setReadoutLines(m_smithLines);
         m_smith->setMarkers(marks, m_activeNumber);
     }
@@ -1084,6 +1100,7 @@ void ChartPane::pushSmith()
         m_smithLayer->setTraces(traces);
         m_smithLayer->setPolar(polar);
         m_smithLayer->setAdmittance(m_admittance);
+        m_smithLayer->setConstants(m_smithConstants);
         m_smithLayer->setReadoutLines(m_smithLines);
         m_smithLayer->setMarkers(marks, m_activeNumber);
         if (m_plot)
@@ -1115,6 +1132,23 @@ void ChartPane::setSmithAdmittance(bool on)
         if (m_plot)
             m_plot->replot(QCustomPlot::rpQueuedReplot);
     }
+}
+
+void ChartPane::setSmithConstants(const SmithConstantOptions &options)
+{
+    m_smithConstants = options;
+    if (m_smithConstantsBtn) {
+        const QSignalBlocker b(m_smithConstantsBtn);
+        m_smithConstantsBtn->setChecked(options.enabled);
+    }
+    if (m_smith)
+        m_smith->setConstants(options);
+    if (m_smithLayer)
+        m_smithLayer->setConstants(options);
+    if (m_smith)
+        m_smith->update();
+    if (m_smithLayer && m_plot)
+        m_plot->replot(QCustomPlot::rpQueuedReplot);
 }
 
 void ChartPane::setTraces(const QVector<TraceSpec> &traces){
@@ -1657,7 +1691,7 @@ void ChartPane::setMarkers(const QVector<MarkerMark> &marks, int activeNumber)
         bool same = true;
         for (int i = 0; same && i < marks.size(); ++i)
             same = m_marks[i].number == marks[i].number && m_marks[i].index == marks[i].index
-                   && m_marks[i].delta == marks[i].delta;
+                   && m_marks[i].delta == marks[i].delta && m_marks[i].tdrSeconds == marks[i].tdrSeconds;
         if (same)
             return;
     }
@@ -1682,6 +1716,18 @@ void ChartPane::replot()
     if (!m_plot || m_data.isEmpty()) {
         m_tdrX.clear();
         m_tdrY.clear();
+        if (m_plot) {
+            // Do not leave the previous DUT or its green verdict on screen
+            // when the requested transform has failed or the source changed.
+            for (int i = 0; i < m_plot->graphCount(); ++i)
+                m_plot->graph(i)->setVisible(false);
+            for (auto *marker : m_markerPixmaps)
+                marker->setVisible(false);
+            m_refsDirty = true;
+            if (m_limitBadge)
+                m_limitBadge->hide();
+            m_plot->replot(QCustomPlot::rpQueuedReplot);
+        }
         return;
     }
     if (!(m_tdr.enabled && m_kind == Kind::Cartesian)) {
@@ -1764,7 +1810,8 @@ void ChartPane::replot()
             const int idx = m_marks[k].index;
             if (idx < 0 || idx >= m_data.size())
                 continue;
-            const int ti = tdrPointForDataIndex(m_tdr, idx, int(m_data.size()), int(xd.size()));
+            const int ti = m_marks[k].tdrSeconds < 0 ? tdrPointForDataIndex(m_tdr, idx, int(m_data.size()), int(xd.size()))
+                : tdrIndexAtDelay(m_tdr, m_marks[k].tdrSeconds, (m_data.last().freqHz - m_data.first().freqHz) / (m_data.size() - 1), int(xd.size()));
             if (ti < 0 || ti >= xd.size())
                 continue;
             QCPItemPixmap *pix = m_markerPixmaps[k * 8];
@@ -1860,7 +1907,8 @@ void ChartPane::replot()
                 continue;
             const bool hasMem = (t.memory >= 0 && t.memory < m_memories.size() && !m_memories[t.memory].isEmpty());
             const QVector<SweepPoint> *memory = hasMem ? &m_memories[t.memory] : nullptr;
-            QVector<double> v = processedTraceValues(m_data, t.channel, t.fmt, t.smoothing, t.math, memory);
+            QVector<double> v = processedTraceValues(m_data, t.channel, t.fmt, t.smoothing, t.math, memory,
+                                                     &t.mathPipeline);
             QVector<double> mv;
             if (hasMem)
                 mv = traceValues(smoothSweep(m_memories[t.memory], t.smoothing), t.channel, t.fmt);
