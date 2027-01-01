@@ -77,12 +77,39 @@ QJsonObject settingsToJson(const AppSettings &s)
         m["on"] = s.markerOn[i];
         m["trace"] = s.markerTrace[i];
         m["tracking"] = s.markerTracking[i];
+        m["group"] = s.markerGroup[i];
         mk.append(m);
     }
     o["markers"] = mk;
     o["deltaRef"] = s.deltaRef;
     o["searchBwLevel"] = s.searchBwLevel;
     o["searchTarget"] = s.searchTarget;
+    QJsonObject advanced;
+    advanced["displayZ0"] = s.displayZ0;
+    QJsonObject gate;
+    gate["enabled"] = s.timeGateEnabled;
+    gate["channel"] = s.timeGateChannel;
+    gate["bandStop"] = s.timeGateBandStop;
+    gate["startNs"] = s.timeGateStartNs;
+    gate["stopNs"] = s.timeGateStopNs;
+    gate["window"] = s.timeGateWindow;
+    advanced["timeGate"] = gate;
+    advanced["twoThruEnabled"] = s.twoThruEnabled;
+    QJsonObject matching;
+    matching["enabled"] = s.matchingEnabled;
+    matching["deembed"] = s.matchingDeembed;
+    matching["port"] = s.matchingPort;
+    QJsonArray components;
+    for (const auto &c : s.matchingComponents) {
+        QJsonObject co;
+        co["type"] = c.first;
+        co["value"] = c.second;
+        components.append(co);
+    }
+    matching["components"] = components;
+    advanced["matching"] = matching;
+    advanced["throughNormalizationEnabled"] = s.throughNormalizationEnabled;
+    o["advanced"] = advanced;
     QJsonObject meas;
     meas["mode"] = s.measureMode;
     meas["reverse"] = s.measureReverse;
@@ -208,10 +235,35 @@ bool settingsFromJson(const QJsonObject &o, AppSettings *s, QString *error)
         s->markerOn[i] = m["on"].toBool(false);
         s->markerTrace[i] = m["trace"].toInt(0);
         s->markerTracking[i] = m["tracking"].toInt(-1);
+        s->markerGroup[i] = m["group"].toInt(-1);
     }
     s->deltaRef = o["deltaRef"].toInt(-1);
     s->searchBwLevel = std::clamp(o["searchBwLevel"].toDouble(3.0), 0.1, 60.0);
     s->searchTarget = o["searchTarget"].toDouble(0.0);
+    const QJsonObject advanced = o["advanced"].toObject();
+    s->displayZ0 = advanced["displayZ0"].toDouble(50.0);
+    if (!std::isfinite(s->displayZ0) || !(s->displayZ0 > 0.0))
+        s->displayZ0 = 50.0;
+    s->displayZ0 = std::clamp(s->displayZ0, 10.0, 1000.0);
+    const QJsonObject gate = advanced["timeGate"].toObject();
+    s->timeGateEnabled = gate["enabled"].toBool(false);
+    s->timeGateChannel = gate["channel"].toInt(0);
+    s->timeGateBandStop = gate["bandStop"].toBool(false);
+    s->timeGateStartNs = std::max(0.0, gate["startNs"].toDouble(0.0));
+    s->timeGateStopNs = std::max(0.0, gate["stopNs"].toDouble(100.0));
+    s->timeGateWindow = gate["window"].toInt(1);
+    s->twoThruEnabled = advanced["twoThruEnabled"].toBool(false);
+    const QJsonObject matching = advanced["matching"].toObject();
+    s->matchingEnabled = matching["enabled"].toBool(false);
+    s->matchingDeembed = matching["deembed"].toBool(false);
+    s->matchingPort = matching["port"].toInt(1);
+    QVector<QPair<int, double>> components;
+    for (const QJsonValue &value : matching["components"].toArray()) {
+        const QJsonObject co = value.toObject();
+        components.append({co["type"].toInt(0), co["value"].toDouble(0.0)});
+    }
+    s->matchingComponents = components;
+    s->throughNormalizationEnabled = advanced["throughNormalizationEnabled"].toBool(false);
     const QJsonObject meas = o["measure"].toObject();
     s->measureMode = meas["mode"].toInt(0);
     s->measureReverse = meas["reverse"].toBool(false);
@@ -467,6 +519,7 @@ AppSettings defaultAppSettingsForProfile(int family)
     for (int i = 0; i < 8; ++i) {
         s.markerTrace[i] = 0;
         s.markerTracking[i] = -1;
+        s.markerGroup[i] = -1;
     }
     s.deltaRef = -1;
     s.searchBwLevel = 3.0;
@@ -479,6 +532,19 @@ AppSettings defaultAppSettingsForProfile(int family)
     s.measureLength = 0.0;
     s.filterType = 4;
     s.filterAutoMarkers = false;
+    s.displayZ0 = 50.0;
+    s.timeGateEnabled = false;
+    s.timeGateChannel = 0;
+    s.timeGateBandStop = false;
+    s.timeGateStartNs = 0.0;
+    s.timeGateStopNs = 100.0;
+    s.timeGateWindow = 1;
+    s.twoThruEnabled = false;
+    s.matchingEnabled = false;
+    s.matchingDeembed = false;
+    s.matchingPort = 1;
+    s.matchingComponents.clear();
+    s.throughNormalizationEnabled = false;
     s.tsFormat = 0;
     s.filePrefix = QStringLiteral("ZeenkoVNA");
     s.limitEnabled = false;

@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.2.8 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.3.0 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -50,6 +50,9 @@ What it gives you:
 - A complete calibration chain: one-port SOL/SOLT, **two-port 12-term SOLT**, **LibreCAL electronic
   calibration**, port extension, calibration slots per device identity, and the device's own
   calibration.
+- Advanced processing: **TDR time gate** (frequency-domain round trip), **Two-Thru fixture
+  de-embedding**, **matching-network embedding/de-embedding**, **reference-impedance
+  renormalization**, **through normalization**, Peak Table and linked markers.
 - Markers, measurements (SWR / resonances / L-network match / filter / crystal / cable / LC), a limit
   test, Touchstone and CSV export, and firmware updates (DFU / serial bootloader / `.vnafw`).
 - A built-in simulator and a “LibreVNA demo”, so every workflow can be exercised without hardware.
@@ -77,7 +80,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.8-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.3.0-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -127,10 +130,10 @@ udev rule above is still required.
 
 ## 5. Window overview
 
-![The main window: header bar, rectangular chart, the seven panel buttons on the right, the marker table and the analysis panel below](images/main.png)
+![The main window: header bar, rectangular chart, the panel buttons on the right, the marker table and the analysis panel below](images/main.png)
 
 
-- The seven panel buttons behave like WebVNA's tabs: opening one closes the others and the active
+- The panel buttons (including the new **De-embedding** tab) behave like WebVNA's tabs: opening one closes the others and the active
   button stays highlighted. Each panel is a separate window you can move, float and resize.
 - The header **calibration badge** opens the Calibrate panel. Its colour tells what the calibration
   means for the data on screen:
@@ -232,10 +235,19 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - In TDR mode the marker table's second column becomes **distance** or **time**, and
   Search/Tracking operate on the transformed time-domain response. Markers are placed on the
   positive-time curve (band-pass and both low-pass modes).
+- **TDR time gate** (a separate Display group): choose S11/S21/S12/S22, band-pass or band-stop,
+  start/stop time (ns) and a rectangular/Hann/Hamming window. It changes the **frequency-domain
+  data** through an FFT round trip, so charts, markers, analyses and exports all see the gated data.
+  Time zero is the calibration/reference plane; negative delays wrap around the periodic FFT
+  interval. A gate that excludes the main response also removes it from exports.
 
 ### 7.5 Misc
 
 - **Logarithmic frequency axis** (also in the `View` menu).
+- **Reference impedance** (De-embedding panel): 50 Ω by default; 75 Ω or another value changes the
+  display/analysis/export reference while calibration keeps its internal 50 Ω basis. A Touchstone
+  file with any positive reference impedance is converted to the internal 50 Ω basis first and then
+  to the current display value; exported headers use the current reference impedance.
 - The small `C1…C4` chip in a chart's corner is its slot number.
 
 ---
@@ -256,6 +268,11 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - **Search**: Max / Min / Peak left / Peak right / Valley left / Valley right / −N dB lower/upper /
   Resonance (X = 0) / Peak next / Target left/right.
 - **Δ ref**: with a reference marker set, the other markers show differences.
+- **Link**: put markers into Group A–D; enabled markers in the same group move to the same
+  frequency together.
+- **Peak Table…**: lists local maxima of the current Search on trace above a threshold (up to 256),
+  sorted by value; double-click a row to place the active marker there. Peak Table works on the
+  frequency-domain trace values; TDR's largest candidate peak remains in the Display TDR read-out.
 - **Marker details**: the card in the Markers panel shows all derived values for the active marker
   (magnitude, return loss, VSWR, R+jX, |Z|, Q, series/parallel L and C, admittance, and for S21/S12
   the series/shunt impedance and L/C). A channel selector chooses S11/S21/S12/S22, defaulting to the
@@ -305,6 +322,10 @@ the reverse S12. TDR has its own S11/S22 channel selector.
 The Measure panel also offers a **Cable** preset (RG-58, RG-213, RG-316, LMR-240/400/600,
 RG-6, etc. — selecting one fills the velocity factor) and a **Known length** field; **Use VF from
 length** derives the velocity factor from the measured delay.
+
+The analyses that use impedance, matching networks or crystal parameters use the current
+**Reference impedance** (De-embedding panel, 50 Ω by default). SWR and transmission-loss
+quantities are ratio-based and are not affected.
 
 **Limit test**: pick a trace, enter upper and lower limit points (one point is a flat line, several
 make a sloped mask). The lines are drawn dashed with a **PASS** / **FAIL · n** badge and the
@@ -380,13 +401,45 @@ Per port: delay (s), extension length (m), DC loss (dB), loss (dB) and the loss 
 marker when enabled, otherwise the whole sweep). Use it to move the calibration plane to the end of
 a cable.
 
-### 10.6 Calibration slots
+### 10.6 Advanced de-embedding, reference impedance and through normalization
+
+These stages live in the **De-embedding** panel. Their order is: calibration → through
+normalization → port extension → Two-Thru → matching network → reference-impedance
+renormalization → time gate. Calibration and port extension still use the internal 50 Ω basis.
+
+- **Two-Thru fixture de-embedding**: calibrate at the fixture reference plane, connect the two
+  fixture halves together (2xThru) and click **Measure 2xThru** to capture the calibrated data,
+  then enable the option. The software assumes identical, reciprocal fixture halves, extracts a
+  half network with the ABCD square root of the 2xThru measurement and applies `H⁻¹ M H⁻¹`.
+  The fixture capture is session data: capture it again after a restart or settings import.
+  Frequencies outside the captured fixture range are rejected and the correction is skipped for
+  that sweep. The capture uses calibration-only data and excludes port extension; set port
+  extension to zero before capturing 2xThru (or otherwise make the capture plane match the
+  application plane).
+- **Matching network**: add a cascade of series/shunt R, L and C at Port 1 or Port 2 and choose
+  **Embed** or **De-embed**. Two-port cascades are supported; a one-port dataset only supports the
+  Port 1 reflection correction. The UI units are Ω, nH and pF.
+- **Reference impedance**: changes the display/analysis reference. Stored Memory traces are
+  renormalized too, so they keep representing the same physical device.
+- **Through normalization**: divides S21 and S12 by an already-calibrated through measurement
+  (S11/S22 are unchanged). Data must lie within the captured through range and the through
+  S21/S12 must be non-zero. Unlike 12-term SOLT it only corrects the transmission ratio and does
+  not replace a full calibration.
+
+Two-Thru and through-normalization capture frames are not restored on every start; settings
+files save the matching-network parameters and enable flags, but the fixture/through frames must
+be captured again and their switches reset when settings are loaded.
+Touchstone replay and reference curves are treated as finished measurements: current
+Two-Thru/matching-network/through corrections are not applied to them, while reference impedance
+and display still follow the current settings.
+
+### 10.7 Calibration slots
 
 - **Save cal slot…** names and stores the current calibration under the current device identity.
 - **Load cal slot…** restores one; the delete button removes it.
 - Slots can also be **exported/imported** as JSON for backup or for another machine.
 
-### 10.7 The device's own calibration
+### 10.8 The device's own calibration
 
 Enable **Use device's own calibration**:
 - LiteVNA uses `DATA_MODE 3`; a nanoVNA (firmware ≥ 7.0.1) uses the masked `scan` command, so the
@@ -474,7 +527,7 @@ through the serial-bootloader window; the device restarts into the new firmware 
 | Auto-save format | S2P when S21 is available; unmeasured reverse parameters are labeled placeholders |
 | **Auto-save folder…** | choose that folder |
 | **Save S1P / S2P / CSV** | manual export of the current, **calibrated** data; a one-direction instrument writes `.s2p` with S12 = S21 and S22 = 0 (the panel says so) |
-| **Import .s1p/.s2p as reference…** | overlay as a dashed reference curve; unordered frequencies are sorted, and malformed rows/non-S parameters are rejected with a clear error |
+| **Import .s1p/.s2p as reference…** | overlay as a dashed reference curve; unordered frequencies are sorted, Touchstone files with a non-50 Ω reference are converted to the internal 50 Ω basis, and malformed rows/non-S parameters are rejected with a clear error |
 | **Export / Import settings…** | whole settings set as JSON (traces, markers, calibration slot index, …) |
 | **Reset all settings** | back to the per-family factory defaults |
 | **Language** | English, 中文, Español, Français, Português, Русский, 日本語, 한국어, Deutsch, Polski, Українська, Nederlands |
@@ -492,7 +545,9 @@ No hardware needed:
 - **Import .s1p/.s2p (simulator)** replays a measured file as the DUT (the sweep range and native
   point count follow the file). Files with more than 1,001 points are replayed verbatim (up to
   65,535 points) instead of being interpolated down to the simulator's default 1,001-point
-  ceiling. Disconnect real hardware first.
+  ceiling. Disconnect real hardware first. Replay is treated as a finished measurement: the
+  current calibration, Two-Thru, matching-network and through correctors are not applied;
+  reference impedance and display still follow the current settings.
 
 `ZeenkoVNA.exe --sim --run` starts straight into a continuously sweeping simulator, handy for demos
 and screenshots.

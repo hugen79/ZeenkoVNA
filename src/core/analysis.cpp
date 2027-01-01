@@ -1,4 +1,5 @@
 #include "analysis.h"
+#include "deembedding.h"
 #include "units.h"
 #include <QRegularExpression>
 #include <QStringList>
@@ -8,6 +9,11 @@
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
+
+double effectiveReferenceZ(double z0)
+{
+    return z0 > 0.0 ? z0 : referenceImpedance();
+}
 }
 
 int searchIndex(const QVector<double> &values, SearchMode mode, int from, double target)
@@ -267,6 +273,7 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
 
     // Touchstone's omitted option fields default to GHz, S, MA, and R 50.
     double unit = 1e9;
+    double reference = 50.0;
     enum Fmt { RI, MA, DB } fmt = MA;
     QString parameter = QStringLiteral("S");
     auto toComplex = [&](const QStringList &tokens, int i, bool *valid = nullptr) -> Complex {
@@ -342,12 +349,13 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
                     parameter = u;
                 } else if (u == QLatin1String("R")) {
                     bool ok = false;
-                    const double reference = ++i < tok.size() ? tok[i].toDouble(&ok) : 0.0;
-                    if (referenceSeen || !ok || !std::isfinite(reference) || reference != 50.0) {
-                        if (error) *error = QStringLiteral("Only a finite 50 ohm Touchstone reference impedance is supported.");
+                    const double value = ++i < tok.size() ? tok[i].toDouble(&ok) : 0.0;
+                    if (referenceSeen || !ok || !std::isfinite(value) || !(value > 0.0)) {
+                        if (error) *error = QStringLiteral("Touchstone reference impedance must be finite and positive.");
                         return false;
                     }
                     referenceSeen = true;
+                    reference = value;
                 } else {
                     if (error) *error = QStringLiteral("Unknown Touchstone option: %1").arg(tok[i]);
                     return false;
@@ -422,6 +430,18 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
     if (!ordered)
         std::sort(out->begin(), out->end(),
                   [](const SweepPoint &a, const SweepPoint &b) { return a.freqHz < b.freqHz; });
+    if (reference != 50.0) {
+        const DeembeddingResult converted = renormalizeSweep(*out, 50.0, reference);
+        if (!converted.ok) {
+            if (error)
+                *error = converted.error.isEmpty()
+                    ? QStringLiteral("Could not renormalize the Touchstone data to 50 ohm.")
+                    : converted.error;
+            out->clear();
+            return false;
+        }
+        *out = converted.data;
+    }
     // ZeenkoVNA also exports CW captures, where every sample has the same frequency.
     bool duplicate = false;
     for (int i = 1; i < out->size(); ++i)
@@ -622,6 +642,7 @@ AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThresho
     AntennaResult a;
     if (data.size() < 3)
         return a;
+    z0 = effectiveReferenceZ(z0);
     QVector<double> swrValues;
     swrValues.reserve(data.size());
     int minIndex = 0;
@@ -842,6 +863,7 @@ CrystalResult crystalAnalysis(const QVector<SweepPoint> &data, double z0)
     CrystalResult r;
     if (data.size() < 5)
         return r;
+    z0 = effectiveReferenceZ(z0);
     QVector<double> mag;
     mag.reserve(data.size());
     for (const SweepPoint &p : data) {
@@ -913,6 +935,7 @@ LcResonatorResult lcResonator(const QVector<SweepPoint> &data, bool shunt, doubl
     LcResonatorResult r;
     if (data.size() < 5)
         return r;
+    z0 = effectiveReferenceZ(z0);
     QVector<double> mag;
     mag.reserve(data.size());
     for (const SweepPoint &p : data) {
@@ -1037,6 +1060,7 @@ LimitOutcome evalLimit(const QVector<double> &values, const QVector<double> &fre
 QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0)
 {
     QVector<LcSolution> out;
+    z0 = effectiveReferenceZ(z0);
     const double R = zLoad.real(), X = zLoad.imag();
     if (!(R > 0) || !(fHz > 0) || !(z0 > 0))
         return out;
@@ -1071,6 +1095,7 @@ QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0
 
 double quarterWaveImpedance(const Complex &load, double z0)
 {
+    z0 = effectiveReferenceZ(z0);
     if (!(load.real() > 0) || !(z0 > 0) || std::abs(load.imag()) >= load.real() * 0.05)
         return std::numeric_limits<double>::quiet_NaN();
     return std::sqrt(z0 * load.real());
@@ -1079,6 +1104,7 @@ double quarterWaveImpedance(const Complex &load, double z0)
 MatchResult matchLc(const Complex &zLoad, double fHz, double z0)
 {
     MatchResult r;
+    z0 = effectiveReferenceZ(z0);
     if (fHz <= 0 || z0 <= 0)
         return r;
     const double R = zLoad.real();

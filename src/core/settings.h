@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 #include <QMap>
+#include <QPair>
 #include <QByteArray>
 
 struct TraceSetting {
@@ -57,6 +58,7 @@ struct AppSettings {
     bool markerOn[8] = {};
     int markerTrace[8] = {};                       // trace index each marker searches/tracks
     int markerTracking[8] = {-1, -1, -1, -1, -1, -1, -1, -1};  // SearchMode, -1 = none
+    int markerGroup[8] = {-1, -1, -1, -1, -1, -1, -1, -1};     // linked marker group, -1 = none
     int deltaRef = -1;                             // Δ reference marker index, -1 = none
     double searchBwLevel = 3.0;                    // dB below the peak for the bandwidth search
     double searchTarget = 0.0;                     // target level in the Search on trace's units
@@ -86,6 +88,19 @@ struct AppSettings {
     bool segmentedSweep = false;
     QVector<FrequencySegment> segments;
     QString langCode = QStringLiteral("auto");     // "auto" = follow the system locale
+    double displayZ0 = 50.0;                       // reference impedance for display/analysis
+    bool timeGateEnabled = false;
+    int timeGateChannel = 0;
+    bool timeGateBandStop = false;
+    double timeGateStartNs = 0.0;
+    double timeGateStopNs = 100.0;
+    int timeGateWindow = 1;
+    bool twoThruEnabled = false;
+    bool matchingEnabled = false;
+    bool matchingDeembed = false;
+    int matchingPort = 1;
+    QVector<QPair<int, double>> matchingComponents; // MatchingComponentType, value in R/L/C base units
+    bool throughNormalizationEnabled = false;
 };
 
 struct DeviceSettingsProfiles {

@@ -44,9 +44,13 @@ int main()
           "forward-only export retains missing reverse metadata on import");
     check(parse(QStringLiteral("1 0.5 0\n")) && points[0].freqHz == 1e9,
           "no option line uses defaults");
-    for (const QString &ref : {QStringLiteral("75"), QStringLiteral("0"), QStringLiteral("-50"),
+    for (const QString &ref : {QStringLiteral("0"), QStringLiteral("-50"),
                                QStringLiteral("nan"), QStringLiteral("inf"), QStringLiteral("abc"), QString()})
-        reject(QStringLiteral("# Hz S RI R ") + ref + QStringLiteral("\n1 0 0\n"), "invalid or non-50 reference");
+        reject(QStringLiteral("# Hz S RI R ") + ref + QStringLiteral("\n1 0 0\n"), "invalid reference");
+    check(parse(QStringLiteral("# Hz S RI R 75\n1 0 0\n"))
+              && points.size() == 1 && std::abs(points[0].s11.real() - 0.2) < 1e-12
+              && std::abs(points[0].s11.imag()) < 1e-12,
+          "75 ohm Touchstone is renormalized to the internal 50 ohm basis");
     reject(QStringLiteral("# Hz S RI R 50 bogus\n1 0 0\n"), "unknown option");
     reject(QStringLiteral("# Hz Q RI R 50\n1 0 0\n"), "unknown parameter");
     reject(QStringLiteral("# Hz Z RI R 50\n1 0 0\n"), "unsupported parameter");
@@ -65,7 +69,7 @@ int main()
                           &points, &error, &reverse, &transmission) && transmission && !reverse,
           "two-pair rows contain transmission without reverse data");
     transmission = true;
-    check(!parseTouchstone(QStringLiteral("# Hz S RI R 75\n1 0 0\n"),
+    check(!parseTouchstone(QStringLiteral("# Hz S RI R 0\n1 0 0\n"),
                            &points, &error, &reverse, &transmission) && !transmission,
           "failure resets transmission");
     return failures ? 1 : 0;

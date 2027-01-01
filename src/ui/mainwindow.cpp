@@ -11,6 +11,7 @@
 #include "core/settings.h"
 #include "core/simulator.h"
 #include "core/log.h"
+#include "core/peaks.h"
 #include "core/units.h"
 #include "core/vna.h"
 #include "ecaldialog.h"
@@ -101,7 +102,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.8"
+#define APP_VERSION "1.3.0"
 #endif
 
 namespace {
@@ -428,6 +429,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     setWindowTitle(QStringLiteral("ZeenkoVNA"));
     resize(1280, 820);
     m_kit = idealKit();
+    setReferenceImpedance(50.0);
 
     // Device I/O lives in its own thread: a blocking sweep then cannot stall the UI.
     m_dev = new DeviceService;
@@ -2766,6 +2768,68 @@ QWidget *MainWindow::buildSidePanel()
         connect(m_tdrChannel, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { applyTdr(); });
 
+        // Time-domain gate: an FFT round trip on the selected S parameter. Unlike the TDR display
+        // above, this changes the frequency-domain data seen by traces, markers and exports.
+        auto *gateHdr = new QLabel(QStringLiteral("Time gate (frequency domain)"), panel);
+        gateHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(gateHdr);
+        m_timeGateCheck = new QCheckBox(QStringLiteral("Enable time gate"), panel);
+        m_timeGateCheck->setToolTip(QStringLiteral("Gate the selected S parameter in time and transform it back to frequency"));
+        g->addWidget(m_timeGateCheck);
+        auto *gateGrid = new QGridLayout();
+        gateGrid->setHorizontalSpacing(6);
+        gateGrid->setVerticalSpacing(2);
+        m_timeGateChannel = new QComboBox(panel);
+        m_timeGateChannel->addItem(QStringLiteral("S11"), 0);
+        m_timeGateChannel->addItem(QStringLiteral("S21"), 1);
+        m_timeGateChannel->addItem(QStringLiteral("S12"), 2);
+        m_timeGateChannel->addItem(QStringLiteral("S22"), 3);
+        m_timeGateType = new QComboBox(panel);
+        m_timeGateType->addItem(QStringLiteral("Band-pass"), 0);
+        m_timeGateType->addItem(QStringLiteral("Band-stop"), 1);
+        m_timeGateWindow = new QComboBox(panel);
+        m_timeGateWindow->addItem(QStringLiteral("Rectangular"), 0);
+        m_timeGateWindow->addItem(QStringLiteral("Hann"), 1);
+        m_timeGateWindow->addItem(QStringLiteral("Hamming"), 2);
+        m_timeGateStart = new QDoubleSpinBox(panel);
+        m_timeGateStart->setRange(0.0, 1e9);
+        m_timeGateStart->setDecimals(3);
+        m_timeGateStart->setSingleStep(0.5);
+        m_timeGateStart->setSuffix(QStringLiteral(" ns"));
+        m_timeGateStart->setValue(0.0);
+        m_timeGateStop = new QDoubleSpinBox(panel);
+        m_timeGateStop->setRange(0.0, 1e9);
+        m_timeGateStop->setDecimals(3);
+        m_timeGateStop->setSingleStep(0.5);
+        m_timeGateStop->setSuffix(QStringLiteral(" ns"));
+        m_timeGateStop->setValue(100.0);
+        gateGrid->addWidget(new QLabel(QStringLiteral("Channel"), panel), 0, 0);
+        gateGrid->addWidget(m_timeGateChannel, 0, 1);
+        gateGrid->addWidget(new QLabel(QStringLiteral("Gate type"), panel), 1, 0);
+        gateGrid->addWidget(m_timeGateType, 1, 1);
+        gateGrid->addWidget(new QLabel(QStringLiteral("Window"), panel), 2, 0);
+        gateGrid->addWidget(m_timeGateWindow, 2, 1);
+        gateGrid->addWidget(new QLabel(QStringLiteral("Start"), panel), 3, 0);
+        gateGrid->addWidget(m_timeGateStart, 3, 1);
+        gateGrid->addWidget(new QLabel(QStringLiteral("Stop"), panel), 4, 0);
+        gateGrid->addWidget(m_timeGateStop, 4, 1);
+        g->addLayout(gateGrid);
+        auto *gateHint = new QLabel(QStringLiteral("Time starts at the calibration/reference plane. "
+                                                   "The gate uses an FFT round trip; a gate that excludes the "
+                                                   "main response will also remove it from exports."), panel);
+        gateHint->setWordWrap(true);
+        gateHint->setObjectName(QStringLiteral("dimLabel"));
+        g->addWidget(gateHint);
+        const auto gateChanged = [this] {
+            updatePaneData();
+            scheduleSessionSave();
+        };
+        connect(m_timeGateCheck, &QCheckBox::toggled, this, [gateChanged](bool) { gateChanged(); });
+        for (QComboBox *c : {m_timeGateChannel, m_timeGateType, m_timeGateWindow})
+            connect(c, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [gateChanged](int) { gateChanged(); });
+        for (QDoubleSpinBox *s : {m_timeGateStart, m_timeGateStop})
+            connect(s, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [gateChanged](double) { gateChanged(); });
+
         m_logCheck = new QCheckBox(QStringLiteral("Logarithmic frequency axis"), panel);
         g->addWidget(m_logCheck);
 
@@ -2889,6 +2953,14 @@ QWidget *MainWindow::buildSidePanel()
         m_searchTarget->setValue(0.0);
         m_searchTarget->setToolTip(QStringLiteral("Target crossing level in the Search on trace's display units"));
         addFormRow(QStringLiteral("Target"), m_searchTarget, 3);
+        m_markerGroupCombo = new QComboBox(panel);
+        m_markerGroupCombo->addItem(QStringLiteral("None"), -1);
+        m_markerGroupCombo->addItem(QStringLiteral("Group A"), 0);
+        m_markerGroupCombo->addItem(QStringLiteral("Group B"), 1);
+        m_markerGroupCombo->addItem(QStringLiteral("Group C"), 2);
+        m_markerGroupCombo->addItem(QStringLiteral("Group D"), 3);
+        m_markerGroupCombo->setToolTip(QStringLiteral("Linked markers in the same group move together in frequency"));
+        addFormRow(QStringLiteral("Link"), m_markerGroupCombo, 4);
         g->addLayout(form);
         connect(m_trackingCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
@@ -2907,6 +2979,19 @@ QWidget *MainWindow::buildSidePanel()
                 [this](double) { updateMarkers(); });
         connect(m_searchTarget, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this](double) { updateMarkers(); });
+        connect(m_markerGroupCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+                return;
+            m_markers[m_activeMarker].group = m_markerGroupCombo->currentData().toInt();
+            propagateMarkerGroup(m_activeMarker);
+            updateMarkerTable();
+            syncMarkerLines();
+            syncMarkerControls();
+        });
+        m_peakTableBtn = new QPushButton(QStringLiteral("Peak table..."), panel);
+        m_peakTableBtn->setToolTip(QStringLiteral("List local maxima above a threshold on the Search on trace"));
+        g->addWidget(m_peakTableBtn);
+        connect(m_peakTableBtn, &QPushButton::clicked, this, &MainWindow::showPeakTable);
 
         // Search function + Search / delta / all-off, in one row.
         m_searchCombo = new QComboBox(panel);
@@ -3773,6 +3858,139 @@ QWidget *MainWindow::buildSidePanel()
         g->addStretch(1);   // controls stay at the top; the section scrolls
 }
 
+    // --- De-embedding and reference impedance ---
+    {
+        auto *g = addSection(QStringLiteral("De-embedding"));
+        // Advanced de-embedding and the display reference impedance. These stages run after
+        // calibration (and after the simple port extension) but before traces/markers/export.
+        auto *deHdr = new QLabel(QStringLiteral("De-embedding / reference impedance"), panel);
+        deHdr->setObjectName(QStringLiteral("subHeader"));
+        g->addWidget(deHdr);
+        auto *z0Row = new QHBoxLayout();
+        z0Row->addWidget(new QLabel(QStringLiteral("Reference impedance"), panel));
+        m_displayZ0Spin = new QDoubleSpinBox(panel);
+        m_displayZ0Spin->setRange(10.0, 1000.0);
+        m_displayZ0Spin->setDecimals(3);
+        m_displayZ0Spin->setSingleStep(5.0);
+        m_displayZ0Spin->setSuffix(QStringLiteral(" Ω"));
+        m_displayZ0Spin->setValue(50.0);
+        m_displayZ0Spin->setToolTip(QStringLiteral("Display/analysis/export reference impedance. The VNA calibration basis remains 50 Ω."));
+        z0Row->addWidget(m_displayZ0Spin, 1);
+        g->addLayout(z0Row);
+        connect(m_displayZ0Spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double v) {
+            const double previous = m_referenceZ0;
+            m_referenceZ0 = v;
+            setReferenceImpedance(v);
+            if (previous > 0.0 && std::abs(previous - v) > 1e-12) {
+                for (int i = 0; i < m_memories.size(); ++i) {
+                    if (m_memories[i].isEmpty())
+                        continue;
+                    const DeembeddingResult converted = renormalizeSweep(m_memories[i], v, previous);
+                    if (converted.ok)
+                        m_memories[i] = converted.data;
+                }
+            }
+            updatePaneData();
+            scheduleSessionSave();
+        });
+
+        m_twoThruCheck = new QCheckBox(QStringLiteral("Two-Thru fixture de-embedding"), panel);
+        m_twoThruCheck->setToolTip(QStringLiteral("Remove identical fixtures on both ports using a 2xThru measurement"));
+        g->addWidget(m_twoThruCheck);
+        auto *twoRow = new QHBoxLayout();
+        m_twoThruCaptureBtn = new QPushButton(QStringLiteral("Measure 2xThru"), panel);
+        m_twoThruClearBtn = new QPushButton(QStringLiteral("Clear"), panel);
+        twoRow->addWidget(m_twoThruCaptureBtn);
+        twoRow->addWidget(m_twoThruClearBtn);
+        g->addLayout(twoRow);
+        m_twoThruLabel = new QLabel(QStringLiteral("No 2xThru fixture captured"), panel);
+        m_twoThruLabel->setObjectName(QStringLiteral("dimLabel"));
+        m_twoThruLabel->setWordWrap(true);
+        g->addWidget(m_twoThruLabel);
+        connect(m_twoThruCheck, &QCheckBox::toggled, this, [this](bool) { updatePaneData(); scheduleSessionSave(); });
+        connect(m_twoThruCaptureBtn, &QPushButton::clicked, this, &MainWindow::captureTwoThruFixture);
+        connect(m_twoThruClearBtn, &QPushButton::clicked, this, &MainWindow::clearTwoThruFixture);
+
+        m_throughNormCheck = new QCheckBox(QStringLiteral("Through normalization"), panel);
+        m_throughNormCheck->setToolTip(QStringLiteral("Normalize S21/S12 with a measured through standard"));
+        g->addWidget(m_throughNormCheck);
+        auto *thruRow = new QHBoxLayout();
+        m_throughNormCaptureBtn = new QPushButton(QStringLiteral("Capture through"), panel);
+        m_throughNormClearBtn = new QPushButton(QStringLiteral("Clear"), panel);
+        thruRow->addWidget(m_throughNormCaptureBtn);
+        thruRow->addWidget(m_throughNormClearBtn);
+        g->addLayout(thruRow);
+        m_throughNormLabel = new QLabel(QStringLiteral("No through standard captured"), panel);
+        m_throughNormLabel->setObjectName(QStringLiteral("dimLabel"));
+        m_throughNormLabel->setWordWrap(true);
+        g->addWidget(m_throughNormLabel);
+        connect(m_throughNormCheck, &QCheckBox::toggled, this, [this](bool) { updatePaneData(); scheduleSessionSave(); });
+        connect(m_throughNormCaptureBtn, &QPushButton::clicked, this, &MainWindow::captureThroughNormalization);
+        connect(m_throughNormClearBtn, &QPushButton::clicked, this, &MainWindow::clearThroughNormalization);
+
+        m_matchingCheck = new QCheckBox(QStringLiteral("Matching network"), panel);
+        m_matchingCheck->setToolTip(QStringLiteral("Embed or de-embed a cascade of series/shunt R, L and C networks"));
+        g->addWidget(m_matchingCheck);
+        auto *matchRow = new QHBoxLayout();
+        m_matchingOperation = new QComboBox(panel);
+        m_matchingOperation->addItem(QStringLiteral("Embed"), 0);
+        m_matchingOperation->addItem(QStringLiteral("De-embed"), 1);
+        m_matchingPort = new QComboBox(panel);
+        m_matchingPort->addItem(QStringLiteral("Port 1"), 1);
+        m_matchingPort->addItem(QStringLiteral("Port 2"), 2);
+        matchRow->addWidget(m_matchingOperation);
+        matchRow->addWidget(m_matchingPort);
+        g->addLayout(matchRow);
+        auto *compRow = new QHBoxLayout();
+        m_matchingComponentType = new QComboBox(panel);
+        m_matchingComponentType->addItem(QStringLiteral("Series R"), int(MatchingComponentType::SeriesR));
+        m_matchingComponentType->addItem(QStringLiteral("Series L"), int(MatchingComponentType::SeriesL));
+        m_matchingComponentType->addItem(QStringLiteral("Series C"), int(MatchingComponentType::SeriesC));
+        m_matchingComponentType->addItem(QStringLiteral("Shunt R"), int(MatchingComponentType::ParallelR));
+        m_matchingComponentType->addItem(QStringLiteral("Shunt L"), int(MatchingComponentType::ParallelL));
+        m_matchingComponentType->addItem(QStringLiteral("Shunt C"), int(MatchingComponentType::ParallelC));
+        m_matchingComponentValue = new QDoubleSpinBox(panel);
+        m_matchingComponentValue->setRange(0.001, 1e9);
+        m_matchingComponentValue->setDecimals(3);
+        m_matchingComponentValue->setSuffix(QStringLiteral(" Ω"));
+        m_matchingComponentValue->setValue(50.0);
+        compRow->addWidget(m_matchingComponentType, 1);
+        compRow->addWidget(m_matchingComponentValue, 1);
+        g->addLayout(compRow);
+        auto *compBtnRow = new QHBoxLayout();
+        m_matchingAddBtn = new QPushButton(QStringLiteral("Add component"), panel);
+        m_matchingClearBtn = new QPushButton(QStringLiteral("Clear network"), panel);
+        compBtnRow->addWidget(m_matchingAddBtn);
+        compBtnRow->addWidget(m_matchingClearBtn);
+        g->addLayout(compBtnRow);
+        m_matchingLabel = new QLabel(QStringLiteral("No matching components"), panel);
+        m_matchingLabel->setObjectName(QStringLiteral("dimLabel"));
+        m_matchingLabel->setWordWrap(true);
+        g->addWidget(m_matchingLabel);
+        const auto updateMatchValueUi = [this] {
+            const auto type = MatchingComponentType(m_matchingComponentType->currentData().toInt());
+            if (type == MatchingComponentType::SeriesR || type == MatchingComponentType::ParallelR) {
+                m_matchingComponentValue->setSuffix(QStringLiteral(" Ω"));
+                m_matchingComponentValue->setValue(50.0);
+            } else if (type == MatchingComponentType::SeriesL || type == MatchingComponentType::ParallelL) {
+                m_matchingComponentValue->setSuffix(QStringLiteral(" nH"));
+                m_matchingComponentValue->setValue(100.0);
+            } else {
+                m_matchingComponentValue->setSuffix(QStringLiteral(" pF"));
+                m_matchingComponentValue->setValue(10.0);
+            }
+        };
+        connect(m_matchingComponentType, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [updateMatchValueUi](int) { updateMatchValueUi(); });
+        connect(m_matchingCheck, &QCheckBox::toggled, this, [this](bool) { updatePaneData(); scheduleSessionSave(); });
+        connect(m_matchingOperation, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { updatePaneData(); scheduleSessionSave(); });
+        connect(m_matchingPort, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { updatePaneData(); scheduleSessionSave(); });
+        connect(m_matchingAddBtn, &QPushButton::clicked, this, &MainWindow::addMatchingComponent);
+        connect(m_matchingClearBtn, &QPushButton::clicked, this, &MainWindow::clearMatchingNetwork);
+    }
+
     // --- Export / firmware ---
     {
         auto *g = addSection(QStringLiteral("Files"));
@@ -4551,7 +4769,7 @@ void MainWindow::updateMeasurePanel(QVector<SweepPoint> d)
                         .arg(s.topology, s.load, s.series)
                         .arg(s.loadedQ, 0, 'f', 2)
                         .arg(s.fractionalBandwidth * 100.0, 0, 'f', 1);
-        const double qwave = quarterWaveImpedance(z, 50.0);
+        const double qwave = quarterWaveImpedance(z);
         if (std::isfinite(qwave)) {
             const double vf = m_measureVf ? m_measureVf->value() : 0.66;
             text += QStringLiteral("\n¼-wave transformer: %1  ·  line %2")
@@ -5277,10 +5495,26 @@ AppSettings MainWindow::captureSettings()
         s.markerOn[i] = m_markers[i].enabled;
         s.markerTrace[i] = m_markers[i].trace;
         s.markerTracking[i] = m_markers[i].tracking;
+        s.markerGroup[i] = m_markers[i].group;
     }
     s.deltaRef = m_deltaRef;
     s.searchBwLevel = m_searchBwLevel ? m_searchBwLevel->value() : 3.0;
     s.searchTarget = m_searchTarget ? m_searchTarget->value() : 0.0;
+    s.displayZ0 = m_displayZ0Spin ? m_displayZ0Spin->value() : m_referenceZ0;
+    s.timeGateEnabled = m_timeGateCheck && m_timeGateCheck->isChecked();
+    s.timeGateChannel = m_timeGateChannel ? m_timeGateChannel->currentData().toInt() : 0;
+    s.timeGateBandStop = m_timeGateType && m_timeGateType->currentData().toInt() != 0;
+    s.timeGateStartNs = m_timeGateStart ? m_timeGateStart->value() : 0.0;
+    s.timeGateStopNs = m_timeGateStop ? m_timeGateStop->value() : 100.0;
+    s.timeGateWindow = m_timeGateWindow ? m_timeGateWindow->currentData().toInt() : 1;
+    s.twoThruEnabled = m_twoThruCheck && m_twoThruCheck->isChecked();
+    s.matchingEnabled = m_matchingCheck && m_matchingCheck->isChecked();
+    s.matchingDeembed = m_matchingOperation && m_matchingOperation->currentData().toInt() != 0;
+    s.matchingPort = m_matchingPort ? m_matchingPort->currentData().toInt() : 1;
+    s.matchingComponents.clear();
+    for (const MatchingComponent &c : m_matchingComponents)
+        s.matchingComponents.append({int(c.type), c.value});
+    s.throughNormalizationEnabled = m_throughNormCheck && m_throughNormCheck->isChecked();
     s.measureMode = m_measureMode ? m_measureMode->currentData().toInt() : 0;
     s.measureReverse = m_measureDirection && m_measureDirection->currentData().toInt() != 0;
     s.measureVf = m_measureVf ? m_measureVf->value() : 0.66;
@@ -5448,6 +5682,7 @@ void MainWindow::applySettings(const AppSettings &s)
         m_markers[i].enabled = s.markerOn[i];
         m_markers[i].trace = s.markerTrace[i];
         m_markers[i].tracking = s.markerTracking[i];
+        m_markers[i].group = s.markerGroup[i];
     }
     m_deltaRef = (s.deltaRef >= 0 && s.deltaRef < m_markers.size() && m_markers[s.deltaRef].enabled) ? s.deltaRef : -1;
     {
@@ -5462,6 +5697,69 @@ void MainWindow::applySettings(const AppSettings &s)
         const QSignalBlocker b(m_searchTarget);
         m_searchTarget->setValue(s.searchTarget);
     }
+    m_referenceZ0 = qBound(10.0, s.displayZ0, 1000.0);
+    setReferenceImpedance(m_referenceZ0);
+    if (m_displayZ0Spin) {
+        const QSignalBlocker b(m_displayZ0Spin);
+        m_displayZ0Spin->setValue(m_referenceZ0);
+    }
+    if (m_timeGateCheck) {
+        const QSignalBlocker b(m_timeGateCheck);
+        m_timeGateCheck->setChecked(s.timeGateEnabled);
+    }
+    if (m_timeGateChannel) {
+        const QSignalBlocker b(m_timeGateChannel);
+        const int gi = m_timeGateChannel->findData(s.timeGateChannel);
+        m_timeGateChannel->setCurrentIndex(gi >= 0 ? gi : 0);
+    }
+    if (m_timeGateType) {
+        const QSignalBlocker b(m_timeGateType);
+        m_timeGateType->setCurrentIndex(m_timeGateType->findData(s.timeGateBandStop ? 1 : 0));
+    }
+    if (m_timeGateStart) {
+        const QSignalBlocker b(m_timeGateStart);
+        m_timeGateStart->setValue(qMax(0.0, s.timeGateStartNs));
+    }
+    if (m_timeGateStop) {
+        const QSignalBlocker b(m_timeGateStop);
+        m_timeGateStop->setValue(qMax(0.0, s.timeGateStopNs));
+    }
+    if (m_timeGateWindow) {
+        const QSignalBlocker b(m_timeGateWindow);
+        const int wi = m_timeGateWindow->findData(s.timeGateWindow);
+        m_timeGateWindow->setCurrentIndex(wi >= 0 ? wi : 1);
+    }
+    m_twoThruData.clear();
+    m_throughNormData.clear();
+    if (m_twoThruCheck) {
+        const QSignalBlocker b(m_twoThruCheck);
+        m_twoThruCheck->setChecked(false);   // fixture captures are session data, not in AppSettings
+    }
+    if (m_throughNormCheck) {
+        const QSignalBlocker b(m_throughNormCheck);
+        m_throughNormCheck->setChecked(false);
+    }
+    if (m_matchingCheck) {
+        const QSignalBlocker b(m_matchingCheck);
+        m_matchingCheck->setChecked(s.matchingEnabled);
+    }
+    if (m_matchingOperation) {
+        const QSignalBlocker b(m_matchingOperation);
+        m_matchingOperation->setCurrentIndex(m_matchingOperation->findData(s.matchingDeembed ? 1 : 0));
+    }
+    if (m_matchingPort) {
+        const QSignalBlocker b(m_matchingPort);
+        const int pi = m_matchingPort->findData(s.matchingPort);
+        m_matchingPort->setCurrentIndex(pi >= 0 ? pi : 0);
+    }
+    m_matchingComponents.clear();
+    for (const auto &c : s.matchingComponents) {
+        const int type = qBound(0, c.first, int(MatchingComponentType::ParallelC));
+        const double value = c.second;
+        if (value > 0.0 && std::isfinite(value))
+            m_matchingComponents.append(MatchingComponent{MatchingComponentType(type), value});
+    }
+    updateAdvancedDeembeddingUi();
     if (m_measureMode) {
         const int mi = m_measureMode->findData(s.measureMode);
         if (mi >= 0)
@@ -5975,7 +6273,13 @@ void MainWindow::pushRefs()
         const int mode = m_refMode.value(i, 0);
         if (mode == 3)
             continue;
-        vis << m_refFiles[i];
+        QVector<SweepPoint> reference = m_refFiles[i];
+        if (m_referenceZ0 > 0.0 && std::abs(m_referenceZ0 - 50.0) > 1e-12) {
+            const DeembeddingResult converted = renormalizeSweep(reference, m_referenceZ0, 50.0);
+            if (converted.ok)
+                reference = converted.data;
+        }
+        vis << reference;
         cols << m_refColors.value(i);
         masks << (mode == 0 ? 3 : (mode == 1 ? 1 : 2));
     }
@@ -7691,6 +7995,16 @@ quint64 MainWindow::displayTransformHash() const
         for (const Complex &x : v)
             mixComplex(x);
     };
+    const auto mixSweep = [&](const QVector<SweepPoint> &v) {
+        mixDouble(double(v.size()));
+        for (const SweepPoint &p : v) {
+            mixDouble(p.freqHz);
+            mixComplex(p.s11);
+            mixComplex(p.s21);
+            mixComplex(p.s12);
+            mixComplex(p.s22);
+        }
+    };
     mixDouble(m_calActive ? 1.0 : 0.0);
     mixDouble(m_calApply ? 1.0 : 0.0);
     mixDouble(m_deviceCal ? 1.0 : 0.0);
@@ -7729,6 +8043,28 @@ quint64 MainWindow::displayTransformHash() const
         mixDirection(m_fullCal->reverse);
         mixVecD(m_fullCal->freqs);
     }
+    mixDouble(m_referenceZ0);
+    mixDouble(m_throughNormCheck && m_throughNormCheck->isChecked() ? 1.0 : 0.0);
+    mixSweep(m_throughNormData);
+    mixDouble(m_twoThruCheck && m_twoThruCheck->isChecked() ? 1.0 : 0.0);
+    mixSweep(m_twoThruData);
+    const MatchingNetworkOptions matching = currentMatchingOptions();
+    mixDouble(matching.enabled ? 1.0 : 0.0);
+    mixDouble(matching.deembed ? 1.0 : 0.0);
+    mixDouble(double(matching.port));
+    mixDouble(double(matching.components.size()));
+    for (const MatchingComponent &c : matching.components) {
+        mixDouble(double(int(c.type)));
+        mixDouble(c.value);
+    }
+    const TimeGateOptions gate = currentTimeGateOptions();
+    mixDouble(gate.enabled ? 1.0 : 0.0);
+    mixDouble(double(gate.channel));
+    mixDouble(gate.bandStop ? 1.0 : 0.0);
+    mixDouble(gate.startSeconds);
+    mixDouble(gate.stopSeconds);
+    mixDouble(double(gate.window));
+    mixDouble(double(gate.padFactor));
     return h;
 }
 
@@ -7771,34 +8107,272 @@ QVector<SweepPoint> MainWindow::displayData() const
     return displayData(m_data);
 }
 
+TimeGateOptions MainWindow::currentTimeGateOptions() const
+{
+    TimeGateOptions o;
+    if (!m_timeGateCheck)
+        return o;
+    o.enabled = m_timeGateCheck->isChecked();
+    o.channel = m_timeGateChannel ? m_timeGateChannel->currentData().toInt() : 0;
+    o.bandStop = m_timeGateType && m_timeGateType->currentData().toInt() != 0;
+    o.startSeconds = (m_timeGateStart ? m_timeGateStart->value() : 0.0) * 1e-9;
+    o.stopSeconds = (m_timeGateStop ? m_timeGateStop->value() : 100.0) * 1e-9;
+    o.window = m_timeGateWindow ? m_timeGateWindow->currentData().toInt() : 1;
+    return o;
+}
+
+MatchingNetworkOptions MainWindow::currentMatchingOptions() const
+{
+    MatchingNetworkOptions o;
+    o.enabled = m_matchingCheck && m_matchingCheck->isChecked();
+    o.deembed = m_matchingOperation && m_matchingOperation->currentData().toInt() != 0;
+    o.port = m_matchingPort ? m_matchingPort->currentData().toInt() : 1;
+    o.components = m_matchingComponents;
+    return o;
+}
+
+void MainWindow::updateAdvancedDeembeddingUi()
+{
+    if (m_twoThruLabel) {
+        if (m_twoThruData.size() < 2)
+            m_twoThruLabel->setText(QStringLiteral("No 2xThru fixture captured"));
+        else
+            m_twoThruLabel->setText(trArgs(QStringLiteral("2xThru: {0} points ({1} – {2})"),
+                {QString::number(m_twoThruData.size()),
+                 fmtHz(m_twoThruData.first().freqHz), fmtHz(m_twoThruData.last().freqHz)}));
+    }
+    if (m_throughNormLabel) {
+        if (m_throughNormData.size() < 2)
+            m_throughNormLabel->setText(QStringLiteral("No through standard captured"));
+        else
+            m_throughNormLabel->setText(trArgs(QStringLiteral("Through: {0} points ({1} – {2})"),
+                {QString::number(m_throughNormData.size()),
+                 fmtHz(m_throughNormData.first().freqHz), fmtHz(m_throughNormData.last().freqHz)}));
+    }
+    if (m_matchingLabel) {
+        if (m_matchingComponents.isEmpty()) {
+            m_matchingLabel->setText(QStringLiteral("No matching components"));
+        } else {
+            QStringList parts;
+            for (const MatchingComponent &c : m_matchingComponents) {
+                QString value;
+                switch (c.type) {
+                case MatchingComponentType::SeriesR:
+                case MatchingComponentType::ParallelR:
+                    value = QStringLiteral("%1 Ω").arg(c.value, 0, 'g', 6);
+                    break;
+                case MatchingComponentType::SeriesL:
+                case MatchingComponentType::ParallelL:
+                    value = QStringLiteral("%1 nH").arg(c.value * 1e9, 0, 'g', 6);
+                    break;
+                case MatchingComponentType::SeriesC:
+                case MatchingComponentType::ParallelC:
+                    value = QStringLiteral("%1 pF").arg(c.value * 1e12, 0, 'g', 6);
+                    break;
+                }
+                const QString kind = (c.type == MatchingComponentType::SeriesR
+                                     || c.type == MatchingComponentType::SeriesL
+                                     || c.type == MatchingComponentType::SeriesC)
+                    ? QStringLiteral("Series") : QStringLiteral("Shunt");
+                const QString what = (c.type == MatchingComponentType::SeriesR
+                                      || c.type == MatchingComponentType::ParallelR) ? QStringLiteral("R")
+                    : (c.type == MatchingComponentType::SeriesL
+                       || c.type == MatchingComponentType::ParallelL) ? QStringLiteral("L") : QStringLiteral("C");
+                parts << QStringLiteral("%1 %2 %3").arg(kind, what, value);
+            }
+            m_matchingLabel->setText(parts.join(QStringLiteral(" → ")));
+        }
+    }
+}
+
+void MainWindow::captureTwoThruFixture()
+{
+    const QVector<SweepPoint> data = displayData(m_data, false);
+    if (data.size() < 2) {
+        m_twoThruData.clear();
+        if (m_twoThruLabel)
+            m_twoThruLabel->setText(QStringLiteral("No sweep data; run a sweep with the 2xThru connected"));
+        updatePaneData();
+        return;
+    }
+    const DeembeddingResult check = applyTwoThru(data, data);
+    if (!check.ok) {
+        m_twoThruData.clear();
+        if (m_twoThruCheck) {
+            const QSignalBlocker b(m_twoThruCheck);
+            m_twoThruCheck->setChecked(false);
+        }
+        updateAdvancedDeembeddingUi();
+        if (m_twoThruLabel)
+            m_twoThruLabel->setText(trArgs(QStringLiteral("2xThru capture rejected: {0}"), {check.error}));
+        updatePaneData();
+        return;
+    }
+    m_twoThruData = data;
+    if (m_twoThruCheck && !m_twoThruCheck->isChecked()) {
+        const QSignalBlocker b(m_twoThruCheck);
+        m_twoThruCheck->setChecked(true);
+    }
+    updateAdvancedDeembeddingUi();
+    updatePaneData();
+    scheduleSessionSave();
+}
+
+void MainWindow::clearTwoThruFixture()
+{
+    m_twoThruData.clear();
+    if (m_twoThruCheck) {
+        const QSignalBlocker b(m_twoThruCheck);
+        m_twoThruCheck->setChecked(false);
+    }
+    updateAdvancedDeembeddingUi();
+    updatePaneData();
+    scheduleSessionSave();
+}
+
+void MainWindow::captureThroughNormalization()
+{
+    const QVector<SweepPoint> data = displayData(m_data, false);
+    if (data.size() < 2) {
+        m_throughNormData.clear();
+        if (m_throughNormLabel)
+            m_throughNormLabel->setText(QStringLiteral("No sweep data; run a sweep with the through connected"));
+        updatePaneData();
+        return;
+    }
+    const DeembeddingResult check = normalizeThrough(data, data);
+    if (!check.ok) {
+        m_throughNormData.clear();
+        if (m_throughNormCheck) {
+            const QSignalBlocker b(m_throughNormCheck);
+            m_throughNormCheck->setChecked(false);
+        }
+        updateAdvancedDeembeddingUi();
+        if (m_throughNormLabel)
+            m_throughNormLabel->setText(trArgs(QStringLiteral("Through capture rejected: {0}"), {check.error}));
+        updatePaneData();
+        return;
+    }
+    m_throughNormData = data;
+    if (m_throughNormCheck && !m_throughNormCheck->isChecked()) {
+        const QSignalBlocker b(m_throughNormCheck);
+        m_throughNormCheck->setChecked(true);
+    }
+    updateAdvancedDeembeddingUi();
+    updatePaneData();
+    scheduleSessionSave();
+}
+
+void MainWindow::clearThroughNormalization()
+{
+    m_throughNormData.clear();
+    if (m_throughNormCheck) {
+        const QSignalBlocker b(m_throughNormCheck);
+        m_throughNormCheck->setChecked(false);
+    }
+    updateAdvancedDeembeddingUi();
+    updatePaneData();
+    scheduleSessionSave();
+}
+
+void MainWindow::addMatchingComponent()
+{
+    if (!m_matchingComponentType || !m_matchingComponentValue)
+        return;
+    const double v = m_matchingComponentValue->value();
+    if (!(v > 0.0))
+        return;
+    const auto type = MatchingComponentType(m_matchingComponentType->currentData().toInt());
+    double base = v;
+    if (type == MatchingComponentType::SeriesL || type == MatchingComponentType::ParallelL)
+        base *= 1e-9;
+    else if (type == MatchingComponentType::SeriesC || type == MatchingComponentType::ParallelC)
+        base *= 1e-12;
+    m_matchingComponents.append(MatchingComponent{type, base});
+    if (m_matchingCheck && !m_matchingCheck->isChecked()) {
+        const QSignalBlocker b(m_matchingCheck);
+        m_matchingCheck->setChecked(true);
+    }
+    updateAdvancedDeembeddingUi();
+    updatePaneData();
+    scheduleSessionSave();
+}
+
+void MainWindow::clearMatchingNetwork()
+{
+    m_matchingComponents.clear();
+    if (m_matchingCheck) {
+        const QSignalBlocker b(m_matchingCheck);
+        m_matchingCheck->setChecked(false);
+    }
+    updateAdvancedDeembeddingUi();
+    updatePaneData();
+    scheduleSessionSave();
+}
+
 QVector<SweepPoint> MainWindow::displayData(const QVector<SweepPoint> &raw, bool applyPortExtension) const
 {
     // Touchstone replay is already a finished measurement; neither a simulator
     // calibration nor an accidentally retained port extension may transform it again.
-    if (m_simReplay && m_dev && m_dev->isSimulator())
-        return raw;
-    const Correction &correction = applyPortExtension ? m_correction : noCorrection();
-    // "Use device's own calibration" means the device already corrected the data: applying the app's
-    // calibration on top would correct twice. The port extension stays, it is a separate user
-    // setting and not part of either calibration.
-    if (m_calActive && m_calApply && !m_deviceCal) {
-        if (m_fullCal && m_activeDeviceProfile == 2) {
-            const auto calibrated = m_fullCal->apply(raw);
-            return applyPortExtension ? applyCalibration(calibrated, ErrorTerms(), correction) : calibrated;
+    if (m_simReplay && m_dev && m_dev->isSimulator()) {
+        if (m_referenceZ0 > 0.0 && std::abs(m_referenceZ0 - 50.0) > 1e-12) {
+            const DeembeddingResult converted = renormalizeSweep(raw, m_referenceZ0, 50.0);
+            if (converted.ok)
+                return converted.data;
         }
-        return applyCalibration(raw, m_terms, correction);
+        return raw;
     }
-    // Port extension without a calibration: still apply the electrical delay / loss to the measured
-    // data. It used to be applied only inside the calibrated branch, so with no calibration (or with
-    // "Apply calibration" off) the extension silently did nothing and the trace looked uncalibrated.
-    const bool hasCorrection = correction.s11Delay != 0 || correction.s11DcLossDb != 0
-        || correction.s11LossDb != 0 || correction.s21Delay != 0
-        || correction.s21OffsetDb != 0 || correction.s12Delay != 0
-        || correction.s12OffsetDb != 0 || correction.s22Delay != 0
-        || correction.s22DcLossDb != 0 || correction.s22LossDb != 0;
-    if (hasCorrection)
-        return applyCalibration(raw, ErrorTerms(), correction);
-    return raw;
+    QVector<SweepPoint> base;
+    // "Use device's own calibration" means the device already corrected the data: applying the app's
+    // calibration on top would correct twice.
+    if (m_calActive && m_calApply && !m_deviceCal) {
+        if (m_fullCal && m_activeDeviceProfile == 2)
+            base = m_fullCal->apply(raw);
+        else
+            base = applyCalibration(raw, m_terms, noCorrection());
+    } else {
+        base = raw;
+    }
+    // `applyPortExtension == false` means "calibration only". It is used for calibration-standard
+    // capture and for the 2xThru/through captures, which must not consume their own correction.
+    if (!applyPortExtension)
+        return base;
+
+    QVector<SweepPoint> out = base;
+    if (m_throughNormCheck && m_throughNormCheck->isChecked() && !m_throughNormData.isEmpty()) {
+        const DeembeddingResult normalized = normalizeThrough(out, m_throughNormData);
+        if (normalized.ok)
+            out = normalized.data;
+    }
+
+    // Port extension is a simple calibration-plane correction, applied before fixture de-embedding.
+    out = applyCalibration(out, ErrorTerms(), m_correction);
+
+    if (m_twoThruCheck && m_twoThruCheck->isChecked() && !m_twoThruData.isEmpty()) {
+        const DeembeddingResult removed = applyTwoThru(out, m_twoThruData);
+        if (removed.ok)
+            out = removed.data;
+    }
+    if (m_matchingCheck && m_matchingCheck->isChecked() && !m_matchingComponents.isEmpty()) {
+        const DeembeddingResult embedded = applyMatchingNetwork(out, currentMatchingOptions());
+        if (embedded.ok)
+            out = embedded.data;
+    }
+
+    // The internal calibration/de-embedding basis is 50 ohm. Renormalize the finished measurement
+    // only for display/analysis/export; calibration itself never uses this reference impedance.
+    if (m_referenceZ0 > 0.0 && std::abs(m_referenceZ0 - 50.0) > 1e-12) {
+        const DeembeddingResult renormalized = renormalizeSweep(out, m_referenceZ0, 50.0);
+        if (renormalized.ok)
+            out = renormalized.data;
+    }
+    const TimeGateOptions gate = currentTimeGateOptions();
+    if (gate.enabled) {
+        const TimeGateResult gated = applyTimeGate(out, gate);
+        if (gated.ok)
+            out = gated.data;
+    }
+    return out;
 }
 
 void MainWindow::sweepOnce()
@@ -9021,8 +9595,8 @@ void MainWindow::autoSaveSweep()
         return;
     }
     const bool reverse = m_dataHasReverse;
-    const QByteArray bytes = (onePort ? touchstoneS1P(d, 50.0, fmt, m_dataMetadata)
-                                     : touchstoneS2P(d, 50.0, fmt, m_dataMetadata, reverse)).toUtf8();
+    const QByteArray bytes = (onePort ? touchstoneS1P(d, m_referenceZ0, fmt, m_dataMetadata)
+                                     : touchstoneS2P(d, m_referenceZ0, fmt, m_dataMetadata, reverse)).toUtf8();
     if (f.write(bytes) != bytes.size() || !f.commit())
         logLine(LogLevel::Error, QStringLiteral("Auto-save failed: %1 (%2)").arg(path, f.errorString()));
     else
@@ -9059,7 +9633,7 @@ void MainWindow::saveS1P()
                                                        QStringLiteral("Touchstone (*.s1p)"));
     if (path.isEmpty())
         return;
-    if (saveTextFile(this, path, touchstoneS1P(displayData(), 50.0, fmt, m_dataMetadata), QStringLiteral("Save S1P")))
+    if (saveTextFile(this, path, touchstoneS1P(displayData(), m_referenceZ0, fmt, m_dataMetadata), QStringLiteral("Save S1P")))
         notifySaved(path);
 }
 
@@ -9080,7 +9654,7 @@ void MainWindow::saveS2P()
     if (path.isEmpty())
         return;
     const bool reverse = m_dataHasReverse;
-    if (saveTextFile(this, path, touchstoneS2P(displayData(), 50.0, fmt, m_dataMetadata, reverse), QStringLiteral("Save S2P")))
+    if (saveTextFile(this, path, touchstoneS2P(displayData(), m_referenceZ0, fmt, m_dataMetadata, reverse), QStringLiteral("Save S2P")))
         notifySaved(path);
 }
 
@@ -9106,6 +9680,7 @@ void MainWindow::placeMarker(int idx)
     m.enabled = true;
     m.freqHz = m_data[idx].freqHz;
     m.tracking = -1;
+    propagateMarkerGroup(m_activeMarker);
     updateMarkerTable();
     syncMarkerLines();
     syncMarkerControls();
@@ -9237,6 +9812,13 @@ void MainWindow::syncMarkerControls()
             m_trackingCombo->setCurrentIndex(ti);
         }
     }
+    if (m_markerGroupCombo) {
+        const int gi = m_markerGroupCombo->findData(m.group);
+        if (gi >= 0 && m_markerGroupCombo->currentIndex() != gi) {
+            const QSignalBlocker b(m_markerGroupCombo);
+            m_markerGroupCombo->setCurrentIndex(gi);
+        }
+    }
     {
         const QSignalBlocker b(m_deltaButton);
         m_deltaButton->setChecked(m_deltaRef == m_activeMarker);
@@ -9272,6 +9854,7 @@ void MainWindow::applyMarkerFrequency()
     m.enabled = true;
     m.freqHz = hz;
     m.tracking = -1;
+    propagateMarkerGroup(m_activeMarker);
     updateMarkerTable();
     syncMarkerLines();
     syncMarkerControls();
@@ -9291,6 +9874,7 @@ void MainWindow::stepMarker(int dir)
     m.enabled = true;
     m.freqHz = data[i].freqHz;
     m.tracking = -1;
+    propagateMarkerGroup(m_activeMarker);
     updateMarkerTable();
     syncMarkerLines();
     syncMarkerControls();
@@ -9451,6 +10035,7 @@ void MainWindow::searchMarker()
     m.enabled = true;
     if (foundByHz || (found >= 0 && found < data.size()))
         m.freqHz = foundHz;
+    propagateMarkerGroup(m_activeMarker);
     updateMarkerTable();
     syncMarkerLines();
     syncMarkerControls();
@@ -9484,6 +10069,105 @@ void MainWindow::onMarkerRow(int row, int)
     selectMarker(m_rowToMarker[row]);
 }
 
+void MainWindow::propagateMarkerGroup(int sourceIndex)
+{
+    if (sourceIndex < 0 || sourceIndex >= m_markers.size())
+        return;
+    const int group = m_markers[sourceIndex].group;
+    if (group < 0)
+        return;
+    const double hz = m_markers[sourceIndex].freqHz;
+    for (int i = 0; i < m_markers.size(); ++i)
+        if (i != sourceIndex && m_markers[i].enabled && m_markers[i].group == group)
+            m_markers[i].freqHz = hz;
+}
+
+void MainWindow::showPeakTable()
+{
+    if (m_data.isEmpty())
+        return;
+    const int ti = markerTraceIndex(m_traces,
+        (m_activeMarker >= 0 && m_activeMarker < m_markers.size()) ? m_markers[m_activeMarker] : MarkerState{});
+    if (ti < 0 || ti >= m_traces.size())
+        return;
+    const TraceSpec &spec = m_traces[ti];
+    Format fmt = spec.fmt;
+    if (formatDef(fmt).circular)
+        fmt = Format::LogMag;
+    const QVector<SweepPoint> data = displayData();
+    const QVector<SweepPoint> *memory = spec.memory >= 0 && spec.memory < m_memories.size()
+        ? &m_memories[spec.memory] : nullptr;
+    const QVector<double> values = processedTraceValues(data, spec.channel, fmt, spec.smoothing,
+                                                        spec.math, memory);
+    double initialThreshold = -40.0;
+    if (fmt == Format::Swr)
+        initialThreshold = 2.0;
+    else if (fmt == Format::Linear || fmt == Format::Real || fmt == Format::Imag
+             || fmt == Format::ReturnLoss || fmt == Format::MismatchLoss)
+        initialThreshold = 0.0;
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(trx(QStringLiteral("Peak table")));
+    auto *layout = new QVBoxLayout(&dlg);
+    auto *controls = new QHBoxLayout();
+    controls->addWidget(new QLabel(trx(QStringLiteral("Threshold")), &dlg));
+    auto *threshold = new QDoubleSpinBox(&dlg);
+    threshold->setRange(-1e9, 1e9);
+    threshold->setDecimals(4);
+    threshold->setValue(initialThreshold);
+    controls->addWidget(threshold);
+    auto *countLabel = new QLabel(&dlg);
+    controls->addWidget(countLabel, 1);
+    layout->addLayout(controls);
+    auto *table = new QTableWidget(&dlg);
+    table->setColumnCount(3);
+    table->setHorizontalHeaderLabels({trx(QStringLiteral("Frequency")),
+                                      trx(QStringLiteral("Value")),
+                                      trx(QStringLiteral("Trace"))});
+    table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->horizontalHeader()->setStretchLastSection(true);
+    layout->addWidget(table);
+    auto *close = new QPushButton(trx(QStringLiteral("Close")), &dlg);
+    layout->addWidget(close);
+    connect(close, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    QVector<Peak> peaks;
+    const auto refresh = [&] {
+        peaks = findPeaks(values, data, threshold->value(), 256);
+        table->setRowCount(peaks.size());
+        for (int row = 0; row < peaks.size(); ++row) {
+            const Peak &peak = peaks.at(row);
+            table->setItem(row, 0, new QTableWidgetItem(fmtHz(peak.freqHz)));
+            table->setItem(row, 1, new QTableWidgetItem(markerValueText(fmt, peak.value)));
+            table->setItem(row, 2, new QTableWidgetItem(QStringLiteral("TR%1 %2")
+                .arg(ti + 1).arg(channelLabel(spec.channel))));
+        }
+        countLabel->setText(trArgs(QStringLiteral("{0} peaks"), {QString::number(peaks.size())}));
+    };
+    connect(threshold, QOverload<double>::of(&QDoubleSpinBox::valueChanged), &dlg,
+            [&](double) { refresh(); });
+    connect(table, &QTableWidget::cellDoubleClicked, &dlg, [&](int row, int) {
+        if (row < 0 || row >= peaks.size())
+            return;
+        const double hz = peaks.at(row).freqHz;
+        if (m_activeMarker < 0 || m_activeMarker >= m_markers.size())
+            m_activeMarker = 0;
+        MarkerState &marker = m_markers[m_activeMarker];
+        marker.enabled = true;
+        marker.freqHz = hz;
+        marker.trace = ti;
+        marker.tracking = -1;
+        propagateMarkerGroup(m_activeMarker);
+        updateMarkerTable();
+        syncMarkerLines();
+        syncMarkerControls();
+    });
+    refresh();
+    dlg.resize(520, 360);
+    dlg.exec();
+}
+
 void MainWindow::onMarkerDragged(int index)
 {
     if (index < 0 || index >= m_data.size())
@@ -9492,6 +10176,7 @@ void MainWindow::onMarkerDragged(int index)
         return;
     m_markers[m_activeMarker].enabled = true;
     m_markers[m_activeMarker].freqHz = m_data[index].freqHz;
+    propagateMarkerGroup(m_activeMarker);
     updateMarkerTable();
     syncMarkerLines();
     syncMarkerControls();
@@ -9511,6 +10196,7 @@ void MainWindow::addMarkerAt(double freqHz)
     m_markers[target].enabled = true;
     m_markers[target].freqHz = freqHz;
     m_activeMarker = target;
+    propagateMarkerGroup(target);
     updateMarkerTable();
     syncMarkerLines();
     syncMarkerControls();
@@ -9658,6 +10344,22 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
             if (i >= 0 && i < data.size())
                 m.freqHz = data[i].freqHz;
         }
+    }
+    for (int group = 0; group < 4; ++group) {
+        int reference = -1;
+        if (m_activeMarker >= 0 && m_activeMarker < m_markers.size()
+            && m_markers[m_activeMarker].enabled && m_markers[m_activeMarker].group == group)
+            reference = m_activeMarker;
+        else {
+            for (int i = 0; i < m_markers.size(); ++i) {
+                if (m_markers[i].enabled && m_markers[i].group == group) {
+                    reference = i;
+                    break;
+                }
+            }
+        }
+        if (reference >= 0)
+            propagateMarkerGroup(reference);
     }
     updateMarkerTable(data);
     syncMarkerLines(data);

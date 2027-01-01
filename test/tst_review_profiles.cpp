@@ -231,6 +231,49 @@ static int run(int argc, char **argv)
           "unrecognized v3 field also blocks lossy overwrite");
     check(futureFile.open(QIODevice::ReadOnly) && futureFile.readAll() == unexpectedV3,
           "unrecognized v3 data remains unchanged");
+    // Advanced de-embedding display options. The fixture/through captures are session data, but
+    // the reference impedance and matching network must round-trip through AppSettings.
+    window.m_referenceZ0 = 75.0;
+    setReferenceImpedance(75.0);
+    window.m_displayZ0Spin->setValue(75.0);
+    window.m_calActive = false;
+    window.m_accumDataValid = false;
+    window.m_data.clear();
+    SweepPoint matched;
+    matched.freqHz = 100e6;
+    window.m_data << matched;
+    const QVector<SweepPoint> at75 = window.displayData();
+    check(at75.size() == 1 && std::abs(at75[0].s11.real() + 0.2) < 1e-9,
+          "75 ohm display renorms a 50 ohm matched load to -0.2");
+
+    window.m_activeMarker = 0;
+    window.m_markers[0] = {true, 100e6, 0, -1, 0};
+    window.m_markers[1] = {true, 200e6, 0, -1, 0};
+    window.propagateMarkerGroup(0);
+    check(std::abs(window.m_markers[1].freqHz - 100e6) < 1e-9,
+          "linked markers move to the same frequency");
+
+    AppSettings advanced = window.captureSettings();
+    advanced.displayZ0 = 75.0;
+    advanced.timeGateEnabled = true;
+    advanced.timeGateChannel = 3;
+    advanced.timeGateStartNs = 5.0;
+    advanced.timeGateStopNs = 25.0;
+    advanced.matchingEnabled = true;
+    advanced.matchingDeembed = true;
+    advanced.matchingPort = 2;
+    advanced.matchingComponents = {{int(MatchingComponentType::SeriesL), 10e-9}};
+    window.applySettings(advanced);
+    const AppSettings advancedOut = window.captureSettings();
+    check(advancedOut.timeGateEnabled && advancedOut.timeGateChannel == 3
+              && advancedOut.timeGateStartNs == 5.0 && advancedOut.timeGateStopNs == 25.0,
+          "time gate settings round-trip");
+    check(advancedOut.matchingEnabled && advancedOut.matchingDeembed && advancedOut.matchingPort == 2
+              && advancedOut.matchingComponents.size() == 1,
+          "matching network settings round-trip");
+    check(!window.m_twoThruCheck->isChecked() && window.m_throughNormData.isEmpty(),
+          "session-only fixture captures are cleared on settings import");
+    setReferenceImpedance(50.0);
     return failures ? 1 : 0;
 }
 };

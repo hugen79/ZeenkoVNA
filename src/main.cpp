@@ -27,7 +27,7 @@ protected:
 };
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.8"
+#define APP_VERSION "1.3.0"
 #endif
 
 

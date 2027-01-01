@@ -10,9 +10,11 @@
 #include "core/calibration.h"
 #include "core/accumulator.h"
 #include "core/calibration12.h"
+#include "core/deembedding.h"
 #include "core/formats.h"
 #include "core/deviceservice.h"
 #include "core/settings.h"
+#include "core/timegate.h"
 #include "ui/chartpane.h"
 #include "ui/theme.h"   // Theme: the light/dark select lives in the status bar
 
@@ -46,6 +48,7 @@ struct MarkerState {
     double freqHz = 0;
     int trace = 0;     // trace (0-based index into m_traces) searched/tracked by this marker
     int tracking = -1; // SearchMode as int, -1 = no tracking
+    int group = -1;    // linked marker group, -1 = unlinked
 };
 
 class MainWindow : public QMainWindow {
@@ -507,12 +510,25 @@ private:
     QLineEdit *m_markerFreqEdit = nullptr;
     QComboBox *m_markerTraceCombo = nullptr;
     QComboBox *m_trackingCombo = nullptr;
+    QComboBox *m_markerGroupCombo = nullptr;
+    QPushButton *m_peakTableBtn = nullptr;
     QLabel *m_markerDeltaLabel = nullptr;
     int m_markerDetailMarker = -1;
     int m_markerDetailTrace = -1;
     bool m_markerDetailManualChannel = false;
     bool m_markerDetailExpanded = true;
     QVector<int> m_rowToMarker;
+    void propagateMarkerGroup(int sourceIndex);
+    void showPeakTable();
+    TimeGateOptions currentTimeGateOptions() const;
+    MatchingNetworkOptions currentMatchingOptions() const;
+    void captureTwoThruFixture();
+    void clearTwoThruFixture();
+    void captureThroughNormalization();
+    void clearThroughNormalization();
+    void addMatchingComponent();
+    void clearMatchingNetwork();
+    void updateAdvancedDeembeddingUi();
     // measure
     QComboBox *m_measureMode = nullptr;
     QComboBox *m_measureDirection = nullptr;
@@ -590,6 +606,34 @@ private:
     QDoubleSpinBox *m_peS12Offset = nullptr;
     bool m_updatingPe = false;
     bool m_updatingKit = false;
+    // advanced de-embedding / time-domain processing (after calibration)
+    QDoubleSpinBox *m_displayZ0Spin = nullptr;
+    double m_referenceZ0 = 50.0;
+    QCheckBox *m_twoThruCheck = nullptr;
+    QPushButton *m_twoThruCaptureBtn = nullptr;
+    QPushButton *m_twoThruClearBtn = nullptr;
+    QLabel *m_twoThruLabel = nullptr;
+    QVector<SweepPoint> m_twoThruData;
+    QCheckBox *m_throughNormCheck = nullptr;
+    QPushButton *m_throughNormCaptureBtn = nullptr;
+    QPushButton *m_throughNormClearBtn = nullptr;
+    QLabel *m_throughNormLabel = nullptr;
+    QVector<SweepPoint> m_throughNormData;
+    QCheckBox *m_matchingCheck = nullptr;
+    QComboBox *m_matchingOperation = nullptr;
+    QComboBox *m_matchingPort = nullptr;
+    QComboBox *m_matchingComponentType = nullptr;
+    QDoubleSpinBox *m_matchingComponentValue = nullptr;
+    QPushButton *m_matchingAddBtn = nullptr;
+    QPushButton *m_matchingClearBtn = nullptr;
+    QLabel *m_matchingLabel = nullptr;
+    QVector<MatchingComponent> m_matchingComponents;
+    QCheckBox *m_timeGateCheck = nullptr;
+    QComboBox *m_timeGateChannel = nullptr;
+    QComboBox *m_timeGateType = nullptr;
+    QDoubleSpinBox *m_timeGateStart = nullptr;
+    QDoubleSpinBox *m_timeGateStop = nullptr;
+    QComboBox *m_timeGateWindow = nullptr;
     // export
     QPushButton *m_saveS1P = nullptr;
     QPushButton *m_saveS2P = nullptr;

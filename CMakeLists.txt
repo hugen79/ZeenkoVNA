@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ZeenkoVNA VERSION 1.2.8 LANGUAGES CXX)
+project(ZeenkoVNA VERSION 1.3.0 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)   # windres compiles res/zeenkovna.rc (exe icon + version info)
@@ -64,6 +64,9 @@ qt_add_library(vna_core STATIC
     src/core/sweepavere.cpp
     src/core/fft.cpp
     src/core/tdr.cpp
+    src/core/timegate.cpp
+    src/core/peaks.cpp
+    src/core/deembedding.cpp
     src/core/settings.cpp
     src/core/calslot.cpp
     src/core/librecal.cpp
@@ -215,14 +218,15 @@ target_link_libraries(tst_core PRIVATE vna_core vna_dfu)
 target_include_directories(tst_core PRIVATE src/ui)
 add_test(NAME tst_core COMMAND tst_core)
 
-# Regression suites for the 1.2.7 review. These exercise malformed data and numerical
-# edge cases without requiring any connected instrument.
-foreach(suite numerics devices tdr touchstone librevna_cancel)
+# Regression suites for the review fixes and the 1.3.0 advanced features. These exercise
+# malformed data and numerical edge cases without requiring any connected instrument.
+find_package(Qt6 REQUIRED COMPONENTS Test)
+foreach(suite numerics devices tdr touchstone librevna_cancel timegate peaks deembedding)
     add_executable(tst_review_${suite} test/tst_review_${suite}.cpp)
-    target_link_libraries(tst_review_${suite} PRIVATE vna_core vna_dfu)
+    target_include_directories(tst_review_${suite} PRIVATE src)
+    target_link_libraries(tst_review_${suite} PRIVATE vna_core vna_dfu Qt6::Test)
     add_test(NAME tst_review_${suite} COMMAND tst_review_${suite})
 endforeach()
-find_package(Qt6 REQUIRED COMPONENTS Test)
 qt_add_executable(tst_review_tracemath test/tst_review_tracemath.cpp)
 target_include_directories(tst_review_tracemath PRIVATE src)
 target_link_libraries(tst_review_tracemath PRIVATE vna_core Qt6::Test)

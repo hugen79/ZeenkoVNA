@@ -130,7 +130,7 @@ struct CrystalResult {
     bool ok = false;
     double fs = 0, fp = 0, rm = 0, lm = 0, cm = 0, cp = 0, q = 0;
 };
-CrystalResult crystalAnalysis(const QVector<SweepPoint> &data, double z0 = 50.0);
+CrystalResult crystalAnalysis(const QVector<SweepPoint> &data, double z0 = 0.0);
 
 // Cable from S11 of an open/shorted line: group delay -> length, |S11| -> loss.
 struct CableResult {
@@ -144,7 +144,7 @@ struct LcResonatorResult {
     bool ok = false;
     double f0 = 0, r = 0, l = 0, c = 0, q = 0, bw = 0;
 };
-LcResonatorResult lcResonator(const QVector<SweepPoint> &data, bool shunt, double z0 = 50.0);
+LcResonatorResult lcResonator(const QVector<SweepPoint> &data, bool shunt, double z0 = 0.0);
 
 // One L-network solution, already formatted ("L 12.4 nH", "C 3.2 pF", or "—").
 struct LcSolution {
@@ -157,8 +157,8 @@ struct LcSolution {
     double residualSwr = 1.0;
 };
 // Up to four L-network solutions over the two topologies (WebVNA analysis.ts lcMatch()).
-QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0 = 50.0);
-double quarterWaveImpedance(const Complex &load, double z0 = 50.0);  // NaN if not near-real
+QVector<LcSolution> lcMatchSolutions(const Complex &zLoad, double fHz, double z0 = 0.0);
+double quarterWaveImpedance(const Complex &load, double z0 = 0.0);  // NaN if not near-real
 
 // Common coaxial cables (name, velocity factor, nominal impedance, matched loss at 100 MHz).
 struct CableType {
@@ -181,7 +181,7 @@ struct AntennaResult {
     double returnLossAtMin = 0;
     double bandLow = 0, bandHigh = 0, bandwidth = 0, q = 0;
 };
-AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThreshold = 2.0, double z0 = 50.0);
+AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThreshold = 2.0, double z0 = 0.0);
 
 // ---- Limit test (WebVNA display.ts limitAt()/evalLimit(), E5071C-style pass/fail) ----
 
@@ -213,4 +213,4 @@ struct MatchResult {
     double shuntC = 0;   // F
     double shuntL = 0;   // H (alternative high-pass element)
 };
-MatchResult matchLc(const Complex &zLoad, double fHz, double z0 = 50.0);
+MatchResult matchLc(const Complex &zLoad, double fHz, double z0 = 0.0);

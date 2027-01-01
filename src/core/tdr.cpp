@@ -315,7 +315,8 @@ double tdrDisplayValue(const TdrPoint &p, const TdrOptions &opts)
         double r = p.value;
         if (r < -0.999) r = -0.999;
         if (r > 0.999) r = 0.999;
-        return 50.0 * (1.0 + r) / (1.0 - r);
+        const double z0 = referenceImpedance();
+        return z0 * (1.0 + r) / (1.0 - r);
     }
     return p.value;
 }

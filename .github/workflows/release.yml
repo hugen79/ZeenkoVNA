@@ -159,13 +159,26 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.8 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.3.0 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
 
+            - **Advanced measurement features**:
+              - **TDR time gate**: band-pass/band-stop gate with start/stop time, rectangular/Hann/
+                Hamming window and an FFT round trip back to frequency-domain traces and exports.
+              - **Two-Thru fixture de-embedding**: capture a calibrated 2xThru measurement and remove
+                identical reciprocal fixture halves with an ABCD square-root half network.
+              - **Matching network**: embed/de-embed cascaded series/shunt R, L and C at port 1 or
+                port 2, including the one-port reflection case.
+              - **Reference impedance renormalization**: display/analyze/export at 50 Ω, 75 Ω or a
+                custom reference impedance; non-50 Ω Touchstone input is converted to the internal
+                50 Ω basis and exported headers use the selected reference.
+              - **Through normalization**: normalize S21/S12 against a calibrated through measurement.
+              - **Markers**: Peak Table with threshold and click-to-marker, plus linked marker groups
+                A–D that move together.
             - **Stability and data integrity**: reject incomplete NanoVNA sweeps, malformed or truncated
-              HEX images, invalid SOL calibrations, and Touchstone files with unsupported reference
-              impedance. Limit tests distinguish failed, invalid and untested data.
+              HEX images, and invalid SOL calibrations. Limit tests distinguish failed, invalid and
+              untested data. Non-50 Ω Touchstone references are now renormalized instead of rejected.
             - **Calibration isolation**: active calibrations and named slots are separated by device
               identity and from simulators. Legacy family-level calibrations are retained but not
               automatically applied; devices without a serial need recalibration on each connection.
@@ -190,7 +203,8 @@ jobs:
               - The Measure mode labels now show both channels (e.g. Filter (S21/S12), Cable (S11/S22)).
               - Two-port calibration-slot JSON and the active calibration JSON round-trip the S12
                 correction fields.
-            - **Documentation**: Chinese and English user guides updated for 1.2.8.
+            - **Documentation**: Chinese and English user guides updated for the time gate,
+              Two-Thru, matching network, reference impedance, through normalization and Peak Table.
             - **Includes everything from 1.2.6**: TDR window-gain correction, complete marker details/
               Delta, S21/S12 transmission impedance formats, four filter topologies with cutoffs/roll-off,
               search enhancements, Auto Delay, outlier-discarding averaging, and robust Touchstone import.

@@ -3,8 +3,17 @@
 #include <cmath>
 #include <limits>
 
-constexpr double Z0 = 50.0;
+namespace {
+double g_referenceImpedance = 50.0;
+}
 constexpr double kPi = 3.14159265358979323846;
+
+double referenceImpedance() { return g_referenceImpedance; }
+void setReferenceImpedance(double z0)
+{
+    if (std::isfinite(z0) && z0 > 0.0)
+        g_referenceImpedance = z0;
+}
 
 static const QVector<FormatDef> kFormats = {
     {Format::LogMag,       QStringLiteral("LOGMAG"),         QStringLiteral("dB"), false},
@@ -57,6 +66,8 @@ const FormatDef &formatDef(Format f)
 
 Complex impedance(const Complex &s, bool isS11, double z0)
 {
+    if (!(z0 > 0.0))
+        z0 = referenceImpedance();
     const Complex one(1, 0);
     if (isS11)
         return (one + s) / (one - s) * z0;
@@ -129,8 +140,9 @@ double formatValue(Format fmt, const Complex &s, double fHz, bool isS11)
         const bool shunt = fmt == Format::TxShuntR || fmt == Format::TxShuntX
                            || fmt == Format::TxShuntAbsZ || fmt == Format::TxShuntL
                            || fmt == Format::TxShuntC;
-        const Complex tz = shunt ? Complex(0.5 * Z0, 0.0) * s / (Complex(1, 0) - s)
-                                 : Complex(2.0 * Z0, 0.0) * (Complex(1, 0) - s) / s;
+        const double z0 = referenceImpedance();
+        const Complex tz = shunt ? Complex(0.5 * z0, 0.0) * s / (Complex(1, 0) - s)
+                                 : Complex(2.0 * z0, 0.0) * (Complex(1, 0) - s) / s;
         switch (fmt) {
         case Format::TxSeriesR:
         case Format::TxShuntR: return tz.real();

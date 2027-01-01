@@ -39,7 +39,11 @@ FormatScaleDefaults scaleDefaultsForFormat(Format f);
 // dropping a Smith trace on a rectangular chart turns that chart into an overlay.
 int chartKindForSlot(const QVector<Format> &traceFormats, const QVector<int> &traceCharts, int slot);
 
-Complex impedance(const Complex &s, bool isS11, double z0 = 50.0);
+Complex impedance(const Complex &s, bool isS11, double z0 = 0.0);
+// Reference impedance used by impedance/admittance display formats and analyses.
+// Calibration remains based on the instrument's 50 ohm basis.
+double referenceImpedance();
+void setReferenceImpedance(double z0);
 double swr(const Complex &g);               // Infinity when |g| >= 1
 QVector<double> unwrap(const QVector<double> &phase);
 QVector<double> groupDelay(const QVector<SweepPoint> &data, bool isS11);

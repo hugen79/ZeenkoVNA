@@ -38,7 +38,7 @@ controls disappear as soon as real hardware is connected.
   unswept gaps are removed from the X axis, segment boundaries are drawn and labelled, and traces
   are broken at real gaps. Normal sweeps above a device's per-pass point limit are split and
   stitched automatically in linear, logarithmic and CW modes.
-- **27 trace formats**: LOGMAG, SWR, PHASE, UNWRAPPED PHASE, DELAY, SMITH, POLAR, LINEAR,
+- **37 trace formats**: LOGMAG, SWR, PHASE, UNWRAPPED PHASE, DELAY, SMITH, POLAR, LINEAR,
   REAL/IMAG, resistance/reactance, |Z|, Q, series/parallel L & C, conductance/susceptance,
   return loss, mismatch loss, gain.
 - **Charts**: rectangular charts with linear or logarithmic frequency axis and a WebVNA-style auto
@@ -47,7 +47,7 @@ controls disappear as soon as real hardware is connected.
   keeps its own Y scale (auto or scale/div + ref + ref position). Two- and three-chart layouts
   (left/right, top/bottom, four three-chart arrangements) are in **Display → Layout**; a slot holding
   both rectangular and circular traces becomes an overlay chart.
-- **Seven right-hand tabs** (Stimulus, Calibrate, Display, Markers, Measure, Device, Files) that work
+- **Eight right-hand tabs** (Stimulus, Calibrate, Display, Markers, Measure, De-embedding, Device, Files) that work
   like WebVNA's panels: opening one closes the others and highlights the active button.
 - **Per-chart tools**: **PNG** (save the plot as an image), **▣/❐** (fill the chart area / restore the
   layout) and **⛶** (fullscreen; `Esc` returns). Rectangular panes add a trace picker, `−`/`+`
@@ -58,7 +58,8 @@ controls disappear as soon as real hardware is connected.
   Keyboard frequency entry (MHz or `k/M/G`), step by one sweep point, per-marker tracking
   (max/min/peak/valley), search trace, `→ Start / Stop / Center / Span / E-delay` operations, and
   Δ readouts relative to a reference marker. Markers can be picked, dragged, double-clicked and
-  right-clicked on the rectangular **and** the Smith chart.
+  right-clicked on the rectangular **and** the Smith chart. A **Peak Table** lists local maxima
+  above a threshold, and linked marker groups A–D move together in frequency.
 - **Measure analyses**, recomputed after every sweep: best match (SWR / return loss / |Z|) with the
   SWR < 2 band, series/parallel resonances with resistance, L-network match solutions, filter
   (IL, -3/-6/-60 dB edges, centre, Q, shape factor), crystal (fs/fp/Rm/Lm/Cm/Cp/Q), cable
@@ -75,6 +76,11 @@ controls disappear as soon as real hardware is connected.
   extension** (delay/loss, both ports); per-device-family **calibration slots** (save/recall JSON);
   and “Use device's own calibration” for instruments that calibrate internally (LiteVNA
   `DATA_MODE 3`, nanoVNA masked `scan`) — that mode never stacks the app's calibration on top.
+- **Advanced de-embedding and time-domain processing**: **TDR time gate** (FFT round trip, band-pass/
+  band-stop, Hann/Hamming/rectangular), **Two-Thru** fixture de-embedding from a calibrated 2xThru,
+  **matching-network** embedding/de-embedding (series/shunt R, L, C), **reference-impedance**
+  renormalization (50/75 Ω or custom), and **through normalization** for S21/S12. Touchstone
+  files with a non-50 Ω reference are converted to the internal 50 Ω basis on import.
 - **Device panel**: model, firmware, hardware, protocol, serial number, link counters; battery,
   screen capture, RTC, IF bandwidth / averaging, output power, channel mode, MCU temperature
   (LibreVNA); simulator DUT — every row only where the connected instrument really has it.
