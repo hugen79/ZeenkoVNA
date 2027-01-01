@@ -159,9 +159,20 @@ jobs:
         with:
           name: ZeenkoVNA ${{ github.ref_name }}
           body: |
-            ZeenkoVNA 1.2.7 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
+            ZeenkoVNA 1.2.8 — Qt 6 desktop VNA app for the nanoVNA-H/H4, LiteVNA, LibreVNA and LibreCAL.
 
             Changes in this release:
+
+            - **Stability and data integrity**: reject incomplete NanoVNA sweeps, malformed or truncated
+              HEX images, invalid SOL calibrations, and Touchstone files with unsupported reference
+              impedance. Limit tests distinguish failed, invalid and untested data.
+            - **Calibration isolation**: active calibrations and named slots are separated by device
+              identity and from simulators. Legacy family-level calibrations are retained but not
+              automatically applied; devices without a serial need recalibration on each connection.
+            - **Measurement fixes**: correct resonance, nonuniform port-extension delay, trace math,
+              reverse cable VF, marker searches, and automatic capture of forward transmission.
+            - **TDR safety**: bound transform memory; candidate peaks are not proof of a fault, and
+              the periodic boundary exclusion is explicitly displayed.
 
             - **Two-port LibreVNA support**:
               - **Reverse transmission port extension (S12)** has its own delay and offset; it is no longer
@@ -179,7 +190,7 @@ jobs:
               - The Measure mode labels now show both channels (e.g. Filter (S21/S12), Cable (S11/S22)).
               - Two-port calibration-slot JSON and the active calibration JSON round-trip the S12
                 correction fields.
-            - **Documentation**: Chinese and English user guides updated for 1.2.7.
+            - **Documentation**: Chinese and English user guides updated for 1.2.8.
             - **Includes everything from 1.2.6**: TDR window-gain correction, complete marker details/
               Delta, S21/S12 transmission impedance formats, four filter topologies with cutoffs/roll-off,
               search enhancements, Auto Delay, outlier-discarding averaging, and robust Touchstone import.

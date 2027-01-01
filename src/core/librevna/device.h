@@ -73,8 +73,10 @@ private:
     // Sends InitiateSweep and waits for the first datapoint of the triggered sweep. Returns false
     // when the trigger is rejected or stays silent.
     bool initiateSweep(LibreVnaProtocol::Frame *firstFrame, QString *error);
-    bool writeFrame(LibreVnaProtocol::Packet packet, const QByteArray &payload, QString *error);
-    bool readFrame(LibreVnaProtocol::Frame *frame, int timeoutMs, QString *error, bool duringSweep = false);
+    bool writeFrame(LibreVnaProtocol::Packet packet, const QByteArray &payload, QString *error,
+                    bool interruptible = true);
+    bool readFrame(LibreVnaProtocol::Frame *frame, int timeoutMs, QString *error,
+                   bool duringSweep = false, bool interruptible = true);
     bool command(LibreVnaProtocol::Packet packet, const QByteArray &payload,
                  LibreVnaProtocol::Packet response, LibreVnaProtocol::Frame *frame,
                  int timeoutMs, QString *error);

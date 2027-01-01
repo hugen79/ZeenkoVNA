@@ -5,4 +5,5 @@
 #include <QVector>
 
 QVector<Complex> fft(const QVector<Complex> &input, bool inverse = false);
+// Returns 0 when the next power cannot be represented by int.
 int nextPowerOfTwo(int n);

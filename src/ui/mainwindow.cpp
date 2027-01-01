@@ -101,7 +101,7 @@
 #include <limits>
 
 #ifndef APP_VERSION
-#define APP_VERSION "1.2.7"
+#define APP_VERSION "1.2.8"
 #endif
 
 namespace {
@@ -755,6 +755,12 @@ void MainWindow::dockFloatingPanels()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    if ((m_dev && m_dev->isFlashing()) || (m_fwDialog && m_fwDialog->isBusy())) {
+        if (m_deviceLabel)
+            m_deviceLabel->setText(trx(QStringLiteral("Firmware operation is running; wait for it to finish before closing.")));
+        e->ignore();
+        return;
+    }
     saveSession();          // records the float state, so it has to run before docking
     dockFloatingPanels();   // a floating panel is a parentless window: destroy it with the app
     QMainWindow::closeEvent(e);
@@ -1031,7 +1037,7 @@ void MainWindow::buildMenus()
     connect(file->addAction(QStringLiteral("Save S2P...")), &QAction::triggered, this, &MainWindow::saveS2P);
     connect(file->addAction(QStringLiteral("Save CSV...")), &QAction::triggered, this, &MainWindow::saveCsv);
     file->addSeparator();
-    connect(file->addAction(QStringLiteral("&Quit")), &QAction::triggered, qApp, &QApplication::quit);
+    connect(file->addAction(QStringLiteral("&Quit")), &QAction::triggered, this, &QWidget::close);
 
     QMenu *device = menuBar()->addMenu(QStringLiteral("&Device"));
     connect(device->addAction(QStringLiteral("Connect / Disconnect")), &QAction::triggered, this, &MainWindow::toggleConnect);
@@ -2461,6 +2467,10 @@ QWidget *MainWindow::buildSidePanel()
             });
             connect(fm, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, idx, fm](int) {
                 m_traces[idx].fmt = Format(fm->currentData().toInt());
+                if (formatDef(m_traces[idx].fmt).circular && m_traces[idx].math != 0) {
+                    m_traces[idx].math = 0;
+                    m_deviceLabel->setText(trx(QStringLiteral("Trace math was reset: Smith and polar charts show the original S-parameter.")));
+                }
                 applyFormatScaleDefaults(m_traces[idx]);  // WebVNA scaleFor(format)
                 QMetaObject::invokeMethod(this, [this, idx] {
                     repopulateTraceCombos(idx);
@@ -2614,13 +2624,21 @@ QWidget *MainWindow::buildSidePanel()
             if (m_activeTrace < 0 || m_activeTrace >= m_traces.size())
                 return;
             m_traces[m_activeTrace].memory = m_memShowCombo->currentData().toInt();
-            if (m_traces[m_activeTrace].memory < 0 && m_memMathCombo)
+            if (m_traces[m_activeTrace].memory < 0 && m_memMathCombo
+                && m_traces[m_activeTrace].math >= 1 && m_traces[m_activeTrace].math <= 3)
                 m_memMathCombo->setCurrentIndex(0);
             refreshTraceAssignments();
         });
         connect(m_memMathCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
             if (m_activeTrace < 0 || m_activeTrace >= m_traces.size())
                 return;
+            if (formatDef(m_traces[m_activeTrace].fmt).circular && m_memMathCombo->currentData().toInt() != 0) {
+                const QSignalBlocker b(m_memMathCombo);
+                m_memMathCombo->setCurrentIndex(m_memMathCombo->findData(0));
+                m_traces[m_activeTrace].math = 0;
+                m_deviceLabel->setText(trx(QStringLiteral("Trace math is not available for Smith or polar charts.")));
+                return;
+            }
             m_traces[m_activeTrace].math = m_memMathCombo->currentData().toInt();
             refreshTraceAssignments();
         });
@@ -3162,9 +3180,11 @@ QWidget *MainWindow::buildSidePanel()
             updateMeasurePanel();
         });
         connect(m_measureUseVfBtn, &QPushButton::clicked, this, [this] {
-            const QVector<SweepPoint> d = displayData();
+            QVector<SweepPoint> d = displayData();
             if (d.isEmpty() || !m_measureVf || !m_measureLength || m_measureLength->value() <= 0)
                 return;
+            if (m_channelsShowReverse && m_measureDirection && m_measureDirection->currentData().toInt() != 0)
+                d = reverseMeasurement(d);
             const CableResult r = cableAnalysis(d, m_measureVf->value());
             if (!r.ok || !(r.delay > 0))
                 return;
@@ -3694,6 +3714,7 @@ QWidget *MainWindow::buildSidePanel()
             m_calActive = m_fullCal.has_value() || m_terms.valid;
             saveActiveCalibration(deviceProfileKey());
             writeKitToWidgets();
+            syncPortExtensionWidgets();
             updateCalLabel();
             updatePaneData();
         });
@@ -4340,6 +4361,12 @@ void MainWindow::placeFilterMarkers()
         && m_measureDirection->currentData().toInt() != 0;
     if (reverse)
         d = reverseMeasurement(d);
+    if (reverse ? !m_dataHasReverse : !m_dataHasTransmission) {
+        if (m_filterPlaceMarkers)
+            m_filterPlaceMarkers->setEnabled(false);
+        setMeasureText(trx(QStringLiteral("Transmission data is not available for this sweep.")));
+        return;
+    }
     const FilterResult r = filterAnalysis(d, FilterType(m_filterType->currentData().toInt()));
     if (!r.ok)
         return;
@@ -4416,6 +4443,13 @@ void MainWindow::updateMeasurePanel(QVector<SweepPoint> d)
         && m_measureDirection->currentData().toInt() != 0;
     if (reverse)
         d = reverseMeasurement(d);
+    if ((mode == 4 || mode == 5 || mode == 7 || mode == 8)
+        && (reverse ? !m_dataHasReverse : !m_dataHasTransmission)) {
+        if (m_filterPlaceMarkers)
+            m_filterPlaceMarkers->setEnabled(false);
+        setMeasureText(trx(QStringLiteral("Transmission data is not available for this sweep.")));
+        return;
+    }
     // No analysis selected: show the same summary the reference implementation keeps in its analysis box, so the
     // window is useful without switching the measurement mode on (best match + the SWR < 2 band).
     if (mode == 0) {
@@ -4433,8 +4467,10 @@ void MainWindow::updateMeasurePanel(QVector<SweepPoint> d)
                              {QString::number(swrLimit, 'f', 2), fTxt(r.low),
                               fTxt(r.high), fTxt(r.bw),
                               QString::number(r.pct, 'f', 1)});
+        else if (d.size() < 2)
+            text += QLatin1Char('\n') + trx(QStringLiteral("Not enough points."));
         else
-            text += QLatin1Char('\n') + trArgs(QStringLiteral("VSWR ≤ {0} across the sweep."),
+            text += QLatin1Char('\n') + trArgs(QStringLiteral("No points with VSWR < {0}."),
                                               {QString::number(swrLimit, 'f', 2)});
         setMeasureText(text);
         return;
@@ -4458,12 +4494,16 @@ void MainWindow::updateMeasurePanel(QVector<SweepPoint> d)
                             fTxt(a.bandwidth), QString::number(100.0 * a.bandwidth / std::max(1.0, (a.bandLow + a.bandHigh) / 2.0), 'f', 1),
                             QString::number(a.q, 'f', 2)});
         else
-            text += QLatin1Char('\n') + trArgs(QStringLiteral("SWR ≤ {0} across the sweep."),
+            text += QLatin1Char('\n') + trArgs(QStringLiteral("No points with SWR < {0}."),
                                               {QString::number(swrLimit, 'f', 2)});
-        text += trArgs(QStringLiteral("\nResonance (X=0): {0}\nZ at resonance: {1} {2} j{3}"),
-                       {fTxt(a.resonanceHz), si(a.zAtResonance.real(), QStringLiteral("Ω"), 3),
-                        a.zAtResonance.imag() >= 0 ? QStringLiteral("+") : QStringLiteral("−"),
-                        si(std::abs(a.zAtResonance.imag()), QStringLiteral("Ω"), 3)});
+        if (std::isfinite(a.resonanceHz)) {
+            text += trArgs(QStringLiteral("\nResonance (X=0): {0}\nZ at resonance: {1} {2} j{3}"),
+                           {fTxt(a.resonanceHz), si(a.zAtResonance.real(), QStringLiteral("Ω"), 3),
+                            a.zAtResonance.imag() >= 0 ? QStringLiteral("+") : QStringLiteral("−"),
+                            si(std::abs(a.zAtResonance.imag()), QStringLiteral("Ω"), 3)});
+        } else {
+            text += QLatin1Char('\n') + trx(QStringLiteral("Resonance (X=0): —"));
+        }
         const double centre = (d.first().freqHz + d.last().freqHz) / 2.0;
         if (centre > 0 && a.resonanceHz > 0) {
             const double error = (a.resonanceHz - centre) / centre;
@@ -4789,7 +4829,8 @@ void MainWindow::updateLimitTest(const QVector<SweepPoint> &data)
         Format fmt = t.fmt;
         if (formatDef(fmt).circular)
             fmt = Format::LogMag;
-        const QVector<double> v = traceValues(smoothSweep(data, t.smoothing), t.channel, fmt);
+        const QVector<double> v = processedTraceValues(data, t.channel, fmt, t.smoothing, t.math,
+            t.memory >= 0 && t.memory < m_memories.size() ? &m_memories[t.memory] : nullptr);
         QVector<double> freqs;
         freqs.reserve(data.size());
         for (const SweepPoint &p : data)
@@ -4814,7 +4855,7 @@ void MainWindow::updateLimitTest(const QVector<SweepPoint> &data)
         }
     }
     for (ChartPane *p : m_panes)
-        p->setLimitTest(m_limitEnabled && haveLimits, m_limitTrace + 1, m_limitUpper, m_limitLower, outcome.pass, outcome.failed);
+        p->setLimitTest(m_limitEnabled && haveLimits, m_limitTrace + 1, m_limitUpper, m_limitLower, outcome);
 }
 
 void MainWindow::syncScaleWidgets()
@@ -4867,6 +4908,10 @@ void MainWindow::syncMemoryCombo()
         const QSignalBlocker b2(m_memMathCombo);
         const int math = valid ? m_traces[m_activeTrace].math : 0;
         m_memMathCombo->setCurrentIndex(std::max(0, m_memMathCombo->findData(math)));
+        const bool circular = valid && formatDef(m_traces[m_activeTrace].fmt).circular;
+        m_memMathCombo->setEnabled(valid && !circular);
+        m_memMathCombo->setToolTip(circular
+            ? trx(QStringLiteral("Trace math is not available for Smith or polar charts.")) : QString());
     }
 }
 
@@ -5006,11 +5051,10 @@ void MainWindow::syncDeviceControls()
     const bool open = m_dev && m_dev->isOpen();
     if (m_profileSwitchInProgress)
         return;
-    if (open) {
-        const int family = deviceProfileKey();
-        if (family != m_activeDeviceProfile)
-            switchDeviceProfile(family);
-    }
+    // The worker can finish opening before the UI handles opened(); never bind a
+    // calibration until onDeviceOpened has accepted that connection.
+    if (!m_connecting || m_linkUp)
+        switchDeviceProfile(deviceProfileKey());
     refreshStimulusLimits();  // frequency/points limits follow the connected device
     if (m_headerConnect && m_headerSim) {
         setKeyText(m_headerConnect, open ? QStringLiteral("Disconnect") : QStringLiteral("Connect"));
@@ -5522,7 +5566,6 @@ void MainWindow::resetAllSettings()
         return;
     QSettings st;
     st.remove(profileKey(deviceProfileKey()) + QStringLiteral("/settings"));
-    st.remove(QStringLiteral("profiles/activeCalibration/%1").arg(deviceProfileKey()));
     // Existing panel children (tabs, language, theme, dock geometry) are user-wide settings.
     // Data tied to a VNA family is stored separately and reset through the active profile only.
     const AppSettings current = captureSettings();
@@ -5644,14 +5687,18 @@ bool MainWindow::importSimulatorFile(const QString &path)
     QVector<SweepPoint> data;
     QString err;
     bool reverseAvailable = false;
-    if (!parseTouchstone(QString::fromUtf8(f.readAll()), &data, &err, &reverseAvailable)) {
+    bool hasTransmission = false;
+    if (!parseTouchstone(QString::fromUtf8(f.readAll()), &data, &err, &reverseAvailable, &hasTransmission)) {
         QMessageBox::warning(this, trx(QStringLiteral("Import DUT file")), err);
         return false;
     }
+    m_simFileHasTransmission = hasTransmission;
     m_dev->setSimFileData(data, reverseAvailable);
     const int idx = m_dutCombo->findData(QVariant::fromValue(int(Dut::File)));
-    if (idx >= 0)
+    if (idx >= 0 && m_dutCombo->currentIndex() != idx)
         m_dutCombo->setCurrentIndex(idx);
+    else if (idx >= 0)
+        setSimDut(idx);
     // The file may raise the simulator's point ceiling (above the default 1001); refresh the
     // spin-box limit before applying the imported point count.
     refreshStimulusLimits();
@@ -5709,6 +5756,9 @@ void MainWindow::importReference()
     if (m_refFiles.size() >= 4) {
         m_refFiles.removeFirst();
         m_refColors.removeFirst();
+        m_refNames.removeFirst();
+        m_refVisible.removeFirst();
+        m_refMode.removeFirst();
     }
     m_refFiles << data;
     m_refColors << palette[(m_refFiles.size() - 1) % 4];
@@ -5973,7 +6023,19 @@ void MainWindow::updateTdrInfo(const QVector<SweepPoint> &data)
     }
     const TdrResult r = computeTdrResult(data, currentTdrOptions());
     if (r.points.isEmpty()) {
-        m_tdrInfo->setText(trx(QStringLiteral("TDR needs at least 4 sweep points.")));
+        QString message;
+        switch (r.status) {
+        case TdrStatus::ResourceLimit:
+            message = trx(QStringLiteral("TDR exceeds the transform size limit. Widen the sweep or select band-pass mode."));
+            break;
+        case TdrStatus::AllocationFailure:
+            message = trx(QStringLiteral("TDR could not allocate memory for this transform."));
+            break;
+        default:
+            message = trx(QStringLiteral("TDR needs at least 4 valid sweep points with increasing frequency."));
+            break;
+        }
+        m_tdrInfo->setText(message);
         m_tdrInfo->setVisible(true);
         return;
     }
@@ -5982,11 +6044,15 @@ void MainWindow::updateTdrInfo(const QVector<SweepPoint> &data)
     text += QLatin1Char('\n') + trArgs(QStringLiteral("Unambiguous range: {0}"), {si(r.maxDistance, QStringLiteral("m"), 3)});
     if (r.largestIndex >= 0) {
         text += QLatin1Char('\n')
-                + trArgs(QStringLiteral("Largest discontinuity: {0} · ρ {1} · {2}"),
+                + trArgs(QStringLiteral("Largest candidate peak: {0} · ρ {1} · {2}"),
                          {si(r.largestDistance, QStringLiteral("m"), 3),
                           QString::number(r.largestMagnitude, 'f', 3),
                           si(r.largestTime, QStringLiteral("s"), 3)});
     }
+    text += QLatin1Char('\n') + trx(QStringLiteral("Candidate peaks may be window sidelobes or reference-plane leakage; verify independently."));
+    if (r.peakSearchExcludesEnd)
+        text += QLatin1Char('\n') + trArgs(QStringLiteral("Periodic boundary excluded from peak search after {0}; echoes there remain on the plot."),
+            {si(r.peakSearchEndTime, QStringLiteral("s"), 3)});
     m_tdrInfo->setText(text);
     m_tdrInfo->setVisible(true);
 }
@@ -6028,7 +6094,8 @@ void MainWindow::storeMemory(int slot)
 {
     if (slot < 0 || slot >= m_memories.size())
         return;
-    m_memories[slot] = m_data;
+    // Store the same calibrated/accumulated frame that is plotted, not the raw sweep.
+    m_memories[slot] = displayData();
     syncMemoryCombo();
     for (ChartPane *p : m_panes)
         p->setMemories(m_memories);
@@ -6135,6 +6202,22 @@ int MainWindow::deviceProfileKey() const
     return m_lastDeviceProfile;
 }
 
+QString MainWindow::calibrationIdentity() const
+{
+    if (!m_linkUp || !m_dev || !m_dev->isOpen())
+        return {};
+    const QString family = QString::number(deviceProfileKey());
+    if (m_dev->isSimulator() && m_simReplay)
+        return QStringLiteral("replay/") + QString::number(m_connectionRevision);
+    if (m_dev->isSimulator())
+        return QStringLiteral("sim/") + family;
+    const QString serial = m_dev->serial();
+    if (serial.trimmed().isEmpty())
+        return QStringLiteral("session/") + QString::number(m_connectionRevision);
+    return QStringLiteral("device/") + family + QLatin1Char('/')
+           + QString::fromLatin1(serial.toUtf8().toHex());
+}
+
 QString MainWindow::profileKey(int family) const
 {
     static const char *names[] = {"profiles/nanovna", "profiles/litevna", "profiles/librevna"};
@@ -6199,8 +6282,12 @@ void MainWindow::migrateLegacyProfiles()
 
 void MainWindow::saveActiveCalibration(int family) const
 {
+    Q_UNUSED(family);
+    if (m_activeCalIdentity.isEmpty() || m_activeCalIdentity.startsWith(QLatin1String("session/"))
+        || m_activeCalIdentity.startsWith(QLatin1String("replay/")))
+        return;
     QSettings st;
-    const QString key = QStringLiteral("profiles/activeCalibration/%1").arg(qBound(0, family, 2));
+    const QString key = QStringLiteral("profiles/activeCalibrationV2/") + m_activeCalIdentity;
     const CalData &active = m_calDirty && m_calSnapshotValid ? m_calSnapshot : m_cal;
     if (!m_calActive || active.freqs.size() < 2) {
         st.remove(key);
@@ -6211,9 +6298,12 @@ void MainWindow::saveActiveCalibration(int family) const
 
 bool MainWindow::loadActiveCalibration(int family)
 {
+    Q_UNUSED(family);
     QSettings st;
-    const QString key = QStringLiteral("profiles/activeCalibration/%1").arg(qBound(0, family, 2));
-    const QByteArray data = st.value(key).toByteArray();
+    const QString key = QStringLiteral("profiles/activeCalibrationV2/") + m_activeCalIdentity;
+    const QByteArray data = (m_activeCalIdentity.isEmpty() || m_activeCalIdentity.startsWith(QLatin1String("session/"))
+                             || m_activeCalIdentity.startsWith(QLatin1String("replay/")))
+        ? QByteArray() : st.value(key).toByteArray();
     m_fullCal.reset();
     m_fullStandards.clear();
     m_calDirty = false;
@@ -6224,6 +6314,7 @@ bool MainWindow::loadActiveCalibration(int family)
         m_correction = Correction();
         m_terms = ErrorTerms();
         m_calActive = false;
+        syncPortExtensionWidgets();
         return false;
     }
     CalData cal;
@@ -6235,6 +6326,7 @@ bool MainWindow::loadActiveCalibration(int family)
         m_correction = Correction();
         m_terms = ErrorTerms();
         m_calActive = false;
+        syncPortExtensionWidgets();
         return false;
     }
     m_cal = cal;
@@ -6268,14 +6360,16 @@ bool MainWindow::saveCalibrationSlots(QString *error) const
         return false;
     }
     QJsonObject profiles;
-    for (int profileIndex = 0; profileIndex < 3; ++profileIndex) {
+    for (auto profile = m_calSlotProfiles.cbegin(); profile != m_calSlotProfiles.cend(); ++profile) {
         QJsonObject namedSlots;
-        for (auto it = m_calSlotProfiles[profileIndex].cbegin(); it != m_calSlotProfiles[profileIndex].cend(); ++it)
+        for (auto it = profile.value().cbegin(); it != profile.value().cend(); ++it)
             namedSlots.insert(it.key(), it.value());
         if (!namedSlots.isEmpty())
-            profiles.insert(QString::number(profileIndex), namedSlots);
+            profiles.insert(profile.key(), namedSlots);
     }
-    QJsonObject root{{QStringLiteral("version"), 2}, {QStringLiteral("profiles"), profiles}};
+    QJsonObject root{{QStringLiteral("version"), 3}, {QStringLiteral("profiles"), profiles}};
+    if (!m_legacyCalSlots.isEmpty())
+        root.insert(QStringLiteral("legacy"), m_legacyCalSlots);
     const QString directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (directory.isEmpty() || !QDir().mkpath(directory)) {
         *error = QStringLiteral("Could not create the calibration slot directory: %1").arg(directory);
@@ -6317,59 +6411,64 @@ void MainWindow::loadCalibrationSlots()
         }
     }
     const QJsonValue profileValue = slotRoot.value(QStringLiteral("profiles"));
-    if (!profileValue.isUndefined() && (!profileValue.isObject() || slotRoot.value(QStringLiteral("version")).toInt() != 2)) {
-        m_calSlotReadError = QStringLiteral("Unsupported calibration slot file format.");
+    const QJsonValue versionValue = slotRoot.value(QStringLiteral("version"));
+    const auto rejectUnsupported = [this]() {
+        // Refuse later writes: an unrecognised file may have fields that a rewrite
+        // with this version would silently discard.
+        m_calSlotReadError = QStringLiteral("Unsupported calibration slot file format; existing file was not modified.");
         logLine(LogLevel::Warn, m_calSlotReadError);
-        return;
-    }
-    if (profileValue.isUndefined() && !slotRoot.isEmpty()) {
-        QJsonObject legacy;
-        for (auto it = slotRoot.begin(); it != slotRoot.end(); ++it) {
-            const QJsonObject value = it.value().toObject();
-            if (value.contains(QStringLiteral("freqs")))
-                legacy.insert(it.key(), QJsonObject{{QStringLiteral("cal"), value}});
-        }
-        if (legacy.isEmpty() || legacy.size() != slotRoot.size()) {
-            m_calSlotReadError = QStringLiteral("Unsupported legacy calibration slot file format.");
-            logLine(LogLevel::Warn, m_calSlotReadError);
+    };
+    if (!versionValue.isUndefined()) {
+        if (!versionValue.isDouble() || (versionValue.toDouble() != 2.0 && versionValue.toDouble() != 3.0)
+            || !profileValue.isObject()) {
+            rejectUnsupported();
             return;
         }
-        const QString backup = slotPath + QStringLiteral(".legacy.json");
-        if (!QFile::exists(backup) && !QFile::copy(slotPath, backup)) {
-            m_calSlotReadError = QStringLiteral("Could not back up the legacy calibration slots.");
-            logLine(LogLevel::Warn, m_calSlotReadError);
-        }
-        slotRoot = QJsonObject{{QStringLiteral("version"), 2},
-                               {QStringLiteral("profiles"), QJsonObject{{QStringLiteral("1"), legacy}}}};
-    }
-    const QJsonObject normalizedProfiles = slotRoot.value(QStringLiteral("profiles")).toObject();
-    for (auto it = normalizedProfiles.constBegin(); it != normalizedProfiles.constEnd(); ++it) {
-        if ((it.key() != QLatin1String("0") && it.key() != QLatin1String("1") && it.key() != QLatin1String("2"))
-            || !it.value().isObject()) {
-            m_calSlotReadError = QStringLiteral("Unsupported device profile in the calibration slot file.");
-            logLine(LogLevel::Warn, m_calSlotReadError);
-            return;
-        }
-    }
-    for (int profile = 0; profile < 3; ++profile) {
-        const QJsonObject familySlots = normalizedProfiles.value(QString::number(profile)).toObject();
-        m_calSlotProfiles[profile].clear();
-        for (auto it = familySlots.begin(); it != familySlots.end(); ++it)
-            m_calSlotProfiles[profile].insert(it.key(), it.value().toObject());
-    }
-    if (m_calSlotProfiles[1].isEmpty()) {
-        const QString oldPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
-                                + QStringLiteral("/cal-slot.json");
-        QFile oldFile(oldPath);
-        if (oldFile.open(QIODevice::ReadOnly)) {
-            const QJsonObject value = QJsonDocument::fromJson(oldFile.readAll()).object();
-            if (value.contains(QStringLiteral("freqs"))) {
-                const QString name = value.value(QStringLiteral("name")).toString(QStringLiteral("Imported"));
-                m_calSlotProfiles[1].insert(name, QJsonObject{{QStringLiteral("cal"), value}});
+        if (versionValue.toInt() == 3) {
+            for (auto it = slotRoot.constBegin(); it != slotRoot.constEnd(); ++it) {
+                if (it.key() != QLatin1String("version") && it.key() != QLatin1String("profiles")
+                    && it.key() != QLatin1String("legacy")) {
+                    rejectUnsupported();
+                    return;
+                }
+            }
+            const QJsonValue legacy = slotRoot.value(QStringLiteral("legacy"));
+            if (!legacy.isUndefined() && !legacy.isObject()) {
+                rejectUnsupported();
+                return;
             }
         }
+    } else if (!profileValue.isUndefined()) {
+        rejectUnsupported();
+        return;
     }
-    rebuildCalSlotList();
+    if (slotRoot.value(QStringLiteral("version")).toInt() == 3 && profileValue.isObject()) {
+        m_legacyCalSlots = slotRoot.value(QStringLiteral("legacy")).toObject();
+        const QJsonObject profiles = profileValue.toObject();
+        for (auto it = profiles.constBegin(); it != profiles.constEnd(); ++it) {
+            if (!it.value().isObject()) {
+                m_calSlotReadError = QStringLiteral("Invalid calibration slot profile.");
+                return;
+            }
+            const QJsonObject entries = it.value().toObject();
+            for (auto slot = entries.constBegin(); slot != entries.constEnd(); ++slot) {
+                if (!slot.value().isObject()) {
+                    m_calSlotReadError = QStringLiteral("Invalid calibration slot.");
+                    return;
+                }
+                m_calSlotProfiles[it.key()].insert(slot.key(), slot.value().toObject());
+            }
+        }
+        rebuildCalSlotList();
+        return;
+    }
+    // Family-only records have unknown provenance and may contain simulator data.
+    // Preserve them verbatim, but never assign them to a physical device automatically.
+    if (!slotRoot.isEmpty()) {
+        m_legacyCalSlots = slotRoot;
+        logLine(LogLevel::Warn, QStringLiteral("Legacy calibration slots retained but not applied; device provenance is unknown."));
+    }
+    return;
 }
 
 // Save / recall (the reference implementation's calibration panel): the name field stores the active calibration under
@@ -6383,15 +6482,21 @@ void MainWindow::saveNamedCalSlot(const QString &name)
                              QStringLiteral("Apply the calibration before saving it."));
         return;
     }
+    if (m_activeCalIdentity.isEmpty() || m_activeCalIdentity.startsWith(QLatin1String("session/"))
+        || m_activeCalIdentity.startsWith(QLatin1String("replay/"))) {
+        QMessageBox::warning(this, trx(QStringLiteral("Save calibration slot")),
+                             QStringLiteral("Connect a device with a known serial number before saving a calibration."));
+        return;
+    }
     const int family = m_activeDeviceProfile;
-    const QJsonObject previous = m_calSlotProfiles[family].value(name);
-    m_calSlotProfiles[family].insert(name, calDataToJson(m_cal, m_correction, m_fullCal));
+    const QJsonObject previous = m_calSlotProfiles[m_activeCalIdentity].value(name);
+    m_calSlotProfiles[m_activeCalIdentity].insert(name, calDataToJson(m_cal, m_correction, m_fullCal));
     QString error;
     if (!saveCalibrationSlots(&error)) {
         if (previous.isEmpty())
-            m_calSlotProfiles[family].remove(name);
+            m_calSlotProfiles[m_activeCalIdentity].remove(name);
         else
-            m_calSlotProfiles[family].insert(name, previous);
+            m_calSlotProfiles[m_activeCalIdentity].insert(name, previous);
         QMessageBox::warning(this, trx(QStringLiteral("Save calibration slot")), error);
         return;
     }
@@ -6405,12 +6510,14 @@ void MainWindow::saveNamedCalSlot(const QString &name)
 void MainWindow::loadNamedCalSlot(const QString &name)
 {
     const int family = deviceProfileKey();
-    if (!m_calSlotProfiles[family].contains(name))
+    if (m_activeCalIdentity.isEmpty() || m_activeCalIdentity.startsWith(QLatin1String("session/"))
+        || m_activeCalIdentity.startsWith(QLatin1String("replay/"))
+        || !m_calSlotProfiles[m_activeCalIdentity].contains(name))
         return;
     CalData cal;
     Correction correction;
     QString error;
-    QJsonObject saved = m_calSlotProfiles[family].value(name);
+    QJsonObject saved = m_calSlotProfiles[m_activeCalIdentity].value(name);
     if (saved.value(QStringLiteral("cal")).isObject())
         saved = saved.value(QStringLiteral("cal")).toObject();
     std::optional<calibration12::TwelveTerm> full;
@@ -6445,13 +6552,15 @@ void MainWindow::loadNamedCalSlot(const QString &name)
 void MainWindow::deleteCalSlot(const QString &name)
 {
     const int family = deviceProfileKey();
-    if (!m_calSlotProfiles[family].contains(name))
+    if (m_activeCalIdentity.isEmpty() || m_activeCalIdentity.startsWith(QLatin1String("session/"))
+        || m_activeCalIdentity.startsWith(QLatin1String("replay/"))
+        || !m_calSlotProfiles[m_activeCalIdentity].contains(name))
         return;
-    const QJsonObject previous = m_calSlotProfiles[family].value(name);
-    m_calSlotProfiles[family].remove(name);
+    const QJsonObject previous = m_calSlotProfiles[m_activeCalIdentity].value(name);
+    m_calSlotProfiles[m_activeCalIdentity].remove(name);
     QString error;
     if (!saveCalibrationSlots(&error)) {
-        m_calSlotProfiles[family].insert(name, previous);   // keep the list in step with the file
+        m_calSlotProfiles[m_activeCalIdentity].insert(name, previous);   // keep the list in step with the file
         QMessageBox::warning(this, trx(QStringLiteral("Delete calibration slot")), error);
         return;
     }
@@ -6469,8 +6578,11 @@ void MainWindow::rebuildCalSlotList()
             w->deleteLater();
         delete item;
     }
-    const int family = deviceProfileKey();
-    for (auto it = m_calSlotProfiles[family].cbegin(); it != m_calSlotProfiles[family].cend(); ++it) {
+    if (m_activeCalIdentity.isEmpty() || m_activeCalIdentity.startsWith(QLatin1String("session/"))
+        || m_activeCalIdentity.startsWith(QLatin1String("replay/")))
+        return;
+    const auto &entries = m_calSlotProfiles[m_activeCalIdentity];
+    for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         const QString name = it.key();
         auto *row = new QWidget(m_calSlotList);
         auto *rowLayout = new QHBoxLayout(row);
@@ -6519,14 +6631,28 @@ void MainWindow::loadProfile(int family)
 void MainWindow::switchDeviceProfile(int family)
 {
     family = qBound(0, family, 2);
-    if (family == m_activeDeviceProfile)
+    const QString identity = calibrationIdentity();
+    if (family == m_activeDeviceProfile && identity == m_activeCalIdentity)
         return;
     saveCurrentProfile();
     m_data.clear();
     m_prevSweep.clear();
+    m_accumulator.reset();
+    m_accumulatedData.clear();
+    m_accumDataValid = false;
+    m_accumDataSerial = -1;
     m_dataMetadata.clear();
     m_dataHasReverse = false;
+    m_dataHasTransmission = false;
+    m_activeCalIdentity = identity;
     loadProfile(family);
+    if (!m_calActive && m_dev && m_dev->isOpen()) {
+        logLine(LogLevel::Warn, QStringLiteral("No calibration for this device; recalibration is required. Legacy family calibrations were retained but not applied."));
+        if (m_calLabel)
+            m_calLabel->setToolTip(trx(QStringLiteral("No calibration for this device. Legacy family calibrations are retained but are not automatically applied; recalibration is required.")));
+    } else if (m_calLabel) {
+        m_calLabel->setToolTip(QString());
+    }
     QSettings().setValue(QStringLiteral("profile/active"), family);
     logLine(LogLevel::Info, QStringLiteral("Settings profile: %1").arg(family == 0 ? "nanoVNA" : family == 1 ? "LiteVNA" : "LibreVNA"));
 }
@@ -6753,6 +6879,7 @@ void MainWindow::disconnectDevice()
     if (m_dev)
         m_dev->requestClose();
     m_linkUp = false;
+    m_simReplay = false;
     m_openDiscard = true;   // a probe that is still running must not flip the UI back to "connected"
     m_connecting = false;
     m_connectingAuto = false;
@@ -7021,7 +7148,16 @@ void MainWindow::connectDemo(bool twoPort)
     m_connectButton->setChecked(true);
     setKeyText(m_connectButton, QStringLiteral("Connecting…"));
     m_connectButton->setEnabled(false);
-    m_dev->requestOpenSimulator(twoPort ? int(Dut::Filter) : m_dutCombo->currentData().toInt(), twoPort);
+    // Imported file data belongs to the previous simulator instance and is not
+    // retained on reconnect. Do not reopen in an empty replay mode.
+    int dut = twoPort ? int(Dut::Filter) : m_dutCombo->currentData().toInt();
+    if (dut == int(Dut::File)) {
+        dut = int(Dut::Antenna);
+        const QSignalBlocker blocker(m_dutCombo);
+        m_dutCombo->setCurrentIndex(m_dutCombo->findData(dut));
+    }
+    m_simReplay = false;
+    m_dev->requestOpenSimulator(dut, twoPort);
 }
 
 // Progressive redraw while a sweep is still running (WebVNA SweepOptions.onPartial): the driver
@@ -7031,7 +7167,14 @@ void MainWindow::setSimDut(int idx)
 {
     if (!m_dev || idx < 0)
         return;
-    m_dev->setSimDut(m_dutCombo->itemData(idx).toInt());
+    const int dut = m_dutCombo->itemData(idx).toInt();
+    if (m_dev->isOpen() && m_dev->isSimulator()) {
+        // Invalidate a pending sweep before switching data sources and calibration domains.
+        cancelSweepForPlanChange();
+        m_simReplay = dut == int(Dut::File);
+        switchDeviceProfile(deviceProfileKey());
+    }
+    m_dev->setSimDut(dut);
     refreshStimulusLimits();
     if (m_dev->isOpen())
         runSweep();
@@ -7630,6 +7773,10 @@ QVector<SweepPoint> MainWindow::displayData() const
 
 QVector<SweepPoint> MainWindow::displayData(const QVector<SweepPoint> &raw, bool applyPortExtension) const
 {
+    // Touchstone replay is already a finished measurement; neither a simulator
+    // calibration nor an accidentally retained port extension may transform it again.
+    if (m_simReplay && m_dev && m_dev->isSimulator())
+        return raw;
     const Correction &correction = applyPortExtension ? m_correction : noCorrection();
     // "Use device's own calibration" means the device already corrected the data: applying the app's
     // calibration on top would correct twice. The port extension stays, it is a separate user
@@ -7863,6 +8010,10 @@ void MainWindow::onSweepFinished(const QVector<SweepPoint> &points, const QStrin
         m_dataSegments = completedRequest.mode == 3 ? completedRequest.segments : QVector<SweepSegment>{};
         ++m_dataSerial;
         m_dataHasReverse = m_dev && m_dev->supportsReverseParameters();
+        m_dataHasTransmission = !points.isEmpty()
+            && std::isfinite(points.first().s21.real()) && std::isfinite(points.first().s21.imag())
+            && (!m_dev || !m_dev->isSimulator() || !m_dutCombo
+                || m_dutCombo->currentData().toInt() != int(Dut::File) || m_simFileHasTransmission);
         m_dataMetadata.clear();
         if (m_dev && m_dev->isOpen()) {
             const DeviceInfo info = m_dev->info();
@@ -7945,6 +8096,7 @@ void MainWindow::waitForDeviceReconnect(const QString &port, bool resumeContinuo
     m_connectingAuto = false;
     m_manualConnectRequested = false;
     m_linkUp = false;
+    m_simReplay = false;
     m_openDiscard = true;   // a probe still running must not resurrect the link
     m_lastDevicePort = port;
     m_autoReconnect = !m_lastDevicePort.isEmpty();
@@ -8482,7 +8634,7 @@ void MainWindow::updateCalLabel()
         const double residual = (m_calActive && m_terms.valid)
             ? residualDirectivityDb(m_cal, m_terms) : std::numeric_limits<double>::quiet_NaN();
         if (std::isfinite(residual)) {
-            m_calResidualLabel->setText(trArgs(QStringLiteral("Residual directivity: {0} dB"),
+            m_calResidualLabel->setText(trArgs(QStringLiteral("LOAD fit residual (not independent verification): {0} dB"),
                                                {QString::number(residual, 'f', 1)}));
             m_calResidualLabel->setVisible(true);
         } else {
@@ -8757,6 +8909,10 @@ void MainWindow::measurePortExtension(int port, int which)
         freqs << p.freqHz;
     }
     const PortExtension pe = portExtensionMeasure(refl, freqs);
+    if (!pe.ok) {
+        m_deviceLabel->setText(trx(QStringLiteral("Port extension measurement is invalid; check the sweep and standard.")));
+        return;
+    }
     const double vf = std::max(0.1, m_peVf->value());
     m_updatingPe = true;
     if (port == 2) {
@@ -8838,15 +8994,11 @@ void MainWindow::applyPortExtensionFromWidgets()
     updatePaneData();
 }
 
-// Write the current sweep into the auto-save folder (one file per sweep, throttled).
+// Write every complete sweep into the auto-save folder.
 void MainWindow::autoSaveSweep()
 {
     if (!m_autoSave || m_autoSaveDir.isEmpty() || m_data.isEmpty())
         return;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (now - m_lastAutoSaveMs < 250)
-        return;  // continuous sweeps would otherwise create hundreds of files per second
-    m_lastAutoSaveMs = now;
     const QVector<SweepPoint> d = displayData();
     if (d.isEmpty())
         return;
@@ -8854,9 +9006,8 @@ void MainWindow::autoSaveSweep()
     const QString prefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty())
                                ? m_filePrefix->text().trimmed()
                                : QStringLiteral("ZeenkoVNA");
-    // The file format follows what the device actually measures; the LiteVNA channel mode (a
-    // LiteVNA-only control) must not decide it for the other instruments.
-    const bool onePort = !m_dataHasReverse;
+    // Reverse capability is not the same as the presence of forward transmission.
+    const bool onePort = !m_dataHasTransmission && !m_dataHasReverse;
     ++m_autoSaveCount;
     const QString name = QStringLiteral("%1-%2-%3.%4")
                              .arg(prefix,
@@ -8916,6 +9067,11 @@ void MainWindow::saveS2P()
 {
     if (m_data.isEmpty())
         return;
+    if (!m_dataHasTransmission) {
+        QMessageBox::warning(this, trx(QStringLiteral("Save S2P")),
+                             trx(QStringLiteral("Transmission data is not available for this sweep.")));
+        return;
+    }
     const TouchstoneFormat fmt = m_tsFormat ? TouchstoneFormat(m_tsFormat->currentData().toInt()) : TouchstoneFormat::RI;
     const QString prefix = (m_filePrefix && !m_filePrefix->text().trimmed().isEmpty())
                                ? m_filePrefix->text().trimmed() : QStringLiteral("ZeenkoVNA");
@@ -9224,6 +9380,7 @@ void MainWindow::markerOperation(int kind)
             break;
         }
         m_updatingPe = false;
+        syncPortExtensionWidgets();
         updatePaneData();
         break;
     }
@@ -9262,9 +9419,13 @@ void MainWindow::searchMarker()
         if (formatDef(fmt).circular)
             fmt = Format::LogMag;
         const QVector<SweepPoint> trace = smoothSweep(data, m_traces[ti].smoothing);
+        const TraceSpec &spec = m_traces[ti];
+        const QVector<SweepPoint> *memory = spec.memory >= 0 && spec.memory < m_memories.size()
+            ? &m_memories[spec.memory] : nullptr;
         if (mode == SearchMode::BandwidthLower || mode == SearchMode::BandwidthUpper) {
-            const QVector<double> v = traceValues(trace, m_traces[ti].channel, fmt);
-            const BandwidthCrossings bw = bandwidthCrossings(v, trace, m_traces[ti].fmt == Format::Swr, 3.0);
+            const QVector<double> v = processedTraceValues(data, spec.channel, fmt, spec.smoothing, spec.math, memory);
+            const double drop = m_searchBwLevel ? m_searchBwLevel->value() : 3.0;
+            const BandwidthCrossings bw = bandwidthCrossings(v, trace, m_traces[ti].fmt == Format::Swr, drop);
             if (bw.ok) {
                 foundByHz = true;
                 foundHz = mode == SearchMode::BandwidthLower ? bw.lowerHz : bw.upperHz;
@@ -9276,7 +9437,7 @@ void MainWindow::searchMarker()
                 foundHz = f;
             }
         } else {
-            const QVector<double> v = traceValues(trace, m_traces[ti].channel, fmt);
+            const QVector<double> v = processedTraceValues(data, spec.channel, fmt, spec.smoothing, spec.math, memory);
             const double target = m_searchTarget ? m_searchTarget->value() : 0.0;
             found = searchIndex(v, mode, trackingStartIndex(data, m.freqHz, mode), target);
             if (found >= 0 && found < data.size()) {
@@ -9464,7 +9625,9 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
                     Format fmt = m_traces[ti].fmt;
                     if (formatDef(fmt).circular)
                         fmt = Format::LogMag;
-                    cache[ti] = traceValues(smoothSweep(data, m_traces[ti].smoothing), m_traces[ti].channel, fmt);
+                    const TraceSpec &spec = m_traces[ti];
+                    cache[ti] = processedTraceValues(data, spec.channel, fmt, spec.smoothing, spec.math,
+                        spec.memory >= 0 && spec.memory < m_memories.size() ? &m_memories[spec.memory] : nullptr);
                     cached[ti] = true;
                 }
                 const double drop = m_searchBwLevel ? m_searchBwLevel->value() : 3.0;
@@ -9485,7 +9648,9 @@ void MainWindow::updateMarkers(const QVector<SweepPoint> &data)
                 Format fmt = m_traces[ti].fmt;
                 if (formatDef(fmt).circular)
                     fmt = Format::LogMag;
-                cache[ti] = traceValues(smoothSweep(data, m_traces[ti].smoothing), m_traces[ti].channel, fmt);
+                const TraceSpec &spec = m_traces[ti];
+                cache[ti] = processedTraceValues(data, spec.channel, fmt, spec.smoothing, spec.math,
+                    spec.memory >= 0 && spec.memory < m_memories.size() ? &m_memories[spec.memory] : nullptr);
                 cached[ti] = true;
             }
             const double target = m_searchTarget ? m_searchTarget->value() : 0.0;
@@ -9554,8 +9719,22 @@ void MainWindow::updateMarkerDetail(const QVector<SweepPoint> &data)
     int channel = m_markerDetailManualChannel ? m_markerDetailChannel->currentData().toInt()
                                               : markerChannel;
     channel = qBound(0, channel, 3);
+    // A missing reverse measurement is not a zero-valued S-parameter. Never present
+    // S12/S22 derived impedance or SWR when this sweep did not acquire those channels.
+    const auto channelAvailable = [this](int c) {
+        return c == 0 || (c == 1 && m_dataHasTransmission) || (c >= 2 && m_dataHasReverse);
+    };
+    if (!channelAvailable(channel)) {
+        channel = channelAvailable(markerChannel) ? markerChannel : 0;
+        m_markerDetailManualChannel = false;
+    }
     {
         const QSignalBlocker b(m_markerDetailChannel);
+        for (int c = 1; c <= 3; ++c) {
+            const int pos = m_markerDetailChannel->findData(c);
+            if (pos >= 0)
+                m_markerDetailChannel->setItemData(pos, channelAvailable(c) ? QVariant(Qt::ItemIsSelectable | Qt::ItemIsEnabled) : QVariant(0), Qt::UserRole - 1);
+        }
         const int ci = m_markerDetailChannel->findData(channel);
         if (ci >= 0)
             m_markerDetailChannel->setCurrentIndex(ci);
@@ -9889,7 +10068,8 @@ void MainWindow::updateMarkerTable(const QVector<SweepPoint> &data)
         const TraceSpec &t = m_traces[cols[c]];
         circular[c] = formatDef(t.fmt).circular;
         if (!circular[c])
-            values[c] = traceValues(smoothSweep(data, t.smoothing), t.channel, t.fmt);
+            values[c] = processedTraceValues(data, t.channel, t.fmt, t.smoothing, t.math,
+                t.memory >= 0 && t.memory < m_memories.size() ? &m_memories[t.memory] : nullptr);
     }
 
     const int refIdx = (m_deltaRef >= 0 && m_deltaRef < m_markers.size() && m_markers[m_deltaRef].enabled)

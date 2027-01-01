@@ -31,17 +31,26 @@ Complex withOffset(const Complex &g, double f, double delayPs, double loss)
     return num / den;
 }
 
+bool finiteComplex(const Complex &z) { return std::isfinite(z.real()) && std::isfinite(z.imag()); }
+
 QVector<Complex> solve3(const QVector<QVector<Complex>> &A, const QVector<Complex> &b)
 {
     QVector<QVector<Complex>> M(3, QVector<Complex>(4));
+    double scale = 0;
     for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 3; ++c) M[r][c] = A[r][c];
+        for (int c = 0; c < 3; ++c) {
+            if (!finiteComplex(A[r][c])) return {};
+            M[r][c] = A[r][c];
+            scale = std::max(scale, std::abs(A[r][c]));
+        }
+        if (!finiteComplex(b[r])) return {};
         M[r][3] = b[r];
     }
     for (int c = 0; c < 3; ++c) {
         int p = c;
         for (int r = c + 1; r < 3; ++r)
             if (std::abs(M[r][c]) > std::abs(M[p][c])) p = r;
+        if (std::abs(M[p][c]) <= 1e-12 * scale) return {};
         std::swap(M[c], M[p]);
         for (int r = 0; r < 3; ++r) {
             if (r == c) continue;
@@ -53,7 +62,7 @@ QVector<Complex> solve3(const QVector<QVector<Complex>> &A, const QVector<Comple
     return {M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]};
 }
 
-struct SOL3 { Complex e00, e11, T; };
+struct SOL3 { Complex e00, e11, T; bool valid = false; };
 
 // M = e00 + T·Γ/(1 − e11·Γ)  ⇔  e00 + (Γ·M)·e11 − Γ·Δe = M, with Δe = e00·e11 − T.
 SOL3 solveSOLGeneral(const Complex meas[3], const Complex gam[3])
@@ -67,7 +76,12 @@ SOL3 solveSOLGeneral(const Complex meas[3], const Complex gam[3])
         b[r] = meas[r];
     }
     const QVector<Complex> x = solve3(A, b);
-    return {x[0], x[1], x[0] * x[1] - x[2]};
+    if (x.size() != 3) return {};
+    const Complex tracking = x[0] * x[1] - x[2];
+    if (!finiteComplex(x[0]) || !finiteComplex(x[1]) || !finiteComplex(tracking)
+        || std::abs(tracking) <= 1e-12 * std::max({1.0, std::abs(x[0]), std::abs(x[2])}))
+        return {};
+    return {x[0], x[1], tracking, true};
 }
 
 Complex interp(const QVector<double> &freqs, const QVector<Complex> &arr, double f, int &hint)
@@ -187,15 +201,16 @@ double residualDirectivityDb(const CalData &cal, const ErrorTerms &terms)
     const QVector<Complex> *raw = nullptr;
     if (cal.load.size() == cal.freqs.size())
         raw = &cal.load;
-    else if (cal.stdLoad.size() == cal.freqs.size())
-        raw = &cal.stdLoad;
     if (!raw || terms.e00.size() != cal.freqs.size() || terms.e11.size() != cal.freqs.size()
         || terms.T.size() != cal.freqs.size())
         return std::numeric_limits<double>::quiet_NaN();
     double worst = 0.0;
     for (int i = 0; i < cal.freqs.size(); ++i) {
         const Complex got = correctS11(raw->at(i), terms.e00[i], terms.e11[i], terms.T[i]);
-        const Complex ideal = kitGamma(cal.kit, Std::Load, cal.freqs[i]);
+        const Complex ideal = cal.stdLoad.size() == cal.freqs.size()
+            ? cal.stdLoad[i] : kitGamma(cal.kit, Std::Load, cal.freqs[i]);
+        if (!finiteComplex(got) || !finiteComplex(ideal))
+            return std::numeric_limits<double>::quiet_NaN();
         worst = std::max(worst, std::abs(got - ideal));
     }
     return 20.0 * std::log10(std::max(worst, 1e-15));
@@ -218,6 +233,7 @@ ErrorTerms computeErrorTerms(const CalData &cal)
                 const Complex meas[3] = {cal.open[i], cal.shrt[i], cal.load[i]};
                 const Complex gam[3] = {cal.stdOpen[i], cal.stdShort[i], cal.stdLoad[i]};
                 const SOL3 e = solveSOLGeneral(meas, gam);
+                if (!e.valid) return ErrorTerms{};
                 t.e00[i] = e.e00; t.e11[i] = e.e11; t.T[i] = e.T;
             }
         } else if (isIdeal(kit)) {
@@ -225,6 +241,10 @@ ErrorTerms computeErrorTerms(const CalData &cal)
                 const Complex a = cal.open[i] - cal.load[i];
                 const Complex b = cal.shrt[i] - cal.load[i];
                 const Complex amb = a - b;
+                const double scale = std::max({1.0, std::abs(cal.open[i]), std::abs(cal.shrt[i]), std::abs(cal.load[i])});
+                if (!finiteComplex(a) || !finiteComplex(b) || std::abs(amb) <= 1e-12 * scale
+                    || std::abs(a) <= 1e-12 * scale || std::abs(b) <= 1e-12 * scale)
+                    return ErrorTerms{};
                 t.e00[i] = cal.load[i];
                 t.e11[i] = (a + b) / amb;
                 t.T[i] = -2.0 * a * b / amb;
@@ -235,6 +255,7 @@ ErrorTerms computeErrorTerms(const CalData &cal)
                 const Complex meas[3] = {cal.open[i], cal.shrt[i], cal.load[i]};
                 const Complex gam[3] = {kitGamma(kit, Std::Open, f), kitGamma(kit, Std::Short, f), kitGamma(kit, Std::Load, f)};
                 const SOL3 e = solveSOLGeneral(meas, gam);
+                if (!e.valid) return ErrorTerms{};
                 t.e00[i] = e.e00; t.e11[i] = e.e11; t.T[i] = e.T;
             }
         }
@@ -248,7 +269,12 @@ ErrorTerms computeErrorTerms(const CalData &cal)
             t.e11[i] = Complex(0, 0);
             const double f = cal.freqs[i];
             const Complex g = kitGamma(kit, !cal.open.isEmpty() ? Std::Open : Std::Short, f);
+            if (!finiteComplex(g) || std::abs(g) <= 1e-12 || !finiteComplex(src[i])
+                || !finiteComplex(t.e00[i]) || std::abs(src[i] - t.e00[i]) <= 1e-12)
+                return ErrorTerms{};
             t.T[i] = (src[i] - t.e00[i]) / g;
+            if (!finiteComplex(t.T[i]) || std::abs(t.T[i]) <= 1e-12)
+                return ErrorTerms{};
         }
         t.valid = true;
     }
@@ -275,6 +301,8 @@ ErrorTerms computeErrorTerms(const CalData &cal)
         for (int i = 0; i < n; ++i) {
             const Complex x = t.iso.isEmpty() ? cal.thru[i] : cal.thru[i] - t.iso[i];
             const Complex s21t = t.thruTrue[i];
+            if (!finiteComplex(x) || !finiteComplex(s21t) || std::abs(s21t) <= 1e-12)
+                return ErrorTerms{};
             t.e22[i] = Complex(0, 0);
             if (cal.enhancedResponse && !cal.thru11.isEmpty() && !t.e00.isEmpty()) {
                 const Complex e22 = correctS11(cal.thru11[i], t.e00[i], t.e11[i], t.T[i]);
@@ -283,6 +311,8 @@ ErrorTerms computeErrorTerms(const CalData &cal)
             } else {
                 t.tr[i] = x / s21t;
             }
+            if (!finiteComplex(t.e22[i]) || !finiteComplex(t.tr[i]) || std::abs(t.tr[i]) <= 1e-12)
+                return ErrorTerms{};
         }
         t.valid = true;
     }

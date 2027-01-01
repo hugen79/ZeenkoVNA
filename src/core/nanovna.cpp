@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QRegularExpression>
 #include <cmath>
+#include <limits>
 
 // IF bandwidth menu of the firmware GUI: fixed divisors of the ADC rate
 // (AUDIO_ADC_FREQ / AUDIO_SAMPLES_COUNT), see nanovna.h and menu_bandwidth in ui.c.
@@ -77,6 +78,7 @@ bool NanoVna::open(const QString &port, QString *error)
 {
     if (!m_link.open(port, error))
         return false;
+    m_awaitingPrompt = false;
 
     const QStringList banner = cmd(QStringLiteral("info"), 4000, error);
     if (error && !error->isEmpty() && banner.isEmpty())
@@ -133,9 +135,30 @@ bool NanoVna::open(const QString &port, QString *error)
 
 QStringList NanoVna::cmd(const QString &command, int timeoutMs, QString *error)
 {
+    if (m_awaitingPrompt) {
+        // flush() cannot remove bytes the device has not sent yet. Wait for the
+        // previous command's prompt before issuing another one, or the old
+        // response could be interpreted as this command's data. readUntil is
+        // interruptible, so application shutdown does not wait out this bound.
+        QString syncError;
+        m_link.readUntil("ch>", 5000, &syncError);
+        if (!syncError.isEmpty()) {
+            if (error)
+                *error = QStringLiteral("Cannot resynchronize NanoVNA after an incomplete command: %1").arg(syncError);
+            return {};
+        }
+        m_awaitingPrompt = false;
+    }
     m_link.flush();
     m_link.send(command.toUtf8() + "\r");
-    const QByteArray raw = m_link.readUntil("ch>", timeoutMs, error);
+    QString readError;
+    const QByteArray raw = m_link.readUntil("ch>", timeoutMs, &readError);
+    if (!readError.isEmpty()) {
+        m_awaitingPrompt = true;
+        if (error)
+            *error = readError;
+        return {};
+    }
     QStringList lines;
     const QList<QByteArray> parts = raw.split('\n');
     for (const QByteArray &l : parts) {
@@ -152,9 +175,10 @@ void NanoVna::setDeviceCal(bool on)
     m_deviceCal = on && m_method == ScanMask;   // only the masked scan can ask for calibrated data
 }
 
-QVector<Complex> NanoVna::readPairs(const QString &command, QString *error)
+QVector<Complex> NanoVna::readPairs(const QString &command, QString *error, bool *unsupported)
 {
     const QStringList lines = cmd(command, 15000, error);
+    if (unsupported) *unsupported = false;
     QVector<Complex> out;
     out.reserve(lines.size());
     for (const QString &l : lines) {
@@ -162,9 +186,18 @@ QVector<Complex> NanoVna::readPairs(const QString &command, QString *error)
         bool okRe = false, okIm = false;
         const double re = p.value(0).toDouble(&okRe);
         const double im = p.value(1).toDouble(&okIm);
-        // Skip echoes/usage text: some firmwares answer `data 1` with an error message.
-        if (!okRe || !okIm)
+        // A generic device error (e.g. ADC overload) is not evidence of a one-port
+        // device. Only an explicit channel-1 unsupported response permits S11-only.
+        if (!okRe || !okIm || !std::isfinite(re) || !std::isfinite(im)) {
+            static const QRegularExpression unavailable(
+                QStringLiteral("^(?:(?:error:\\s*)?(?:channel|data)\\s*1\\s*(?:is\\s*)?(?:not supported|unsupported)|(?:unsupported|unknown)\\s+(?:channel|data)\\s*1)\\s*[.!]?$"),
+                QRegularExpression::CaseInsensitiveOption);
+            if (unsupported && command == QLatin1String("data 1") && unavailable.match(l.trimmed()).hasMatch())
+                *unsupported = true;
+            else if (error && error->isEmpty())
+                *error = QStringLiteral("Invalid NanoVNA data record: %1").arg(l);
             continue;
+        }
         out.append(Complex(re, im));
     }
     return out;
@@ -286,6 +319,35 @@ double NanoVna::readVbat()
     return v;
 }
 
+QVector<SweepPoint> nanoVnaAssembleSweep(const QVector<double> &freqs, const QVector<Complex> &s11,
+                                         const QVector<Complex> &s21, qint64 start, qint64 stop,
+                                         int points, QString *error)
+{
+    if (s11.size() != points || (!freqs.isEmpty() && freqs.size() != points)
+        || (!s21.isEmpty() && s21.size() != points)) {
+        if (error) *error = QStringLiteral("Incomplete NanoVNA sweep (frequency %1, S11 %2, S21 %3; expected %4).")
+                                .arg(freqs.size()).arg(s11.size()).arg(s21.size()).arg(points);
+        return {};
+    }
+    QVector<SweepPoint> out;
+    out.reserve(points);
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    for (int i = 0; i < points; ++i) {
+        const double hz = freqs.isEmpty() ? double(start) + (double(stop) - double(start)) * i / (points - 1) : freqs[i];
+        if (!std::isfinite(hz) || !std::isfinite(s11[i].real()) || !std::isfinite(s11[i].imag())
+            || (!s21.isEmpty() && (!std::isfinite(s21[i].real()) || !std::isfinite(s21[i].imag())))) {
+            if (error) *error = QStringLiteral("Invalid NanoVNA sweep sample.");
+            return {};
+        }
+        SweepPoint p;
+        p.freqHz = hz;
+        p.s11 = s11[i];
+        p.s21 = s21.isEmpty() ? Complex(missing, missing) : s21[i];
+        out.append(p);
+    }
+    return out;
+}
+
 QVector<SweepPoint> NanoVna::sweep(double startHz, double stopHz, int points, QString *error)
 {
     QElapsedTimer timer;
@@ -297,44 +359,78 @@ QVector<SweepPoint> NanoVna::sweep(double startHz, double stopHz, int points, QS
     QVector<double> freqs;
     QVector<Complex> s11, s21;
 
+    m_link.setCancellation([this] { return sweepCancelled(); });
+    struct CancelGuard { SerialLink &link; ~CancelGuard() { link.setCancellation({}); } } guard{m_link};
+    QString commandError;
     if (m_method == ScanMask) {
-        const QStringList fl = cmd(QStringLiteral("scan %1 %2 %3 0b001").arg(start).arg(stop).arg(n), 60000, error);
+        const QStringList fl = cmd(QStringLiteral("scan %1 %2 %3 0b001").arg(start).arg(stop).arg(n), 60000, &commandError);
         freqs.reserve(fl.size());
-        for (const QString &s : fl)
-            freqs.append(s.toDouble());
+        for (const QString &s : fl) {
+            bool ok = false; const double f = s.toDouble(&ok);
+            freqs.append(ok ? f : std::numeric_limits<double>::quiet_NaN());
+        }
+        if (!commandError.isEmpty()) { if (error) *error = commandError; return {}; }
+        if (freqs.size() != n) {
+            if (error) *error = QStringLiteral("Incomplete NanoVNA frequency response.");
+            return {};
+        }
         // 0b110 = S11+S21 (device-calibrated); 0b1110 = raw so we apply our own calibration later.
         const QString mask = m_deviceCal ? QStringLiteral("0b110") : QStringLiteral("0b1110");
-        const QStringList lines = cmd(QStringLiteral("scan %1 %2 %3 %4").arg(start).arg(stop).arg(n).arg(mask), 60000, error);
+        const QStringList lines = cmd(QStringLiteral("scan %1 %2 %3 %4").arg(start).arg(stop).arg(n).arg(mask), 60000, &commandError);
+        if (!commandError.isEmpty()) { if (error) *error = commandError; return {}; }
         const QRegularExpression ws(QStringLiteral("\\s+"));
         for (const QString &l : lines) {
             const QStringList p = l.split(ws, Qt::SkipEmptyParts);
-            s11.append(Complex(p.value(0).toDouble(), p.value(1).toDouble()));
-            s21.append(Complex(p.value(2).toDouble(), p.value(3).toDouble()));
+            bool a=false,b=false,c=false,d=false;
+            const double re=p.value(0).toDouble(&a), im=p.value(1).toDouble(&b);
+            const double tr=p.value(2).toDouble(&c), ti=p.value(3).toDouble(&d);
+            if (!a || !b || p.size() < 4 || !c || !d) {
+                if (error) *error = QStringLiteral("Invalid NanoVNA scan record.");
+                return {};
+            }
+            s11.append(Complex(re, im));
+            s21.append(Complex(tr, ti));
         }
     } else {
-        cmd(QStringLiteral("%1 %2 %3 %4").arg(m_method == Sweep ? "sweep" : "scan").arg(start).arg(stop).arg(n), 60000, error);
-        const QStringList fl = cmd(QStringLiteral("frequencies"), 15000, error);
+        const QStringList scanReply = cmd(QStringLiteral("%1 %2 %3 %4").arg(m_method == Sweep ? "sweep" : "scan").arg(start).arg(stop).arg(n), 60000, &commandError);
+        if (!commandError.isEmpty()) { if (error) *error = commandError; return {}; }
+        static const QRegularExpression commandFailure(QStringLiteral("\\b(error|invalid|usage|unknown|unsupported|fail(?:ed|ure)?)\\b"),
+                                                       QRegularExpression::CaseInsensitiveOption);
+        for (const QString &line : scanReply) {
+            if (commandFailure.match(line).hasMatch()) {
+                if (error) *error = QStringLiteral("NanoVNA rejected the sweep: %1").arg(line);
+                return {};
+            }
+        }
+        const QStringList fl = cmd(QStringLiteral("frequencies"), 15000, &commandError);
+        if (!commandError.isEmpty()) { if (error) *error = commandError; return {}; }
         freqs.reserve(fl.size());
-        for (const QString &s : fl)
-            freqs.append(s.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).value(0).toDouble());
+        for (const QString &s : fl) {
+            bool ok = false; const double f = s.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts).value(0).toDouble(&ok);
+            freqs.append(ok ? f : std::numeric_limits<double>::quiet_NaN());
+        }
         // A 1-port firmware refuses `data 1`, and some builds return no frequency list at all:
         // keep whatever arrived instead of dropping the whole sweep (that used to show nothing).
         QString s11Error, s21Error;
         s11 = readPairs(QStringLiteral("data 0"), &s11Error);
-        s21 = readPairs(QStringLiteral("data 1"), &s21Error);
+        if (!s11Error.isEmpty()) { if (error) *error = s11Error; return {}; }
+        bool unsupported = false;
+        s21 = readPairs(QStringLiteral("data 1"), &s21Error, &unsupported);
+        if (!s21Error.isEmpty()) { if (error) *error = s21Error; return {}; }
+        if (s21.isEmpty() && !unsupported) {
+            if (error) *error = QStringLiteral("NanoVNA returned no S21 data.");
+            return {};
+        }
     }
 
-    // Freqs / S11 / S21 may have different lengths (or be missing); use the longest series and
-    // fall back to the linear grid / zeroed S-parameters for the gaps.
-    const int m = qMax(freqs.size(), qMax(s11.size(), s21.size()));
-    QVector<SweepPoint> out;
-    out.reserve(m);
-    for (int i = 0; i < m; ++i) {
-        SweepPoint p;
-        p.freqHz = freqs.value(i, start + (stop - start) * i / std::max(1, m - 1));
-        p.s11 = s11.value(i, Complex(0, 0));
-        p.s21 = s21.value(i, Complex(0, 0));
-        out.append(p);
+    // A missing frequency list can use the requested linear grid, but measured S11 must be
+    // complete and an unsupported S21 is represented as unavailable, never fabricated zeroes.
+    QVector<SweepPoint> out = nanoVnaAssembleSweep(freqs, s11, s21, start, stop, n, error);
+    if (!out.isEmpty() && !freqs.isEmpty()
+        && (std::abs(out.first().freqHz - double(start)) > 1.0
+            || std::abs(out.last().freqHz - double(stop)) > 1.0)) {
+        if (error) *error = QStringLiteral("NanoVNA returned frequencies outside the requested sweep.");
+        return {};
     }
     logLine(LogLevel::Info, QStringLiteral("nanoVNA sweep: %1 freqs, %2 S11, %3 S21 samples")
                                 .arg(freqs.size()).arg(s11.size()).arg(s21.size()));
@@ -345,8 +441,5 @@ QVector<SweepPoint> NanoVna::sweep(double startHz, double stopHz, int points, QS
     m_stats.lastSweepMs = timer.elapsed();
     if (out.isEmpty() && error && error->isEmpty())
         *error = QStringLiteral("The device returned no sweep data (check the serial protocol in the log).");
-    // A prompt-parsing hiccup must not throw away a sweep we actually received.
-    if (out.size() > 1 && error)
-        error->clear();
     return out;
 }

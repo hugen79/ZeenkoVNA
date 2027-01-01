@@ -1,12 +1,16 @@
 #include "fft.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 int nextPowerOfTwo(int n)
 {
     int size = 1;
-    while (size < n)
+    while (size < n) {
+        if (size > std::numeric_limits<int>::max() / 2)
+            return 0;
         size <<= 1;
+    }
     return size;
 }
 
@@ -27,7 +31,7 @@ QVector<Complex> fft(const QVector<Complex> &input, bool inverse)
         if (i < j)
             std::swap(out[i], out[j]);
     }
-    for (int len = 2; len <= n; len <<= 1) {
+    for (int len = 2; len <= n;) {
         const double angle = 2.0 * 3.14159265358979323846 / double(len) * (inverse ? 1.0 : -1.0);
         const Complex wlen(std::cos(angle), std::sin(angle));
         for (int i = 0; i < n; i += len) {
@@ -40,6 +44,9 @@ QVector<Complex> fft(const QVector<Complex> &input, bool inverse)
                 w *= wlen;
             }
         }
+        if (len == n)
+            break;
+        len <<= 1;
     }
     if (inverse) {
         const double scale = 1.0 / double(n);

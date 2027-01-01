@@ -54,7 +54,9 @@ bool DeviceInfo::parse(const QByteArray &p,DeviceInfo *o)
 {
     if(!o) return false;
     if (p.size() < 2) return false;
-    o->protocol=u16(p,0);
+    const quint16 protocol = u16(p, 0);
+    if (p.size() < (protocol <= LegacyProtocolVersion ? 57 : 54)) return false;
+    o->protocol=protocol;
     o->fwMajor=quint8(p[2]); o->fwMinor=quint8(p[3]); o->fwPatch=quint8(p[4]);
     if (o->protocol <= LegacyProtocolVersion) {
         // Firmware up to protocol 9 has no hardware_version: the revision byte follows the

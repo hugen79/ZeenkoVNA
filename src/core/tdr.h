@@ -26,17 +26,30 @@ struct TdrPoint {
     double impulse = 0;  // impulse-response magnitude, for discontinuity readouts
 };
 
+enum class TdrStatus { Ok, InvalidInput, ResourceLimit, AllocationFailure };
+
 struct TdrResult {
+    // Inspect status before displaying results. On failure points is empty. computeTdr()
+    // is the legacy convenience API and discards this diagnostic.
+    TdrStatus status = TdrStatus::InvalidInput;
     QVector<TdrPoint> points;
     double df = 0;          // frequency step of the resampled sweep (Hz)
     double bandwidth = 0;   // Hz used for the spatial-resolution estimate
     double resolution = 0;  // m, approximate distance resolution
     double maxDistance = 0; // m, positive-time unambiguous range
     int zeroIndex = 0;      // index of t = 0 in points
-    int largestIndex = -1;  // largest discontinuity after the connector bins (positive time)
+    // This is a peak *candidate*, not a confirmed discontinuity: finite-bandwidth
+    // window sidelobes, reference-plane reflections, and overlapping echoes can
+    // produce or conceal local peaks. Never present it as an identified fault.
+    int largestIndex = -1;  // strongest local peak in the searched interval, or -1
     double largestDistance = 0;
     double largestTime = 0;
     double largestMagnitude = 0;
+    // Band-pass excludes the final portion of its periodic time axis from the
+    // candidate search, but does not discard those points from the displayed curve.
+    // A real echo inside that interval is ambiguous and will not be selected.
+    bool peakSearchExcludesEnd = false;
+    double peakSearchEndTime = 0; // exclusive upper search limit, seconds
 };
 
 TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &opts);

@@ -31,6 +31,10 @@ bool LibreVnaDevice::open(const QString &serial, QString *error)
     QString firstError;
     bool connected = false;
     for (const auto &id : UsbIds) {
+        if (QThread::currentThread()->isInterruptionRequested()) {
+            if (error) *error = QStringLiteral("Device connection cancelled.");
+            return false;
+        }
         QString detail;
         if (m_usb.open(id[0], id[1], serial, &detail, BulkOut, BulkIn)) {
             connected = true;
@@ -91,19 +95,26 @@ void LibreVnaDevice::closeTransport()
     m_running.reset();
 }
 
-bool LibreVnaDevice::writeFrame(LibreVnaProtocol::Packet packet,const QByteArray &payload,QString *error)
+bool LibreVnaDevice::writeFrame(LibreVnaProtocol::Packet packet, const QByteArray &payload, QString *error,
+                                bool interruptible)
 {
+    if (interruptible && QThread::currentThread()->isInterruptionRequested()) {
+        if (error) *error = QStringLiteral("LibreVNA operation cancelled.");
+        return false;
+    }
     if (!m_open) { if(error)*error=QStringLiteral("LibreVNA is not connected."); return false; }
     if (!m_usb.write(LibreVnaProtocol::encode(packet,payload),error)) { m_linkLost=true; return false; }
     return true;
 }
 
-bool LibreVnaDevice::readFrame(LibreVnaProtocol::Frame *frame, int timeoutMs, QString *error, bool duringSweep)
+bool LibreVnaDevice::readFrame(LibreVnaProtocol::Frame *frame, int timeoutMs, QString *error,
+                               bool duringSweep, bool interruptible)
 {
     QElapsedTimer timer;
     timer.start();
     for (;;) {
-        if (duringSweep && sweepCancelled()) {
+        if ((interruptible && QThread::currentThread()->isInterruptionRequested())
+            || (duringSweep && sweepCancelled())) {
             if (error)
                 *error = QStringLiteral("Sweep cancelled.");
             return false;
@@ -117,7 +128,7 @@ bool LibreVnaDevice::readFrame(LibreVnaProtocol::Frame *frame, int timeoutMs, QS
         if (left <= 0)
             break;
         QString readError;
-        const QByteArray chunk = m_usb.readChunk(duringSweep ? std::min(200, left) : left, &readError);
+        const QByteArray chunk = m_usb.readChunk((duringSweep || interruptible) ? std::min(200, left) : left, &readError);
         if (!readError.isEmpty()) {
             if (error)
                 *error = readError;

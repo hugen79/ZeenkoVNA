@@ -25,6 +25,10 @@ QVector<QPair<QString, int>> clockFields(const QDateTime &when);
 // Older firmware without the field falls back to the board's rated maximum.
 int nanoVnaReportedMaxPoints(const QString &infoText, int fallback);
 bool nanoVnaIsDipStick(const QString &infoText);
+// Empty S21 is permitted for genuine one-port firmware; its value is explicitly unavailable.
+QVector<SweepPoint> nanoVnaAssembleSweep(const QVector<double> &freqs, const QVector<Complex> &s11,
+                                         const QVector<Complex> &s21, qint64 start, qint64 stop,
+                                         int points, QString *error);
 
 class NanoVna : public VnaDevice {
 public:
@@ -58,10 +62,13 @@ public:
 
 private:
     QStringList cmd(const QString &command, int timeoutMs = 4000, QString *error = nullptr);
-    QVector<Complex> readPairs(const QString &command, QString *error);
+    QVector<Complex> readPairs(const QString &command, QString *error, bool *unsupported = nullptr);
     bool isH4(const QString &banner) const;
 
     SerialLink m_link;
+    // A cancelled or timed-out text command may still emit its response later.
+    // No new command can be sent until its terminating prompt has been consumed.
+    bool m_awaitingPrompt = false;
     DeviceInfo m_info;
     enum Method { Sweep, Scan, ScanMask } m_method = Sweep;
     bool m_deviceCal = false;   // let the device apply its own calibration (masked scan)

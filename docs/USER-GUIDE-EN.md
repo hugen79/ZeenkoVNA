@@ -1,6 +1,6 @@
 # ZeenkoVNA User Guide
 
-Applies to ZeenkoVNA 1.2.7 (Qt 6 / C++20 desktop build).
+Applies to ZeenkoVNA 1.2.8 (Qt 6 / C++20 desktop build).
 
 Supported hardware: nanoVNA-H / nanoVNA-H4, LiteVNA, **LibreVNA (two-port)**,
 **LibreCAL (electronic-calibration module)**, built-in simulator
@@ -48,7 +48,7 @@ What it gives you:
 - 37 trace formats, rectangular / Smith / overlay charts, up to 8 traces across 4 chart slots, each
   trace with its own scale.
 - A complete calibration chain: one-port SOL/SOLT, **two-port 12-term SOLT**, **LibreCAL electronic
-  calibration**, port extension, one calibration-slot set per device family, and the device's own
+  calibration**, port extension, calibration slots per device identity, and the device's own
   calibration.
 - Markers, measurements (SWR / resonances / L-network match / filter / crystal / cable / LC), a limit
   test, Touchstone and CSV export, and firmware updates (DFU / serial bootloader / `.vnafw`).
@@ -77,7 +77,7 @@ capture or clock, and a device sitting in its bootloader only offers the firmwar
 
 ### Windows (recommended)
 
-1. Unpack `ZeenkoVNA-1.2.7-win64.7z` anywhere you have write access.
+1. Unpack `ZeenkoVNA-1.2.8-win64.7z` anywhere you have write access.
    Windows 11 opens 7z natively in File Explorer; older Windows needs [7-Zip](https://www.7-zip.org/).
 2. Run `ZeenkoVNA.exe`. The first start creates the settings
    (`HKCU\Software\ZeenKo\ZeenkoVNA`).
@@ -219,12 +219,16 @@ To replay a file as actual trace data, use the simulator instead (section 14).
 - The X axis can be time or distance; set the **velocity factor** (or pick a common cable from the
   catalogue). A maximum distance of 0 means all.
 - On a two-port instrument the **Channel** selector chooses S11 (port 1) or S22 (port 2) as the
-  reflection parameter; the TDR markers, search and `Largest discontinuity` read-out follow it.
+  reflection parameter; the TDR markers, search and candidate-peak read-out follow it.
 - The low-pass modes need a sweep that starts near 0 Hz with even spacing; the app warns otherwise.
+- Transform size is bounded. If a high-start, narrow-span low-pass sweep exceeds the limit,
+  widen the span or select band-pass mode.
 - TDR is disabled while a custom segmented plan has gaps; it cannot meaningfully interpolate
   unmeasured bands.
-- The panel shows **Resolution**, **Unambiguous range** and the **Largest discontinuity**
-  (distance, reflection magnitude and round-trip time; it skips the first connector bins).
+- The panel shows **Resolution**, **Unambiguous range** and the **Largest candidate peak**.
+  A candidate may be a window sidelobe or reference-plane leakage and needs independent
+  verification. The periodic boundary guard is excluded from the candidate search; an echo
+  in that ambiguous region remains on the plot.
 - In TDR mode the marker table's second column becomes **distance** or **time**, and
   Search/Tracking operate on the transformed time-domain response. Markers are placed on the
   positive-time curve (band-pass and both low-pass modes).
@@ -317,16 +321,20 @@ mask is saved with the settings.
 
 - Calibration is **staged**: each measured standard is recorded (status letters O/S/L/T/I) and only
   **Done (apply)** makes it active; **Discard** restores the state from before the calibration.
-- Slots are kept **per device family** (nanoVNA / LiteVNA / LibreVNA), so switching devices never
-  mixes calibrations.
+- Active calibrations and slots are isolated by device family and serial number; simulators have
+  their own separate identities. Calibration is not persisted for devices without a serial number.
+  Legacy family-only data is retained but is not applied automatically; recalibrate the device.
+  The current nanoVNA text-protocol driver does not read a serial number: its active calibration
+  is session-only and named slots are unavailable. Use **Export file / Import file** to back up
+  and restore a calibration explicitly, after verifying that it belongs to the current device.
 - Every view that shows data uses the calibration (charts, Smith chart, exports, analyses).
 - Standard capture is refused while a custom segmented plan has gaps. Close the gaps, or calibrate
   first with a normal sweep; a calibration captured on a full sweep still applies to segmented data.
 - While a standard is being captured the Calibrate panel shows an indeterminate **Measuring …**
   bar with the standard name (and the number of passed sweeps). It stays visible for all
   software-averaged passes, so the button press is acknowledged even on a slow sweep.
-- After a solved calibration the panel shows **Residual directivity** (worst deviation of the
-  corrected LOAD standard from its ideal reflection); more negative is better, below −40 dB is good.
+- The LOAD residual is a back-substitution against a standard used to solve the calibration. It
+  indicates fit consistency, not independent validation or a measured directivity specification.
 
 ### 10.2 One-port SOL / SOLT (nanoVNA, LiteVNA, and each LibreVNA port group)
 
@@ -374,7 +382,7 @@ a cable.
 
 ### 10.6 Calibration slots
 
-- **Save cal slot…** names and stores the current calibration (inside the app settings, per family).
+- **Save cal slot…** names and stores the current calibration under the current device identity.
 - **Load cal slot…** restores one; the delete button removes it.
 - Slots can also be **exported/imported** as JSON for backup or for another machine.
 
@@ -463,6 +471,7 @@ through the serial-bootloader window; the device restarts into the new firmware 
 | **Touchstone format** | `Real/Imag`, `Mag/Angle` or `dB/Angle` |
 | **File name prefix** | prefix of exported file names (default `ZeenkoVNA`) |
 | **Save every sweep as Touchstone** | auto-save: one file per sweep into the chosen folder |
+| Auto-save format | S2P when S21 is available; unmeasured reverse parameters are labeled placeholders |
 | **Auto-save folder…** | choose that folder |
 | **Save S1P / S2P / CSV** | manual export of the current, **calibrated** data; a one-direction instrument writes `.s2p` with S12 = S21 and S22 = 0 (the panel says so) |
 | **Import .s1p/.s2p as reference…** | overlay as a dashed reference curve; unordered frequencies are sorted, and malformed rows/non-S parameters are rejected with a clear error |

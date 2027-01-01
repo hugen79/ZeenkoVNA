@@ -43,13 +43,31 @@ bool readFirmware(const QString &path, FirmwareImage *image, QString *error, qui
 // start addresses (03, 05) are ignored. Contiguous records merge into one segment.
 bool parseIntelHex(const QByteArray &text, FirmwareImage *image, QString *error)
 {
+    if (!image || !error) return false;
+    FirmwareImage parsed;
     quint32 upper = 0;
     int lineNo = 0;
+    bool eof = false;
     for (const QByteArray &raw : text.split('\n')) {
         ++lineNo;
         const QByteArray line = raw.trimmed();
         if (line.isEmpty())
             continue;
+        if (eof) {
+            *error = QString("record after HEX EOF on line %1").arg(lineNo);
+            return false;
+        }
+        if (line[0] != ':' || line.size() < 11 || (line.size() - 1) % 2 != 0) {
+            *error = QString("bad HEX record on line %1").arg(lineNo);
+            return false;
+        }
+        for (int i = 1; i < line.size(); ++i) {
+            const char c = line[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                *error = QString("bad HEX digit on line %1").arg(lineNo);
+                return false;
+            }
+        }
         const QByteArray rec = QByteArray::fromHex(line.mid(1));
         if (line[0] != ':' || rec.size() < 5 || rec.size() != 5 + quint8(rec[0])) {
             *error = QString("bad HEX record on line %1").arg(lineNo);
@@ -65,25 +83,46 @@ bool parseIntelHex(const QByteArray &text, FirmwareImage *image, QString *error)
         const int n = quint8(rec[0]), type = quint8(rec[3]);
         const quint32 offset = quint32(quint8(rec[1])) << 8 | quint8(rec[2]);
         const QByteArray payload = rec.mid(4, n);
+        if ((type == 1 && (n != 0 || offset != 0))
+            || ((type == 2 || type == 4) && (n != 2 || offset != 0))
+            || ((type == 3 || type == 5) && (n != 4 || offset != 0)) || type > 5
+            || (type == 0 && (quint64(offset) + n > 0x10000ull
+                              || quint64(upper) + offset + n > 0x100000000ull))) {
+            *error = QString("invalid HEX record on line %1").arg(lineNo);
+            return false;
+        }
         if (type == 0) {
             const quint32 addr = upper + offset;
-            auto &segs = image->segments;
-            if (!segs.isEmpty() && segs.last().address + segs.last().data.size() == addr)
+            if (!n) continue;
+            auto &segs = parsed.segments;
+            for (const FirmwareSegment &s : segs) {
+                if (quint64(addr) < quint64(s.address) + s.data.size()
+                    && quint64(s.address) < quint64(addr) + n) {
+                    *error = QString("overlapping HEX data on line %1").arg(lineNo);
+                    return false;
+                }
+            }
+            if (!segs.isEmpty() && quint64(segs.last().address) + segs.last().data.size() == addr)
                 segs.last().data += payload;
             else
                 segs.append(FirmwareSegment{addr, payload});
         } else if (type == 1) {
-            break;
+            eof = true;
         } else if (type == 2 && n == 2) {
             upper = (quint32(quint8(payload[0])) << 8 | quint8(payload[1])) << 4;
         } else if (type == 4 && n == 2) {
             upper = (quint32(quint8(payload[0])) << 8 | quint8(payload[1])) << 16;
         }
     }
-    if (image->segments.isEmpty()) {
+    if (!eof) {
+        *error = "missing HEX EOF record";
+        return false;
+    }
+    if (parsed.segments.isEmpty()) {
         *error = "no data in the HEX file";
         return false;
     }
+    *image = std::move(parsed);
     return true;
 }
 

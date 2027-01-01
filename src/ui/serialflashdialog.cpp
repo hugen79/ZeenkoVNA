@@ -189,8 +189,10 @@ void SerialFlashDialog::flash()
 
 void SerialFlashDialog::reject()
 {
-    if (!m_busy || !m_libre)
+    if (!m_busy)
         QDialog::reject();
+    else
+        m_log->appendPlainText(trx(QStringLiteral("Firmware operation is running; wait for it to finish before closing.")));
 }
 
 void SerialFlashDialog::onProgress(int percent)

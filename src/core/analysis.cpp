@@ -207,20 +207,29 @@ PortExtension portExtensionMeasure(const QVector<Complex> &reflection, const QVe
     if (reflection.size() < 3 || freqs.size() != reflection.size())
         return r;
 
-    // 1) Delay from the average unwrapped phase difference between points.
-    double phaseSum = 0;
+    // Fit unwrapped phase against the actual frequency grid (which need not be uniform).
+    double phaseSum = 0, freqSum = 0, freq2Sum = 0, freqPhaseSum = 0;
     double last = std::atan2(reflection[0].imag(), reflection[0].real());
-    for (int i = 1; i < reflection.size(); ++i) {
+    double unwrapped = last;
+    for (int i = 0; i < reflection.size(); ++i) {
+        if (!std::isfinite(freqs[i]) || freqs[i] < 0 || (i && freqs[i] <= freqs[i-1])
+            || !std::isfinite(reflection[i].real()) || !std::isfinite(reflection[i].imag())
+            || !(std::abs(reflection[i]) > 0))
+            return r;
         const double phase = std::atan2(reflection[i].imag(), reflection[i].real());
         double d = phase - last;
         last = phase;
         if (d > kPi) d -= 2.0 * kPi;
         else if (d <= -kPi) d += 2.0 * kPi;
-        phaseSum += d;
+        unwrapped += d;
+        const double f = freqs[i] - freqs[0];
+        phaseSum += unwrapped; freqSum += f; freq2Sum += f * f; freqPhaseSum += f * unwrapped;
     }
-    const double phase = phaseSum / double(reflection.size() - 1);
-    const double df = freqs[1] - freqs[0];
-    r.delay = df != 0 ? -phase / (2.0 * kPi * df) : 0;
+    const double count = double(reflection.size());
+    const double denom = freq2Sum - freqSum * freqSum / count;
+    if (!(denom > 0) || !std::isfinite(denom) || !(freqs.last() > 0))
+        return r;
+    r.delay = -(freqPhaseSum - freqSum * phaseSum / count) / (denom * 2.0 * kPi);
 
     // 2) Loss: y = 20·log10(|S11|) (round-trip, dB) regressed against x = √(f/fmax).
     const double fMax = freqs.last();
@@ -243,18 +252,22 @@ PortExtension portExtensionMeasure(const QVector<Complex> &reflection, const QVe
     r.dcLossDb = -alpha / 2.0;
     r.lossDb = -beta / 2.0;
     r.lossFreq = fMax;
+    r.ok = std::isfinite(r.delay) && std::isfinite(r.dcLossDb) && std::isfinite(r.lossDb);
     return r;
 }
 
 bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *error,
-                     bool *reverseAvailable)
+                     bool *reverseAvailable, bool *hasTransmission)
 {
     out->clear();
     if (reverseAvailable)
         *reverseAvailable = false;
+    if (hasTransmission)
+        *hasTransmission = false;
 
-    double unit = 1.0;
-    enum Fmt { RI, MA, DB } fmt = RI;
+    // Touchstone's omitted option fields default to GHz, S, MA, and R 50.
+    double unit = 1e9;
+    enum Fmt { RI, MA, DB } fmt = MA;
     QString parameter = QStringLiteral("S");
     auto toComplex = [&](const QStringList &tokens, int i, bool *valid = nullptr) -> Complex {
         bool firstOk = false, secondOk = false;
@@ -277,28 +290,68 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
     static const QRegularExpression whitespace(QStringLiteral("\\s+"));
     static const QRegularExpression separators(QStringLiteral("[\\s,]+"));
     bool allRowsHaveReverse = true;
+    bool reverseExplicitlyUnavailable = false;
     bool ordered = true;
+    bool optionSeen = false;
     int expectedDataCount = -1;
     for (const QString &raw : text.split(QLatin1Char('\n'))) {
         const auto comment = raw.indexOf(QLatin1Char('!'));
+        if (comment >= 0) {
+            const QString note = raw.mid(comment + 1).trimmed();
+            if (note.compare(QStringLiteral("ZeenkoVNA-reverse-measured: false"), Qt::CaseInsensitive) == 0
+                || note.compare(QStringLiteral("S12 and S22 were not measured: S12 is copied from S21; S22 is set to zero."), Qt::CaseInsensitive) == 0)
+                reverseExplicitlyUnavailable = true;
+        }
         const QString line = (comment < 0 ? raw : raw.left(comment)).trimmed();
         if (line.isEmpty())
             continue;
         if (line.startsWith(QLatin1Char('#'))) {
             const QStringList tok = line.mid(1).split(whitespace, Qt::SkipEmptyParts);
-            for (const QString &tk : tok) {
-                const QString u = tk.toUpper();
-                if (u == QLatin1String("HZ")) unit = 1.0;
-                else if (u == QLatin1String("KHZ")) unit = 1e3;
-                else if (u == QLatin1String("MHZ")) unit = 1e6;
-                else if (u == QLatin1String("GHZ")) unit = 1e9;
-                else if (u == QLatin1String("RI")) fmt = RI;
-                else if (u == QLatin1String("MA")) fmt = MA;
-                else if (u == QLatin1String("DB")) fmt = DB;
-                else if (u == QLatin1String("S") || u == QLatin1String("Y")
-                         || u == QLatin1String("Z") || u == QLatin1String("G")
-                         || u == QLatin1String("H"))
+            if (optionSeen || !out->isEmpty()) {
+                if (error) *error = QStringLiteral("Touchstone option line must appear once before data.");
+                out->clear();
+                return false;
+            }
+            optionSeen = true;
+            bool unitSeen = false, formatSeen = false, parameterSeen = false, referenceSeen = false;
+            for (int i = 0; i < tok.size(); ++i) {
+                const QString u = tok[i].toUpper();
+                if (u == QLatin1String("HZ") || u == QLatin1String("KHZ")
+                    || u == QLatin1String("MHZ") || u == QLatin1String("GHZ")) {
+                    if (unitSeen) {
+                        if (error) *error = QStringLiteral("Duplicate Touchstone frequency unit.");
+                        return false;
+                    }
+                    unitSeen = true;
+                    unit = u == QLatin1String("HZ") ? 1.0 : u == QLatin1String("KHZ") ? 1e3
+                           : u == QLatin1String("MHZ") ? 1e6 : 1e9;
+                } else if (u == QLatin1String("RI") || u == QLatin1String("MA") || u == QLatin1String("DB")) {
+                    if (formatSeen) {
+                        if (error) *error = QStringLiteral("Duplicate Touchstone data format.");
+                        return false;
+                    }
+                    formatSeen = true;
+                    fmt = u == QLatin1String("RI") ? RI : u == QLatin1String("MA") ? MA : DB;
+                } else if (u == QLatin1String("S") || u == QLatin1String("Y")
+                           || u == QLatin1String("Z") || u == QLatin1String("G") || u == QLatin1String("H")) {
+                    if (parameterSeen) {
+                        if (error) *error = QStringLiteral("Duplicate Touchstone parameter type.");
+                        return false;
+                    }
+                    parameterSeen = true;
                     parameter = u;
+                } else if (u == QLatin1String("R")) {
+                    bool ok = false;
+                    const double reference = ++i < tok.size() ? tok[i].toDouble(&ok) : 0.0;
+                    if (referenceSeen || !ok || !std::isfinite(reference) || reference != 50.0) {
+                        if (error) *error = QStringLiteral("Only a finite 50 ohm Touchstone reference impedance is supported.");
+                        return false;
+                    }
+                    referenceSeen = true;
+                } else {
+                    if (error) *error = QStringLiteral("Unknown Touchstone option: %1").arg(tok[i]);
+                    return false;
+                }
             }
             continue;
         }
@@ -381,7 +434,9 @@ bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *err
         return false;
     }
     if (reverseAvailable)
-        *reverseAvailable = allRowsHaveReverse;
+        *reverseAvailable = allRowsHaveReverse && !reverseExplicitlyUnavailable;
+    if (hasTransmission)
+        *hasTransmission = expectedDataCount >= 4;
     return true;
 }
 
@@ -582,12 +637,18 @@ AntennaResult antennaAnalysis(const QVector<SweepPoint> &data, double swrThresho
     a.zAtMinSwr = impedance(data[minIndex].s11, true, z0);
     a.returnLossAtMin = -20.0 * std::log10(std::max(std::abs(data[minIndex].s11), 1e-12));
     const QVector<Resonance> rs = resonances(data, 0, 0);
-    a.resonanceHz = a.minSwrHz;
-    for (const Resonance &r : rs)
-        if (std::abs(r.f - a.minSwrHz) < std::abs(a.resonanceHz - a.minSwrHz))
-            a.resonanceHz = r.f;
-    const int ri = nearestIndex(data, a.resonanceHz);
-    a.zAtResonance = impedance(data[ri].s11, true, z0);
+    if (!rs.isEmpty()) {
+        Resonance closest = rs.first();
+        for (const Resonance &r : rs)
+            if (std::abs(r.f - a.minSwrHz) < std::abs(closest.f - a.minSwrHz))
+                closest = r;
+        a.resonanceHz = closest.f;
+        // resonances() interpolates the resistance at the X=0 crossing.
+        a.zAtResonance = Complex(closest.r, 0.0);
+    } else {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        a.zAtResonance = Complex(nan, nan);
+    }
     const SwrBand band = swrBand(data, swrThreshold);
     if (band.ok) {
         a.bandLow = band.low;
@@ -606,8 +667,11 @@ FilterResult filterAnalysis(const QVector<SweepPoint> &data, FilterType requeste
         return r;
     QVector<double> db;
     db.reserve(n);
-    for (const SweepPoint &p : data)
+    for (const SweepPoint &p : data) {
+        if (!std::isfinite(p.freqHz) || !std::isfinite(p.s21.real()) || !std::isfinite(p.s21.imag()))
+            return r;
         db << 20.0 * std::log10(std::max(std::abs(p.s21), 1e-12));
+    }
     const int pk = searchIndex(db, SearchMode::Max);
     const int mn = searchIndex(db, SearchMode::Min);
     const double peakDb = db[pk];
@@ -780,8 +844,11 @@ CrystalResult crystalAnalysis(const QVector<SweepPoint> &data, double z0)
         return r;
     QVector<double> mag;
     mag.reserve(data.size());
-    for (const SweepPoint &p : data)
+    for (const SweepPoint &p : data) {
+        if (!std::isfinite(p.freqHz) || !std::isfinite(p.s21.real()) || !std::isfinite(p.s21.imag()))
+            return r;
         mag << std::abs(p.s21);
+    }
     const int pk = searchIndex(mag, SearchMode::Max);
     const double fs = data[pk].freqHz;
     const double smax = std::min(mag[pk], 0.999999);
@@ -848,8 +915,11 @@ LcResonatorResult lcResonator(const QVector<SweepPoint> &data, bool shunt, doubl
         return r;
     QVector<double> mag;
     mag.reserve(data.size());
-    for (const SweepPoint &p : data)
+    for (const SweepPoint &p : data) {
+        if (!std::isfinite(p.freqHz) || !std::isfinite(p.s21.real()) || !std::isfinite(p.s21.imag()))
+            return r;
         mag << std::abs(p.s21);
+    }
     const int i0 = searchIndex(mag, shunt ? SearchMode::Min : SearchMode::Max);
     const double f0 = data[i0].freqHz;
     const double s0 = std::min(std::max(mag[i0], 1e-6), 0.999999);
@@ -912,6 +982,9 @@ double limitAt(const QVector<LimitPoint> &points, double f)
         if (f <= pts[i].f) {
             const double df = pts[i].f - pts[i - 1].f;
             const double t = df != 0.0 ? (f - pts[i - 1].f) / df : 1.0;
+            if (t <= 0.0) return pts[i - 1].value;
+            if (t >= 1.0) return pts[i].value;
+            if (pts[i - 1].value == pts[i].value) return pts[i].value;
             return pts[i - 1].value + t * (pts[i].value - pts[i - 1].value);
         }
     }
@@ -923,30 +996,41 @@ LimitOutcome evalLimit(const QVector<double> &values, const QVector<double> &fre
 {
     LimitOutcome out;
     const int n = std::min(values.size(), freqs.size());
+    out.invalid = std::max(values.size(), freqs.size()) - n;
     for (int i = 0; i < n; ++i) {
         const double v = values[i];
-        if (!std::isfinite(v))
+        if (!std::isfinite(freqs[i])) {
+            ++out.invalid;
             continue;
+        }
         double violation = 0.0;
         double margin = std::numeric_limits<double>::infinity();
         const double u = limitAt(upper, freqs[i]);
         const double l = limitAt(lower, freqs[i]);
+        if (std::isnan(u) && std::isnan(l))
+            continue;
+        if (std::isnan(v)) {
+            ++out.invalid;
+            continue;
+        }
+        ++out.tested;
         if (!std::isnan(u)) {
-            violation = std::max(violation, v - u);
-            margin = std::min(margin, u - v);
+            const double m = v == u ? 0.0 : u - v;
+            violation = std::max(violation, -m);
+            margin = std::min(margin, m);
         }
         if (!std::isnan(l)) {
-            violation = std::max(violation, l - v);
-            margin = std::min(margin, v - l);
+            const double m = v == l ? 0.0 : v - l;
+            violation = std::max(violation, -m);
+            margin = std::min(margin, m);
         }
-        if (std::isfinite(margin))
-            out.worstMargin = std::min(out.worstMargin, margin);
+        out.worstMargin = std::min(out.worstMargin, margin);
         if (violation > 0.0)
             ++out.failed;
         if (violation > out.worst)
             out.worst = violation;
     }
-    out.pass = (out.failed == 0);
+    out.pass = (out.tested > 0 && out.failed == 0 && out.invalid == 0);
     return out;
 }
 

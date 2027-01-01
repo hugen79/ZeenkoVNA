@@ -3,6 +3,7 @@
 #include <QByteArrayView>
 #include <QElapsedTimer>
 #include <QScopeGuard>
+#include <QThread>
 #include <QtEndian>
 #include <algorithm>
 
@@ -101,6 +102,57 @@ bool LibreVnaFirmware::validateImage(const QByteArray &image, quint8 hardware, q
     return true;
 }
 
+bool LibreVnaFirmware::transferStagedImage(const QByteArray &image, const FirmwareCommand &command,
+                                            const std::function<bool()> &cancelled,
+                                            const std::function<void(double)> &progress, QString *error)
+{
+    if (!command || image.isEmpty() || image.size() > MaxImageSize || image.size() % PageSize != 0)
+        return fail(error, QStringLiteral("Invalid staged firmware transfer."));
+    const auto stopped = [&] {
+        if (!cancelled || !cancelled())
+            return false;
+        fail(error, QStringLiteral("Firmware staging was cancelled. No apply/restart command was sent; "
+                                   "reconnect and restart the update before using the device."));
+        return true;
+    };
+    const auto run = [&](Packet packet, const QByteArray &payload, int timeout, const QString &step) {
+        if (stopped())
+            return false;
+        if (!command(quint8(packet), payload, timeout, step, error))
+            return false;
+        return !stopped();
+    };
+    if (stopped())
+        return false;
+    if (progress)
+        progress(0.0);
+    if (!run(Packet::SetIdle, {}, IdleTimeoutMs, QStringLiteral("stopping the sweep"))
+        || !run(ClearFlash, {}, EraseTimeoutMs, QStringLiteral("erasing firmware storage")))
+        return false;
+    if (progress)
+        progress(0.02);
+    QByteArray payload(sizeof(quint32) + PageSize, '\0');
+    for (qsizetype address = 0; address < image.size(); address += PageSize) {
+        qToLittleEndian<quint32>(quint32(address), payload.data());
+        std::copy_n(image.constData() + address, PageSize, payload.data() + sizeof(quint32));
+        if (!run(FirmwarePacket, payload, PageTimeoutMs,
+                 QStringLiteral("writing firmware page at byte %1").arg(address)))
+            return false;
+        if (progress)
+            progress(0.02 + 0.96 * double(address + PageSize) / double(image.size()));
+    }
+    // Final cancellation checkpoint. Once apply is sent it cannot safely be undone;
+    // await its ACK/timeout without interruption and let the device complete its transition.
+    if (stopped())
+        return false;
+    if (!command(quint8(PerformFirmwareUpdate), {}, ApplyTimeoutMs,
+                 QStringLiteral("applying the firmware"), error))
+        return false;
+    if (progress)
+        progress(1.0);
+    return true;
+}
+
 bool LibreVnaDevice::flashFirmware(const QByteArray &image, const std::function<void(double)> &progress,
                                     QString *error)
 {
@@ -130,10 +182,11 @@ bool LibreVnaDevice::flashFirmware(const QByteArray &image, const std::function<
         return fail(error, QStringLiteral("LibreVNA device identification changed before the firmware update."));
     }
 
-    const auto sendAndWaitForAck = [this, error](Packet packet, const QByteArray &payload, int timeoutMs,
-                                                const QString &step) {
+    const auto sendAndWaitForAck = [this](quint8 type, const QByteArray &payload, int timeoutMs,
+                                          const QString &step, QString *error) {
+        const Packet packet = Packet(type);
         QString detail;
-        if (!writeFrame(packet, payload, &detail))
+        if (!writeFrame(packet, payload, &detail, false))
             return fail(error, QStringLiteral("%1 failed. %2").arg(step, detail));
 
         QElapsedTimer deadline;
@@ -146,7 +199,7 @@ bool LibreVnaDevice::flashFirmware(const QByteArray &image, const std::function<
             // Read in slices: a quiet wire only means the device is still busy (a flash erase
             // answers late), so keep waiting until the overall deadline instead of aborting the
             // command on the first silent second.
-            if (!readFrame(&reply, std::min(left, 1000), &detail)) {
+            if (!readFrame(&reply, std::min(left, 1000), &detail, false, false)) {
                 if (m_linkLost)
                     return fail(error, QStringLiteral("%1 failed. %2").arg(step, detail));
                 continue;
@@ -161,32 +214,12 @@ bool LibreVnaDevice::flashFirmware(const QByteArray &image, const std::function<
         return fail(error, QStringLiteral("Timed out waiting for LibreVNA to acknowledge %1.").arg(step));
     };
 
-    if (progress)
-        progress(0.0);
-    if (!sendAndWaitForAck(Packet::SetIdle, {}, IdleTimeoutMs, QStringLiteral("stopping the sweep")))
-        return false;
-    m_idle = true;
-    if (!sendAndWaitForAck(ClearFlash, {}, EraseTimeoutMs, QStringLiteral("erasing firmware storage")))
-        return false;
-    if (progress)
-        progress(0.02);
-
-    QByteArray payload(sizeof(quint32) + PageSize, '\0');
-    for (qsizetype address = 0; address < data.size(); address += PageSize) {
-        qToLittleEndian<quint32>(quint32(address), payload.data());
-        std::copy_n(data.constData() + address, PageSize, payload.data() + sizeof(quint32));
-        const QString step = QStringLiteral("writing firmware page at byte %1").arg(address);
-        if (!sendAndWaitForAck(FirmwarePacket, payload, PageTimeoutMs, step))
-            return false;
-        if (progress)
-            progress(0.02 + 0.96 * double(address + PageSize) / double(data.size()));
-    }
-    if (!sendAndWaitForAck(PerformFirmwareUpdate, {}, ApplyTimeoutMs, QStringLiteral("applying the firmware")))
+    if (!LibreVnaFirmware::transferStagedImage(data, sendAndWaitForAck,
+                                               [] { return QThread::currentThread()->isInterruptionRequested(); },
+                                               progress, error))
         return false;
 
     closeTransport();
     releaseTransport.dismiss();
-    if (progress)
-        progress(1.0);
     return true;
 }

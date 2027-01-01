@@ -101,6 +101,15 @@ FirmwareDialog::~FirmwareDialog()
     }
 }
 
+void FirmwareDialog::reject()
+{
+    if (m_busy) {
+        m_log->appendPlainText(trx(QStringLiteral("Firmware operation is running; wait for it to finish before closing.")));
+        return;
+    }
+    QDialog::reject();
+}
+
 void FirmwareDialog::refreshDevices()
 {
     const QVariant current = m_deviceCombo->currentData();
@@ -123,7 +132,7 @@ void FirmwareDialog::refreshDevices()
             break;
         }
     }
-    m_uploadBtn->setEnabled(!devs.isEmpty());
+    m_uploadBtn->setEnabled(!m_busy && !devs.isEmpty());
     retranslateWidgets(m_deviceCombo);   // placeholder text -> current language
     // The window rescans every few seconds while the dialog is open, so only log a real change -
     // otherwise the log fills with identical "Found 0 DFU device(s)." lines.
@@ -143,6 +152,8 @@ void FirmwareDialog::browse()
 
 void FirmwareDialog::upload()
 {
+    if (m_busy)
+        return;
     const QVariant v = m_deviceCombo->currentData();
     if (!v.canConvert<DfuDevice>() || m_fileEdit->text().isEmpty()) {
         m_log->appendPlainText(trx(QStringLiteral("Select a DFU device and a firmware file first.")));
@@ -162,6 +173,7 @@ void FirmwareDialog::upload()
         m_thread->start();
     }
 
+    m_busy = true;
     m_uploadBtn->setEnabled(false);
     if (m_restartBtn)
         m_restartBtn->setEnabled(false);
@@ -179,6 +191,8 @@ void FirmwareDialog::upload()
 
 void FirmwareDialog::restartDevice()
 {
+    if (m_busy)
+        return;
     const QVariant v = m_deviceCombo->currentData();
     if (!v.canConvert<DfuDevice>()) {
         m_log->appendPlainText(trx(QStringLiteral("Select a DFU device first.")));
@@ -195,6 +209,7 @@ void FirmwareDialog::restartDevice()
         connect(m_updater, &FirmwareUpdater::finished, this, &FirmwareDialog::onFinished);
         m_thread->start();
     }
+    m_busy = true;
     m_uploadBtn->setEnabled(false);
     if (m_restartBtn)
         m_restartBtn->setEnabled(false);
@@ -236,6 +251,7 @@ void FirmwareDialog::onLog(const QString &line)
 
 void FirmwareDialog::onFinished(bool ok, const QString &message)
 {
+    m_busy = false;
     if (m_tick)
         m_tick->stop();
     m_uploadBtn->setEnabled(true);

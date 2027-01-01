@@ -43,6 +43,7 @@ QString markerZText(const SweepPoint &p, int channel, SmithReadout mode = SmithR
 // Port extension measured from an ideal open/short reflection (LibreVNA algorithm):
 // round-trip delay from the unwrapped phase slope, plus the loss from |S11| vs √(f/fmax).
 struct PortExtension {
+    bool ok = false;      // false when the sweep cannot support the fit
     double delay = 0;     // round-trip delay (s)
     double dcLossDb = 0;  // one-way DC loss (dB)
     double lossDb = 0;    // one-way frequency-dependent loss (dB) at lossFreq
@@ -52,8 +53,9 @@ PortExtension portExtensionMeasure(const QVector<Complex> &reflection, const QVe
 
 // Parse Touchstone .s1p/.s2p rows (RI/MA/DB, Hz/kHz/MHz/GHz) into sweep points.
 // reverseAvailable reports whether every parsed row contains both S12 and S22.
+// hasTransmission reports whether every parsed row contains S21.
 bool parseTouchstone(const QString &text, QVector<SweepPoint> *out, QString *error,
-                     bool *reverseAvailable = nullptr);
+                     bool *reverseAvailable = nullptr, bool *hasTransmission = nullptr);
 
 // Bandwidth analysis: contiguous band around the best match where SWR(S11) < threshold.
 struct SwrBand {
@@ -172,7 +174,7 @@ double cableVelocityFactor(double physicalLengthMetres, double roundTripDelaySec
 // Antenna summary: resonance, minimum SWR, usable bandwidth and loaded Q.
 struct AntennaResult {
     bool ok = false;
-    double resonanceHz = 0;
+    double resonanceHz = std::numeric_limits<double>::quiet_NaN(); // unknown if no crossing
     Complex zAtResonance;
     double minSwr = 0, minSwrHz = 0;
     Complex zAtMinSwr;
@@ -191,10 +193,12 @@ struct LimitPoint {
 // Value of a piecewise-linear limit line at f; NaN when f is outside the line's range.
 double limitAt(const QVector<LimitPoint> &points, double f);
 struct LimitOutcome {
-    bool pass = true;
+    bool pass = false;  // true only when tested > 0, failed == 0 and invalid == 0
+    int tested = 0;     // samples compared against at least one limit
+    int invalid = 0;    // covered NaN values, nonfinite frequencies, and unmatched entries
     int failed = 0;    // samples outside the limits
     double worst = 0;  // largest violation (trace units); 0 when the trace passes
-    double worstMargin = std::numeric_limits<double>::infinity();  // smallest signed margin; INF = untested
+    double worstMargin = std::numeric_limits<double>::infinity();  // smallest signed margin; see tested
 };
 // Any sample above the upper line or below the lower line fails the trace.
 LimitOutcome evalLimit(const QVector<double> &values, const QVector<double> &freqs,

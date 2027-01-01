@@ -25,7 +25,12 @@ DeviceService::DeviceService(QObject *parent) : QObject(parent)
 DeviceService::~DeviceService()
 {
     shutdown();
-    delete m_thread;
+    if (QThread::currentThread() == m_thread) {
+        // The thread object must outlive its running thread even if destruction is initiated there.
+        QObject::connect(m_thread, &QThread::finished, m_thread, &QObject::deleteLater);
+    } else {
+        delete m_thread;
+    }
 }
 
 void DeviceService::shutdown()
@@ -33,11 +38,12 @@ void DeviceService::shutdown()
     if (!m_thread || m_shutdown)
         return;
     m_shutdown = true;
+    m_activeSweepId = 0;
     if (m_thread->isRunning()) {
-        blocking([this] {
+        m_thread->requestInterruption();
+        auto cleanup = [this] {
             if (m_device) {
                 if (m_device->isOpen()) {
-                    m_device->resume();
                     m_device->close();
                 }
                 m_device.reset();
@@ -49,15 +55,16 @@ void DeviceService::shutdown()
             m_libre = false;
             m_reverse = false;
             m_kind = int(VnaKind::Unknown);
-        });
-        m_thread->quit();
-        // A device that vanished can keep the worker inside a serial read for a few seconds; wait
-        // for it, but do not hang the application shutdown forever if it never returns.
-        if (!m_thread->wait(8000)) {
-            logLine(LogLevel::Warn, QStringLiteral("Device worker did not stop in time; terminating it"));
-            m_thread->terminate();
-            m_thread->wait(1000);
-        }
+            m_thread->quit();
+        };
+        if (QThread::currentThread() == m_thread)
+            cleanup();
+        else
+            QMetaObject::invokeMethod(this, cleanup, Qt::QueuedConnection);
+        // Never destroy a live worker or terminate it while it owns device resources.
+        // Some non-serial operations may still have to finish before this returns.
+        if (QThread::currentThread() != m_thread)
+            m_thread->wait();
     }
     m_shutdown = true;
 }
@@ -153,13 +160,13 @@ bool DeviceService::open(const QString &port, QString *error)
             m_powerDbm = libre->powerDbm();
             m_temperatureC = libre->temperatureC();
         }
-        m_open = m_device->isOpen();
         {
             QMutexLocker lock(&m_stateLock);
             m_info = m_device->info();
             m_serial = m_device->readSerial();
             m_stats = m_device->stats();
         }
+        m_open = m_device->isOpen(); // publish only after cached identity is ready
         m_device->pause();
         return m_open.load();
     });
@@ -198,13 +205,13 @@ bool DeviceService::openSimulator(int dut, QString *error)
         m_deviceCalAppliedValid = false;
         m_deadSweeps = 0;
         m_kind = int(VnaKind::Simulator);
-        m_open = m_device->isOpen();
         {
             QMutexLocker lock(&m_stateLock);
             m_info = m_device->info();
             m_serial = m_device->readSerial();
             m_stats = m_device->stats();
         }
+        m_open = m_device->isOpen();
         m_device->pause();
         return m_open.load();
     });
@@ -245,6 +252,7 @@ void DeviceService::requestClose()
     QMetaObject::invokeMethod(
         this,
         [this] {
+            if (m_shutdown) return;
             if (m_device) {
                 if (m_device->isOpen()) {
                     m_device->resume();
@@ -274,8 +282,10 @@ void DeviceService::requestOpen(const QStringList &ports)
     QMetaObject::invokeMethod(
         this,
         [this, ports] {
+            if (m_shutdown) return;
             QString firstError;
             for (const QString &port : ports) {
+                if (m_shutdown) return;
                 if (m_device) {
                     if (m_device->isOpen()) {
                         m_device->resume();
@@ -305,13 +315,13 @@ void DeviceService::requestOpen(const QStringList &ports)
                 m_deviceCalAppliedValid = false;
                 m_deadSweeps = 0;
                 refreshStats();
-                m_open = m_device->isOpen();
                 {
                     QMutexLocker lock(&m_stateLock);
                     m_info = m_device->info();
                     m_serial = m_device->readSerial();
                     m_stats = m_device->stats();
                 }
+                m_open = m_device->isOpen();
                 m_device->pause();
                 emit opened(true, port, QString());
                 return;
@@ -333,6 +343,7 @@ void DeviceService::requestOpenSimulator(int dut, bool twoPort)
     QMetaObject::invokeMethod(
         this,
         [this, dut, twoPort] {
+            if (m_shutdown) return;
             if (m_device) {
                 if (m_device->isOpen()) {
                     m_device->resume();
@@ -355,13 +366,13 @@ void DeviceService::requestOpenSimulator(int dut, bool twoPort)
             m_libre = false;
             m_reverse = m_device->supportsReverseParameters();
             m_kind = int(VnaKind::Simulator);
-            m_open = m_device->isOpen();
             {
                 QMutexLocker lock(&m_stateLock);
                 m_info = m_device->info();
                 m_serial = m_device->readSerial();
                 m_stats = m_device->stats();
             }
+            m_open = m_device->isOpen();
             m_device->pause();
             emit opened(true, QString(), QString());
         },
@@ -709,12 +720,14 @@ std::optional<std::pair<quint16, quint16>> DeviceService::protocolMismatch() con
 
 void DeviceService::requestFlash(const QByteArray &image)
 {
+    if (m_shutdown) return;
     // Set before queueing so no sweep can start between the click and the worker taking over.
     if (m_flashing.exchange(true)) {
         emit flashFinished(false, QStringLiteral("A firmware update is already running."));
         return;
     }
     QMetaObject::invokeMethod(this, [this, image] {
+        if (m_shutdown) { m_flashing = false; return; }
         if (auto *libre = dynamic_cast<LibreVnaDevice *>(m_device.get()); libre && libre->isOpen()) {
             QString error;
             const bool ok = libre->flashFirmware(image, [this](double fraction) {
@@ -763,7 +776,7 @@ quint64 DeviceService::requestSweep(const SweepRequest &req, quint64 id)
     QMetaObject::invokeMethod(
         this,
         [this, req, id] {
-            if (m_activeSweepId.load() != id)
+            if (m_shutdown || m_activeSweepId.load() != id)
                 return;
             QString err;
             const QVector<SweepPoint> pts = sweepImpl(req, &err, id);
@@ -852,6 +865,7 @@ void DeviceService::requestScreenshot()
     QMetaObject::invokeMethod(
         this,
         [this] {
+            if (m_shutdown) return;
             Screenshot shot;
             QString error;
             bool ok = false;
@@ -922,6 +936,7 @@ void DeviceService::releaseDevice()
     if (m_shutdown)
         return;
     QMetaObject::invokeMethod(this, [this] {
+        if (m_shutdown) return;
         if (m_device && m_device->isOpen())
             m_device->resume();
     }, Qt::QueuedConnection);

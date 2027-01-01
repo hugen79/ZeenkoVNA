@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QSerialPortInfo>
+#include <QThread>
 
 bool SerialLink::open(const QString &port, QString *error)
 {
@@ -104,12 +105,18 @@ QByteArray SerialLink::readBytes(int n, int timeoutMs, QString *error)
     QElapsedTimer t;
     t.start();
     while (out.size() < n) {
+        if (QThread::currentThread()->isInterruptionRequested() || (m_cancelled && m_cancelled())) {
+            if (error) *error = QStringLiteral("Operation cancelled.");
+            return out;
+        }
+        out += m_port.read(n - out.size());
+        if (out.size() >= n) break;
         const int left = timeoutMs - int(t.elapsed());
         if (left <= 0)
             break;
-        if (!m_port.waitForReadyRead(left))
-            break;
-        out += m_port.read(n - out.size());
+        m_port.waitForReadyRead(qMin(left, 100));
+        noteError();
+        if (m_lost || !m_port.isOpen()) break;
     }
     if (out.size() < n && error)
         *error = QString("Timeout: received %1 of %2 bytes").arg(out.size()).arg(n);
@@ -125,6 +132,11 @@ QByteArray SerialLink::readUntil(const QByteArray &delim, int timeoutMs, QString
     QElapsedTimer t;
     t.start();
     for (;;) {
+        if (QThread::currentThread()->isInterruptionRequested() || (m_cancelled && m_cancelled())) {
+            if (error) *error = QStringLiteral("Operation cancelled.");
+            return {};
+        }
+        m_rxBuffer += m_port.readAll();
         // A previous call may already have read past this line into m_rxBuffer.
         const int pos = m_rxBuffer.indexOf(delim);
         if (pos >= 0) {
@@ -145,9 +157,9 @@ QByteArray SerialLink::readUntil(const QByteArray &delim, int timeoutMs, QString
             noteError();
             return {};
         }
-        if (!m_port.waitForReadyRead(left))
-            break;
-        m_rxBuffer += m_port.readAll();
+        m_port.waitForReadyRead(qMin(left, 100));
+        noteError();
+        if (m_lost || !m_port.isOpen()) break;
     }
     if (error)
         *error = "Timeout waiting for the device prompt.";

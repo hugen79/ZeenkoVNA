@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(ZeenkoVNA VERSION 1.2.7 LANGUAGES CXX)
+project(ZeenkoVNA VERSION 1.2.8 LANGUAGES CXX)
 
 if(WIN32)
     enable_language(RC)   # windres compiles res/zeenkovna.rc (exe icon + version info)
@@ -107,9 +107,8 @@ if(MSVC)
     target_compile_options(qcustomplot PRIVATE /wd4996)
 endif()
 
-# --- the application ---
-qt_add_executable(ZeenkoVNA WIN32
-    src/main.cpp
+# --- the application UI (also linked by the offscreen regression tests) ---
+qt_add_library(vna_ui STATIC
     src/ui/mainwindow.cpp
     src/ui/smithchart.cpp
     src/ui/smithoverlay.cpp
@@ -136,8 +135,16 @@ qt_add_executable(ZeenkoVNA WIN32
     src/ui/panelhost.cpp
     src/ui/buildinfo.cpp
 )
+target_include_directories(vna_ui PUBLIC src src/ui ${CMAKE_BINARY_DIR})
+target_link_libraries(vna_ui PUBLIC vna_core vna_dfu qcustomplot Qt6::Widgets)
+target_compile_definitions(vna_ui PRIVATE APP_VERSION="${PROJECT_VERSION}")
+
+# --- the application ---
+qt_add_executable(ZeenkoVNA WIN32 src/main.cpp)
 if(WIN32)
     target_sources(ZeenkoVNA PRIVATE res/zeenkovna.rc)
+    set_source_files_properties(res/zeenkovna.rc PROPERTIES COMPILE_DEFINITIONS
+        "APP_VERSION_MAJOR=${PROJECT_VERSION_MAJOR};APP_VERSION_MINOR=${PROJECT_VERSION_MINOR};APP_VERSION_PATCH=${PROJECT_VERSION_PATCH};APP_VERSION_TEXT=\"${PROJECT_VERSION}\"")
 endif()
 if(APPLE)
     # macOS application bundle: CMake generates the Info.plist from these properties.
@@ -167,7 +174,7 @@ qt_add_resources(ZeenkoVNA "app_icons"
 )
 
 target_include_directories(ZeenkoVNA PRIVATE src src/ui ${CMAKE_BINARY_DIR})
-target_link_libraries(ZeenkoVNA PRIVATE vna_core vna_dfu qcustomplot Qt6::Widgets)
+target_link_libraries(ZeenkoVNA PRIVATE vna_ui)
 
 # The MinGW linker keeps the DWARF tables unless told otherwise; they are dead weight in a release
 # package (about half of the executable). MSVC already omits them without /DEBUG.
@@ -182,6 +189,7 @@ add_custom_target(vna_build_stamp
     BYPRODUCTS ${CMAKE_BINARY_DIR}/build_stamp.h
     COMMENT "Stamping build time")
 add_dependencies(ZeenkoVNA vna_build_stamp)
+add_dependencies(vna_ui vna_build_stamp)
 
 target_compile_definitions(ZeenkoVNA PRIVATE APP_VERSION="${PROJECT_VERSION}")
 
@@ -206,6 +214,23 @@ target_link_libraries(tst_core PRIVATE vna_core vna_dfu)
 # placement can be checked without a QGuiApplication.
 target_include_directories(tst_core PRIVATE src/ui)
 add_test(NAME tst_core COMMAND tst_core)
+
+# Regression suites for the 1.2.7 review. These exercise malformed data and numerical
+# edge cases without requiring any connected instrument.
+foreach(suite numerics devices tdr touchstone librevna_cancel)
+    add_executable(tst_review_${suite} test/tst_review_${suite}.cpp)
+    target_link_libraries(tst_review_${suite} PRIVATE vna_core vna_dfu)
+    add_test(NAME tst_review_${suite} COMMAND tst_review_${suite})
+endforeach()
+find_package(Qt6 REQUIRED COMPONENTS Test)
+qt_add_executable(tst_review_tracemath test/tst_review_tracemath.cpp)
+target_include_directories(tst_review_tracemath PRIVATE src)
+target_link_libraries(tst_review_tracemath PRIVATE vna_core Qt6::Test)
+add_test(NAME tst_review_tracemath COMMAND tst_review_tracemath)
+add_executable(tst_review_profiles test/tst_review_profiles.cpp)
+target_link_libraries(tst_review_profiles PRIVATE vna_ui)
+add_test(NAME tst_review_profiles COMMAND tst_review_profiles)
+set_tests_properties(tst_review_profiles PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORMTHEME=")
 # Hardware probes are built and run explicitly (Linux/macOS need the udev rules for the USB devices).
 add_executable(tst_librevna_hw EXCLUDE_FROM_ALL test/librevna_hw_smoke.cpp)
 target_link_libraries(tst_librevna_hw PRIVATE vna_core)
@@ -216,4 +241,3 @@ target_include_directories(tst_librecal_hw PRIVATE src)
 add_executable(tst_ecal_hw EXCLUDE_FROM_ALL test/ecal_hw_smoke.cpp)
 target_link_libraries(tst_ecal_hw PRIVATE vna_core)
 target_include_directories(tst_ecal_hw PRIVATE src)
-

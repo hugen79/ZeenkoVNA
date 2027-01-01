@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QSerialPort>
 #include <QString>
+#include <functional>
 
 class SerialLink {
 public:
@@ -26,6 +27,7 @@ public:
 
     QByteArray readBytes(int n, int timeoutMs, QString *error = nullptr);
     QByteArray readUntil(const QByteArray &delim, int timeoutMs, QString *error = nullptr);
+    void setCancellation(std::function<bool()> cancelled) { m_cancelled = std::move(cancelled); }
 
 private:
     void noteError();  // latches m_lost when the port reports a fatal error
@@ -36,4 +38,5 @@ private:
     QByteArray m_rxBuffer;  // bytes read ahead by readUntil but not yet consumed
     bool m_lost = false;
     int m_emptyReads = 0;   // consecutive reads that produced nothing
+    std::function<bool()> m_cancelled;
 };

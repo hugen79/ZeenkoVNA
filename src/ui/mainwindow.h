@@ -50,6 +50,7 @@ struct MarkerState {
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
+    friend struct MainWindowReviewTest;
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
@@ -168,6 +169,8 @@ private:
     void setDisplayLayout(int layout);
     int m_lastDeviceProfile = 1;   // 0 nanoVNA, 1 LiteVNA/simulator, 2 LibreVNA (future)
     int m_activeDeviceProfile = 1;
+    QString m_activeCalIdentity;
+    QString calibrationIdentity() const;
     bool m_profileSwitchInProgress = false;
     void resetAllSettings();
     int deviceProfileKey() const;
@@ -301,6 +304,10 @@ private:
     bool m_resumeContinuousAfterReconnect = false;
     QVector<SweepPoint> m_data;       // raw sweep
     bool m_dataHasReverse = false;
+    bool m_dataHasTransmission = false;
+    // The replay file's channels are distinct from the simulator's usual capabilities.
+    bool m_simFileHasTransmission = false;
+    bool m_simReplay = false; // imported data has no implicit calibration or port correction
     QStringList m_dataMetadata;
     QVector<QPair<QPushButton *, QDialog *>> m_panelPanels;  // sidebar tabs (exclusive like WebVNA)
 
@@ -311,7 +318,8 @@ private:
     QWidget *m_calPort2Wrap = nullptr;   // Port 2 standards, only on a two-port instrument
     CalKit m_kit;
     Correction m_correction;
-    QMap<QString, QJsonObject> m_calSlotProfiles[3];
+    QMap<QString, QMap<QString, QJsonObject>> m_calSlotProfiles;
+    QJsonObject m_legacyCalSlots;
     QProgressBar *m_calProgress = nullptr;       // busy bar while a standard capture is queued/running
     QLabel *m_calResidualLabel = nullptr;        // LOAD-standard residual directivity after calibration
     QLabel *m_limitMarginLabel = nullptr;        // signed worst-case limit margin
@@ -593,7 +601,6 @@ private:
     QLabel *m_autoSaveLabel = nullptr;
     bool m_autoSave = false;             // write every sweep to m_autoSaveDir
     QString m_autoSaveDir;
-    qint64 m_lastAutoSaveMs = 0;
     int m_autoSaveCount = 0;
     void autoSaveSweep();
     // chart area

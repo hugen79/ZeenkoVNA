@@ -2295,8 +2295,9 @@ int main()
         const QVector<double> deep{-2.0, -6.0, -9.0, -20.0};  // -20 dB at 200 MHz vs a -15 dB floor
         const LimitOutcome o3 = evalLimit(deep, freqs, {}, lower);
         check(!o3.pass && o3.failed == 1 && std::abs(o3.worst - 5.0) < 1e-9, "limit: sample below the lower line fails");
-        check(evalLimit({std::numeric_limits<double>::quiet_NaN()}, {100e6}, upper, {}).pass,
-              "limit: non-finite samples are skipped");
+        const LimitOutcome invalid = evalLimit({std::numeric_limits<double>::quiet_NaN()}, {100e6}, upper, {});
+        check(!invalid.pass && invalid.invalid == 1 && invalid.tested == 0,
+              "limit: invalid samples cannot produce a passing result");
     }
 
     // 22. calibration grid vs sweep grid: interpolated / out of range

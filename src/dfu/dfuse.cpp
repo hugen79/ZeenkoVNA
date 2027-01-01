@@ -230,14 +230,23 @@ bool DfuSe::readFlash(QByteArray *data)
 
 bool DfuSe::write(const FirmwareImage &img, bool verify, bool restart)
 {
+    const quint64 flashBegin = m_flash.base;
+    const quint64 flashEnd = flashBegin + quint64(m_flash.size());
+    if (img.segments.isEmpty() || flashEnd > (quint64(1) << 32))
+        return fail(QStringLiteral("Invalid or empty firmware image or flash layout."));
     QList<quint32> pages;
     for (const FirmwareSegment &seg : img.segments) {
-        const quint32 end = seg.address + quint32(seg.data.size());
-        for (quint32 a = m_flash.pageStart(seg.address); a < end; a += quint32(m_flash.pageSize(a))) {
-            if (m_flash.pageSize(a) == 0)
+        const quint64 begin = seg.address;
+        const quint64 end = begin + quint64(seg.data.size());
+        if (seg.data.isEmpty() || begin < flashBegin || end > flashEnd || end <= begin)
+            return fail(QString("the image does not fit the flash (0x%1)").arg(seg.address, 8, 16, QChar('0')));
+        for (quint64 a = m_flash.pageStart(seg.address); a < end;) {
+            const int pageSize = m_flash.pageSize(quint32(a));
+            if (pageSize <= 0)
                 return fail(QString("the image does not fit the flash (0x%1)").arg(a, 8, 16, QChar('0')));
-            if (!pages.contains(a))
-                pages << a;
+            if (!pages.contains(quint32(a)))
+                pages << quint32(a);
+            a += quint64(pageSize);
         }
     }
     int chunks = 0;

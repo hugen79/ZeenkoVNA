@@ -144,6 +144,10 @@ private:
     decltype(auto) blocking(Fn &&fn)
     {
         using R = decltype(fn());
+        if (m_shutdown) {
+            if constexpr (std::is_void_v<R>) return;
+            else return R{};
+        }
         if (QThread::currentThread() == thread())
             return fn();
         // ZEENKOVNA_LOG_TIMING=1 reports waits long enough to be felt: they freeze the whole window

@@ -3,6 +3,8 @@
 #include "fft.h"
 #include <algorithm>
 #include <cmath>
+#include <new>
+#include <stdexcept>
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
@@ -90,23 +92,59 @@ Complex extrapolatedDC(const QVector<Complex> &values)
     return Complex(std::clamp(dc, -1.0, 1.0), 0.0);
 }
 
-int positiveStart(const TdrOptions &opts, int tdrCount)
-{
-    return (opts.mode == 0 || opts.mode == 1) ? tdrCount / 2 : 0;
-}
+// Bound all FFT-dependent allocations, including the output points and temporary FFT copy.
+constexpr int kMaxTdrFftSize = 1 << 20;
 } // namespace
 
 TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &opts)
 {
     TdrResult result;
-    const int n = data.size();
-    if (n < 4)
+    if (data.size() < 4)
         return result;
+    if (data.size() > kMaxTdrFftSize) {
+        result.status = TdrStatus::ResourceLimit;
+        return result;
+    }
+    const int n = int(data.size());
     const double f0 = data.first().freqHz;
     const double f1 = data.last().freqHz;
     const double df = (f1 - f0) / (n - 1);
-    if (!(df > 0) || !(f1 > f0))
+    if (!std::isfinite(f0) || !std::isfinite(f1) || f0 < 0 || !std::isfinite(df)
+        || !(df > 0) || !std::isfinite(1.0 / df) || !(f1 > f0) || !std::isfinite(opts.vf))
         return result;
+
+    for (int i = 0; i < n; ++i) {
+        const Complex value = channelValue(data[i], opts.channel);
+        if (!std::isfinite(data[i].freqHz) || (i && data[i].freqHz <= data[i - 1].freqHz)
+            || !std::isfinite(value.real()) || !std::isfinite(value.imag()))
+            return result;
+    }
+
+    const int pad = std::clamp(opts.padFactor, 1, 16);
+    const bool lowpass = (opts.mode == 0 || opts.mode == 1);
+    int k0 = 0;
+    if (lowpass) {
+        const double ratio = f0 / df;
+        // Check before rounding or converting, and before any spectrum allocation.
+        if (!std::isfinite(ratio) || ratio > double(kMaxTdrFftSize)) {
+            result.status = TdrStatus::ResourceLimit;
+            return result;
+        }
+        k0 = int(std::llround(ratio));
+    }
+    const long long harmonicCount64 = static_cast<long long>(k0) + n;
+    const long long required = harmonicCount64 * 2 * pad;
+    if (required > kMaxTdrFftSize) {
+        result.status = TdrStatus::ResourceLimit;
+        return result;
+    }
+    const int size = nextPowerOfTwo(int(required));
+    if (size <= 0 || size > kMaxTdrFftSize) {
+        result.status = TdrStatus::ResourceLimit;
+        return result;
+    }
+
+    try {
 
     // Resample the selected reflection parameter onto a uniform frequency grid (handles log / non-uniform sweeps).
     QVector<Complex> g(n);
@@ -124,16 +162,13 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
         g[i] = a + (b - a) * t;
     }
 
-    const int pad = std::clamp(opts.padFactor, 1, 16);
-    const bool lowpass = (opts.mode == 0 || opts.mode == 1);
     const double v = kC * std::clamp(opts.vf, 0.0, 1.0);
 
     if (lowpass) {
         // Build a one-sided harmonic grid 0, df, 2df ... so the spectrum can be made
         // conjugate-symmetric and the impulse response comes out real. If the sweep starts
         // above DC, fill the missing low band from an extrapolated DC point (or zero).
-        const int k0 = std::max(0, int(std::llround(f0 / df)));
-        const int harmonicCount = k0 + n;
+        const int harmonicCount = int(harmonicCount64);
         QVector<Complex> oneSided(harmonicCount, Complex(0.0, 0.0));
         if (k0 > 0) {
             const Complex dc = opts.extrapolateDC ? extrapolatedDC(g) : Complex(0.0, 0.0);
@@ -160,7 +195,6 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
         const double coherentGain = (harmonicCount > 0 && windowSum > 0.0)
                                         ? windowSum / double(harmonicCount) : 1.0;
 
-        const int size = nextPowerOfTwo(harmonicCount * 2 * pad);
         QVector<Complex> spectrum(size, Complex(0.0, 0.0));
         spectrum[0] = Complex(oneSided[0].real(), 0.0);
         for (int k = 1; k < harmonicCount && k < size / 2; ++k) {
@@ -205,7 +239,6 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
             windowSum += win[i];
         }
         const double coherentGain = (n > 0 && windowSum > 0.0) ? windowSum / double(n) : 1.0;
-        const int size = nextPowerOfTwo(n * 2 * pad);
         QVector<Complex> spectrum(size, Complex(0.0, 0.0));
         for (int i = 0; i < n; ++i)
             spectrum[i] = g[i];
@@ -232,17 +265,39 @@ TdrResult computeTdrResult(const QVector<SweepPoint> &data, const TdrOptions &op
     if (!result.points.isEmpty())
         result.maxDistance = result.points.last().dist;
 
-    // Largest discontinuity, ignoring the first few bins after t=0 (they are the connector
-    // and source/reference-plane reflection rather than a cable fault).
-    const int start = positiveStart(opts, result.points.size()) + 3;
-    for (int i = start; i < result.points.size(); ++i) {
+    // Band-pass displays a full period, so the source-plane peak also wraps into its
+    // final main lobe. Exclude that ambiguous boundary region in physical time, not
+    // a fixed number of bins (which changes with zero padding). Preserve the rest of
+    // the full positive range, including echoes beyond the half-period.
+    // This remains a candidate search, not fault identification: sidelobes of the
+    // connector or other echoes can still be the strongest local maximum. Do not
+    // apply an amplitude threshold, which could silently discard a weak real echo.
+    const int start = result.zeroIndex + 1;
+    const double guardTime = 4.0 / result.bandwidth;
+    const double period = 1.0 / df;
+    const double searchEndTime = lowpass ? period / 2.0 : std::max(0.0, period - guardTime);
+    result.peakSearchExcludesEnd = !lowpass;
+    result.peakSearchEndTime = searchEndTime;
+    const int end = lowpass || searchEndTime >= period ? size
+                    : std::clamp(int(std::ceil((searchEndTime * df) * size)), 0, size);
+    for (int i = start; i + 1 < end; ++i) {
         const double magnitude = std::abs(result.points[i].impulse);
+        if (!(magnitude > result.points[i - 1].impulse && magnitude >= result.points[i + 1].impulse))
+            continue;
         if (result.largestIndex < 0 || magnitude > result.largestMagnitude) {
             result.largestIndex = i;
             result.largestMagnitude = magnitude;
             result.largestDistance = result.points[i].dist;
             result.largestTime = result.points[i].t;
         }
+    }
+    result.status = TdrStatus::Ok;
+    } catch (const std::bad_alloc &) {
+        result = TdrResult{};
+        result.status = TdrStatus::AllocationFailure;
+    } catch (const std::length_error &) {
+        result = TdrResult{};
+        result.status = TdrStatus::AllocationFailure;
     }
     return result;
 }

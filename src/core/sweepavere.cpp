@@ -1,6 +1,7 @@
 #include "sweepavere.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 Complex trimmedAverage(const QVector<QVector<SweepPoint>> &passes, int index, int disc,
@@ -12,6 +13,10 @@ Complex trimmedAverage(const QVector<QVector<SweepPoint>> &passes, int index, in
     Complex mean(0.0, 0.0);
     for (const auto &pass : passes) {
         const Complex c = pass.at(index).*member;
+        if (!std::isfinite(c.real()) || !std::isfinite(c.imag())) {
+            const double missing = std::numeric_limits<double>::quiet_NaN();
+            return {missing, missing}; // missing data must not become a fabricated value
+        }
         v.append(c);
         mean += c;
     }

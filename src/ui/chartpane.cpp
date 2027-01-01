@@ -7,6 +7,7 @@
 #include "smithchart.h"
 #include "smithoverlay.h"
 #include "theme.h"
+#include "traceprocessing.h"
 #include <QComboBox>
 #include <QDateTime>
 #include <QElapsedTimer>
@@ -1178,11 +1179,12 @@ void ChartPane::setChartNumber(int n)
 }
 
 void ChartPane::setLimitTest(bool enabled, int traceNumber, const QVector<LimitPoint> &upper,
-                             const QVector<LimitPoint> &lower, bool pass, int failed)
+                             const QVector<LimitPoint> &lower, const LimitOutcome &outcome)
 {
     // Same data every sweep means the same overlay: only rebuild when something actually changed.
-    if (m_limitEnabled == enabled && m_limitTrace == traceNumber && m_limitPass == pass
-        && m_limitFailed == failed && m_limitUpper.size() == upper.size()
+    if (m_limitEnabled == enabled && m_limitTrace == traceNumber && m_limitPass == outcome.pass
+        && m_limitFailed == outcome.failed && m_limitInvalid == outcome.invalid
+        && m_limitTested == outcome.tested && m_limitUpper.size() == upper.size()
         && m_limitLower.size() == lower.size()) {
         bool same = true;
         for (int i = 0; same && i < upper.size(); ++i)
@@ -1198,8 +1200,10 @@ void ChartPane::setLimitTest(bool enabled, int traceNumber, const QVector<LimitP
     m_limitTrace = traceNumber;
     m_limitUpper = upper;
     m_limitLower = lower;
-    m_limitPass = pass;
-    m_limitFailed = failed;
+    m_limitPass = outcome.pass;
+    m_limitFailed = outcome.failed;
+    m_limitInvalid = outcome.invalid;
+    m_limitTested = outcome.tested;
     if (m_plot)
         replot();
 }
@@ -1261,8 +1265,16 @@ void ChartPane::updateLimitOverlay()
     draw(m_limitLowerGraph, m_limitLower);
 
     if (m_limitBadge) {
-        m_limitBadge->setText(m_limitPass ? trx(QStringLiteral("PASS"))
-                                          : trx(QStringLiteral("FAIL")) + QStringLiteral(" · %1").arg(m_limitFailed));
+        QString text;
+        if (m_limitFailed > 0)
+            text = trx(QStringLiteral("FAIL")) + QStringLiteral(" · %1").arg(m_limitFailed);
+        else if (m_limitInvalid > 0)
+            text = trx(QStringLiteral("INVALID")) + QStringLiteral(" · %1").arg(m_limitInvalid);
+        else if (m_limitTested == 0)
+            text = trx(QStringLiteral("NOT TESTED"));
+        else
+            text = trx(QStringLiteral("PASS"));
+        m_limitBadge->setText(text);
         m_limitBadge->setStyleSheet(limitBadgeStyleSheet(m_limitPass));
         const QRect ar = m_plot->axisRect()->rect();
         const QPoint topLeft = m_plot->mapTo(this, ar.center());
@@ -1846,31 +1858,12 @@ void ChartPane::replot()
             // (WebVNA display.ts rectSeries() skips them the same way).
             if (formatDef(t.fmt).circular)
                 continue;
-            QVector<double> v = traceValues(smoothSweep(m_data, t.smoothing), t.channel, t.fmt);
-            const bool hasMem = (t.memory >= 0 && t.memory < m_memories.size() && m_memories[t.memory].size() == m_data.size());
+            const bool hasMem = (t.memory >= 0 && t.memory < m_memories.size() && !m_memories[t.memory].isEmpty());
+            const QVector<SweepPoint> *memory = hasMem ? &m_memories[t.memory] : nullptr;
+            QVector<double> v = processedTraceValues(m_data, t.channel, t.fmt, t.smoothing, t.math, memory);
             QVector<double> mv;
-            if (hasMem) {
+            if (hasMem)
                 mv = traceValues(smoothSweep(m_memories[t.memory], t.smoothing), t.channel, t.fmt);
-                if (t.math == 1) {
-                    for (int k = 0; k < v.size() && k < mv.size(); ++k) v[k] -= mv[k];
-                } else if (t.math == 2) {
-                    for (int k = 0; k < v.size() && k < mv.size(); ++k) v[k] += mv[k];
-                } else if (t.math == 3) {
-                    for (int k = 0; k < v.size() && k < mv.size(); ++k)
-                        v[k] = (mv[k] > 1e-12 || mv[k] < -1e-12) ? v[k] / mv[k] : 0.0;
-                } else if (t.math == 4) {
-                    const double base = v.isEmpty() ? 0.0 : v.first();
-                    for (double &vv : v) vv -= base;
-                } else if (t.math == 5) {
-                    double mx = 0;
-                    for (double vv : v) {
-                        const double a = vv < 0 ? -vv : vv;
-                        if (a > mx) mx = a;
-                    }
-                    if (mx > 1e-12)
-                        for (double &vv : v) vv /= mx;
-                }
-            }
             for (double &vv : v) vv = finiteOrNaN(vv);
             m_traceValues[i] = v;
             // QCustomPlot only decimates to the pixel grid when adaptive sampling is on, and its

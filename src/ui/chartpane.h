@@ -15,6 +15,7 @@
 #include "core/sweep.h"
 #include "core/tdr.h"
 #include "smithchart.h"   // SmithTrace / SmithReadoutLine shared with the Smith painters
+#include "traceprocessing.h"
 
 class QCustomPlot;
 class QCPAxis;
@@ -45,7 +46,7 @@ struct TraceSpec {
     int smoothing = 1; // boxcar width in sweep points; 1 = off
     int chart = -1;    // -1 = off, 0..3 = chart slot (used by MainWindow)
     int memory = -1;   // -1 = none, 0..3 = memory slot
-    int math = 0;      // 0 = off, 1 = subtract memory
+    int math = 0;      // 0 data, 1 divide, 2 add, 3 subtract, 4 normalize, 5 normalize peak
     int trNumber = 0;  // 1-based trace number (TRn) for labels; 0 = use list position
     bool autoScale = true;
     double perDiv = 10.0;
@@ -92,9 +93,9 @@ public:
     // Re-read the values under a resting cursor after a new sweep (no repaint of its own).
     void refreshHover();    void setMarkers(const QVector<MarkerMark> &marks, int activeNumber);  // Cartesian only
     // Limit test overlay: dashed piecewise-linear upper/lower lines for one trace plus a
-    // PASS / FAIL badge (WebVNA RectChart limit lines + .limit-badge).
+    // PASS / FAIL / INVALID / NOT TESTED badge.
     void setLimitTest(bool enabled, int traceNumber, const QVector<LimitPoint> &upper,
-                      const QVector<LimitPoint> &lower, bool pass, int failed);
+                      const QVector<LimitPoint> &lower, const LimitOutcome &outcome);
 
     // Header tool strip (WebVNA ChartTools / ScaleTools).
     void setMaximized(bool on);
@@ -244,6 +245,7 @@ private:
     QVector<LimitPoint> m_limitUpper, m_limitLower;
     bool m_limitPass = true;
     int m_limitFailed = 0;
+    int m_limitInvalid = 0, m_limitTested = 0;
     int m_limitUpperGraph = -1, m_limitLowerGraph = -1;
     QLabel *m_limitBadge = nullptr;
     // One hidden right-hand value axis per trace slot, so every trace is drawn with its own

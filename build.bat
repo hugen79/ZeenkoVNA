@@ -43,7 +43,7 @@ rem Qt6Network. Skipping both keeps the package at roughly half the size.
 if errorlevel 1 exit /b 1
 
 rem Keep in sync with project(VERSION) in CMakeLists.txt; default only if the line is missing.
-set "APPVER=1.2.7"
+set "APPVER=1.2.8"
 for /f "tokens=3" %%v in ('findstr /b /c:"project(ZeenkoVNA VERSION" CMakeLists.txt') do set "APPVER=%%v"
 powershell -NoProfile -Command "$ErrorActionPreference = 'Stop'; Compress-Archive -Path dist\* -DestinationPath ZeenkoVNA-%APPVER%-win64-mingw.zip -Force"
 if errorlevel 1 exit /b 1

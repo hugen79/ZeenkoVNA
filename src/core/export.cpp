@@ -80,7 +80,12 @@ QString touchstoneS1P(const QVector<SweepPoint> &data, double z0, TouchstoneForm
 QString touchstoneS2P(const QVector<SweepPoint> &data, double z0, TouchstoneFormat fmt,
                       const QStringList &metadata, bool reverseMeasured)
 {
-    QString out = header(fmt, z0, metadata);
+    QStringList annotated = metadata;
+    if (!reverseMeasured) {
+        annotated << QStringLiteral("ZeenkoVNA-reverse-measured: false");
+        annotated << QStringLiteral("S12 and S22 were not measured: S12 is copied from S21; S22 is set to zero.");
+    }
+    QString out = header(fmt, z0, annotated);
     out.reserve(out.size() + data.size() * 160);
     const Complex isolation(0.0, 0.0);
     for (const SweepPoint &p : data) {

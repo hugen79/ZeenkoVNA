@@ -15,6 +15,7 @@ class QTimer;
 
 class FirmwareDialog : public QDialog {
     Q_OBJECT
+    friend struct MainWindowReviewTest;
 public:
     explicit FirmwareDialog(QWidget *parent = nullptr);
     ~FirmwareDialog() override;
@@ -22,6 +23,10 @@ public:
     // Rescans the USB bus for a DFU bootloader (also called while the dialog is open, and by the
     // window when a device shows up so the list is already filled in).
     void refreshDevices();
+    bool isBusy() const { return m_busy; }
+
+protected:
+    void reject() override;
 
 private slots:
     void browse();
@@ -47,4 +52,5 @@ private:
     qint64 m_startedMs = 0;
     QString m_step;
     int m_percent = 0;
+    bool m_busy = false;
 };
